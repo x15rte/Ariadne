@@ -1,3 +1,5 @@
+/node_modules/
+/.omp/
 /AGENTS.md
 /docs/agents/
 /.scratch/

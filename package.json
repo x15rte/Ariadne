@@ -1,0 +1,15 @@
+{
+  "name": "ariadne",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@tsconfig/strictest": "^2.0.9",
+    "@types/bun": "^1.3.0",
+    "typescript": "^5.9.0"
+  }
+}
