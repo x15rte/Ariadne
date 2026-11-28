@@ -480,4 +480,9 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		const result = await tools.execute("board", { detail: "compact" }, mainCall());
 		return result.isError ? undefined : { context: [result.content] };
 	});
+	host.on("session_shutdown", event => {
+		if (event.agent.kind !== "main") return;
+		host.ui.setStatus("ariadne", undefined);
+		host.ui.setWidget("ariadne", undefined);
+	});
 }

@@ -505,6 +505,12 @@ export function evaluateSeal(input: SealInput): SealResult {
 			overruns.push(`wall clock ${elapsed}ms > ${budget.maxWallClockMs}ms`);
 		}
 	}
+	if (config.maxActiveBranches !== undefined) {
+		const active = branches.filter(isLive).length;
+		if (active > config.maxActiveBranches) {
+			overruns.push(`active branches ${active} > ${config.maxActiveBranches}`);
+		}
+	}
 	if (overruns.length > 0) {
 		warn({ code: "BUDGET_OVERRUN", message: `Budget overrun: ${overruns.join("; ")}.` });
 	}
@@ -517,6 +523,20 @@ export function evaluateSeal(input: SealInput): SealResult {
 				key: cell.key.id,
 			});
 		}
+		if (cell.state === "covered") {
+			const live = branches.find(branch => branch.covers === cell.key.id && isLive(branch));
+			if (live !== undefined) {
+				warn({
+					code: "COVER_AND_LIVE",
+					message: `Key "${cell.key.id}" has a verified cover and live branch "${live.id}".`,
+					key: cell.key.id,
+					branchId: live.id,
+				});
+			}
+		}
+	}
+	for (const warning of state.replayWarnings) {
+		warn({ code: "REPLAY_WARNING", message: warning });
 	}
 
 	for (const cell of coverage.cells) {
@@ -556,6 +576,10 @@ export function evaluateSeal(input: SealInput): SealResult {
 			code: "SELF_OPERATION",
 			message: `The campaign records ${selfNotes.length} self-operation note(s).`,
 		});
+	}
+	for (const note of state.notes) {
+		if (!note.text.startsWith("EVIDENCE_TOO_LARGE:")) continue;
+		warn({ code: "EVIDENCE_TOO_LARGE", message: note.text.slice("EVIDENCE_TOO_LARGE:".length).trim() });
 	}
 
 	const evidenceValues = new Map<string, string[]>();

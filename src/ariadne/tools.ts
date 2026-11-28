@@ -282,8 +282,42 @@ function renderAttention(state: AriadneState, host: AriadneHost): string[] {
 			else seen.add(angle);
 		}
 		if (repeated.size > 0) notes.push(`DUPLICATE_ANGLE key=${key.id}`);
+		const liveAfterCover = branchList(state).find(
+			branch => branch.covers === key.id && isLive(branch),
+		);
+		if (liveAfterCover !== undefined && coverage.cells.some(cell => cell.key.id === key.id && cell.state === "covered")) {
+			notes.push(`COVER_AND_LIVE key=${key.id} branch=${liveAfterCover.id}`);
+		}
 	}
+	if (state.corruption !== undefined) notes.push(`CORRUPTION ${state.corruption}`);
+	for (const warning of state.replayWarnings) notes.push(`REPLAY_WARNING ${warning}`);
 	return notes;
+}
+
+function renderBranchTree(state: AriadneState): string[] {
+	const branches = branchList(state);
+	const children = new Map<string, Branch[]>();
+	const roots: Branch[] = [];
+	for (const branch of branches) {
+		const parent = branch.parentId !== undefined && state.branches[branch.parentId] !== undefined ? branch.parentId : undefined;
+		if (parent === undefined) roots.push(branch);
+		else {
+			const list = children.get(parent) ?? [];
+			list.push(branch);
+			children.set(parent, list);
+		}
+	}
+	const lines: string[] = [];
+	const visit = (branch: Branch, depth: number, seen: Set<string>): void => {
+		if (seen.has(branch.id)) return;
+		seen.add(branch.id);
+		lines.push(`${"  ".repeat(depth)}- ${branch.id} (${branch.covers}, ${branch.status})`);
+		for (const child of children.get(branch.id) ?? []) visit(child, depth + 1, seen);
+	};
+	const seen = new Set<string>();
+	for (const root of roots) visit(root, 0, seen);
+	for (const branch of branches) visit(branch, 0, seen);
+	return lines;
 }
 
 function renderFullFacts(state: AriadneState): string[] {
@@ -319,6 +353,9 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 		const attention = [...new Set(renderAttention(state, host))];
 		lines.push(`Attention: ${attention.length === 0 ? "none" : attention.join(", ")}`);
 		if (detail === "full") {
+			lines.push("Branch tree:");
+			const tree = renderBranchTree(state);
+			lines.push(...(tree.length === 0 ? ["- none"] : tree));
 			lines.push("Facts and candidate intents:");
 			const facts = renderFullFacts(state);
 			lines.push(...(facts.length === 0 ? ["- none"] : facts));
@@ -340,14 +377,19 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 function renderRetro(state: AriadneState, config: AriadneConfig): string {
 	if (state.contract === undefined) return EMPTY_STATUS;
 	const lines = [`Retro · ${state.campaignId}`];
-	for (const key of state.contract.covers) {
+	const current = new Set(state.contract.covers.map(key => key.id));
+	const retired = state.retired
+		.map(entry => entry.key)
+		.filter(key => !current.has(key.id));
+	for (const key of [...state.contract.covers, ...retired]) {
 		const rows = branchList(state)
 			.filter(branch => branch.covers === key.id)
 			.flatMap(branch =>
 				branch.attempts.map(attempt => ({ branch, attempt })),
 			);
 		const recent = rows.slice(-config.retroRecentAttempts);
-		lines.push(`## ${key.id} (${key.required ? "required" : "optional"})`);
+		const suffix = current.has(key.id) ? "" : ", retired";
+		lines.push(`## ${key.id} (${key.required ? "required" : "optional"}${suffix})`);
 		if (recent.length === 0) {
 			lines.push("- no attempts");
 			continue;
@@ -495,7 +537,8 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			}
 			const scope = requiredText(params["scope"], "scope");
 			const angle = requiredText(params["angle"], "angle");
-			const tier = optionalText(params["tier"], "tier") as Tier | undefined;
+			const requestedTier = optionalText(params["tier"], "tier") as Tier | undefined;
+			const tier = requestedTier ?? campaign.config().defaultTier;
 			if (tier !== undefined && TIERS[tier] !== true) throw new AriadneError("TIER_INVALID", `Invalid tier: ${tier}`);
 			const parentId = optionalText(params["parentId"], "parentId");
 			if (parentId !== undefined && state.branches[parentId] === undefined) {
@@ -577,6 +620,15 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				throw new AriadneError("REVIEW_INVALID", `Invalid review: ${review}`);
 			}
 			const nextAngle = optionalText(params["nextAngle"], "nextAngle");
+			if (outcome === "paused" && branch.spawn !== undefined) {
+				const worker = host.agents.list().find(item => item.id === branch.spawn?.agentId);
+				if (worker?.status === "running") {
+					throw new AriadneError(
+						"PAUSE_REQUIRES_KILL",
+						`Kill worker ${branch.spawn.agentId} before reporting paused.`,
+					);
+				}
+			}
 			const attempt: Attempt = {
 				at: now,
 				angle: branch.angle,
@@ -644,10 +696,17 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					continue;
 				}
 				if (maxBytes !== undefined && stat.size > maxBytes) {
-					throw new AriadneError(
-						"EVIDENCE_TOO_LARGE",
-						`${item.value} is ${stat.size} bytes; the cap is ${maxBytes}.`,
-					);
+					const message = `${item.value} is ${stat.size} bytes; the cap is ${maxBytes}.`;
+					campaign.append({
+						type: "note",
+						note: {
+							at: host.now(),
+							kind: "correction",
+							text: `EVIDENCE_TOO_LARGE: ${message}`,
+							author: "director",
+						},
+					});
+					throw new AriadneError("EVIDENCE_TOO_LARGE", message);
 				}
 				const sha256 = await host.fs.hash(item.value);
 				hasFile = true;
@@ -736,7 +795,13 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					}),
 				),
 				constraints: schema.optional(schema.array(schema.string())),
-				budget: schema.optional(schema.object({})),
+				budget: schema.optional(
+					schema.object({
+						maxBranches: schema.optional(schema.number()),
+						maxAttemptsPerKey: schema.optional(schema.number()),
+						maxWallClockMs: schema.optional(schema.number()),
+					}),
+				),
 				revise: schema.optional(schema.boolean()),
 				reason: schema.optional(schema.string()),
 			}),

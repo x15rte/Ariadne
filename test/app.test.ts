@@ -406,6 +406,28 @@ describe("report, facts, and verify", () => {
 		expect(retro.content).toContain("candidate: inspect service x");
 	});
 
+	test("paused requires the worker to be stopped first", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: { results: [{ id: "b1", status: "running" }] },
+			isError: false,
+		});
+		expect(await failed(host, "report", {
+			id: "b1",
+			outcome: "paused",
+			summary: "chair pause",
+		})).toContain("PAUSE_REQUIRES_KILL");
+		await host.agents.kill("b1");
+		await report(host, "b1", "paused", { summary: "chair pause" });
+	});
+
 	test("refuted requires evidence and leaves the key on the frontier", async () => {
 		const host = makeHost();
 		await enter(host);
@@ -462,6 +484,7 @@ describe("report, facts, and verify", () => {
 		expect(await failed(host, "verify", { id: "b1" })).toContain("EVIDENCE_TOO_LARGE");
 		const board = await ok(host, "board", {});
 		expect(board.content).toContain("frontier retry");
+		expect(codes(sealDetails(await ok(host, "seal", {})).warnings)).toContain("EVIDENCE_TOO_LARGE");
 	});
 });
 
@@ -807,6 +830,21 @@ describe("stop and configured limits", () => {
 		expect(codes(sealed.blockers)).toContain("UNCOVERED_KEY");
 	});
 
+	test("defaultTier and maxActiveBranches are honored", async () => {
+		const tiered = makeHost({ config: { defaultTier: "fast" } });
+		await enter(tiered);
+		await setContract(tiered);
+		const opened = await open(tiered, "b1", "a");
+		expect(opened.content).toContain('agent: "sonic"');
+
+		const active = makeHost({ config: { maxActiveBranches: 1 } });
+		await enter(active);
+		await setContract(active, keys(["a", "b"]));
+		await open(active, "b1", "a");
+		await open(active, "b2", "b");
+		expect(codes(sealDetails(await ok(active, "seal", {})).warnings)).toContain("BUDGET_OVERRUN");
+	});
+
 	test("branch, attempt, and wall-clock budgets apply", async () => {
 		const branchCap = makeHost({ config: { maxBranches: 1 } });
 		await enter(branchCap);
@@ -1028,6 +1066,15 @@ describe("Vibe exclusion and stripped tools", () => {
 		replay.sessionModes = { getState: () => ({ vibe: { status: "active" } }) };
 		await replay.fire("session_start", { agent: MAIN });
 		expect(replay.getActiveTools()).toEqual(["read", "bash"]);
+	});
+
+	test("session shutdown clears the campaign UI", async () => {
+		const host = makeHost();
+		await enter(host);
+		expect(host.status.has("ariadne")).toBe(true);
+		await host.fire("session_shutdown", { agent: MAIN });
+		expect(host.status.has("ariadne")).toBe(false);
+		expect(host.widgets.has("ariadne")).toBe(false);
 	});
 
 	test("choosing autonomy while inactive enters the mode", async () => {
