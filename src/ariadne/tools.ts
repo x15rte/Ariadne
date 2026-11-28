@@ -289,6 +289,9 @@ function renderAttention(state: AriadneState, host: AriadneHost): string[] {
 			notes.push(`COVER_AND_LIVE key=${key.id} branch=${liveAfterCover.id}`);
 		}
 	}
+	for (const entry of state.notes) {
+		if (entry.text.startsWith("EVIDENCE_TOO_LARGE:")) notes.push(entry.text);
+	}
 	if (state.corruption !== undefined) notes.push(`CORRUPTION ${state.corruption}`);
 	for (const warning of state.replayWarnings) notes.push(`REPLAY_WARNING ${warning}`);
 	return notes;
@@ -622,7 +625,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			const nextAngle = optionalText(params["nextAngle"], "nextAngle");
 			if (outcome === "paused" && branch.spawn !== undefined) {
 				const worker = host.agents.list().find(item => item.id === branch.spawn?.agentId);
-				if (worker?.status === "running") {
+				if (worker !== undefined && worker.status !== "aborted") {
 					throw new AriadneError(
 						"PAUSE_REQUIRES_KILL",
 						`Kill worker ${branch.spawn.agentId} before reporting paused.`,
