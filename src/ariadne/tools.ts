@@ -1,4 +1,10 @@
-import { EMPTY_COVERAGE, EMPTY_STATUS, renderBrief, TOOL_DESCRIPTIONS } from "./brief";
+import {
+	EMPTY_COVERAGE,
+	EMPTY_STATUS,
+	REPORT_OUTPUT_SCHEMA,
+	renderBrief,
+	TOOL_DESCRIPTIONS,
+} from "./brief";
 import type { Campaign } from "./campaign";
 import type { AriadneConfig, Tier } from "./config";
 import { branchLiveness, isStale, projectCoverage } from "./coverage";
@@ -292,6 +298,11 @@ function renderAttention(state: AriadneState, host: AriadneHost): string[] {
 	for (const entry of state.notes) {
 		if (entry.text.startsWith("EVIDENCE_TOO_LARGE:")) notes.push(entry.text);
 	}
+	const activeCap = host.getConfig().maxActiveBranches;
+	const activeCount = branchList(state).filter(isLive).length;
+	if (activeCap !== undefined && activeCount > activeCap) {
+		notes.push(`ACTIVE_BRANCH_LIMIT ${activeCount} > ${activeCap}`);
+	}
 	if (state.corruption !== undefined) notes.push(`CORRUPTION ${state.corruption}`);
 	for (const warning of state.replayWarnings) notes.push(`REPLAY_WARNING ${warning}`);
 	return notes;
@@ -384,20 +395,21 @@ function renderRetro(state: AriadneState, config: AriadneConfig): string {
 	const retired = state.retired
 		.map(entry => entry.key)
 		.filter(key => !current.has(key.id));
-	for (const key of [...state.contract.covers, ...retired]) {
-		const rows = branchList(state)
-			.filter(branch => branch.covers === key.id)
-			.flatMap(branch =>
-				branch.attempts.map(attempt => ({ branch, attempt })),
-			);
-		const recent = rows.slice(-config.retroRecentAttempts);
+	const keys = [...state.contract.covers, ...retired];
+	const rows = branchList(state).flatMap(branch =>
+		branch.attempts.map(attempt => ({ keyId: branch.covers, branch, attempt })),
+	);
+	rows.sort((a, b) => a.attempt.at - b.attempt.at);
+	const recent = rows.slice(-config.retroRecentAttempts);
+	for (const key of keys) {
+		const keyRows = recent.filter(row => row.keyId === key.id);
 		const suffix = current.has(key.id) ? "" : ", retired";
 		lines.push(`## ${key.id} (${key.required ? "required" : "optional"}${suffix})`);
-		if (recent.length === 0) {
-			lines.push("- no attempts");
+		if (keyRows.length === 0) {
+			lines.push("- no recent attempts");
 			continue;
 		}
-		for (const { branch, attempt } of recent) {
+		for (const { branch, attempt } of keyRows) {
 			const evidence = attempt.evidence.map(item => `${item.kind}:${item.value}`).join(", ");
 			lines.push(
 				`- ${branch.id} · ${attempt.angle} · ${attempt.outcome} · ${attempt.model ?? "model?"}/${attempt.tier ?? "tier?"} · review=${attempt.review ?? "none"} · next=${attempt.nextAngle ?? "none"} · disposition=${branch.disposition ?? "none"}`,
@@ -583,9 +595,14 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					: { briefMaxTokens: campaign.config().briefMaxTokens }),
 			});
 			const worker = tier === "fast" ? "sonic" : "task";
+			const schemaJson = JSON.stringify(REPORT_OUTPUT_SCHEMA);
 			return text(
-				`${brief}\n\nNext: task({ name: "${id}", agent: "${worker}", task: <the brief> })`,
-				{ branch, brief, next: { name: id, agent: worker } },
+				`${brief}\n\n# Task call\nNext: task({ name: "${id}", agent: "${worker}", solutionSpace: ${JSON.stringify(scope)}, task: <the brief>, outputSchema: ${schemaJson} })`,
+				{
+					branch,
+					brief,
+					next: { name: id, agent: worker, solutionSpace: scope, outputSchema: REPORT_OUTPUT_SCHEMA },
+				},
 			);
 		},
 		async report(params, call) {

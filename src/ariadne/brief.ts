@@ -27,6 +27,34 @@ export const TOOL_DESCRIPTIONS = {
 
 export const BOARD_DESCRIPTION = TOOL_DESCRIPTIONS.board;
 
+export const REPORT_OUTPUT_SCHEMA = {
+	type: "object",
+	additionalProperties: false,
+	required: ["status", "hypothesis", "summary", "covers"],
+	properties: {
+		status: { enum: ["covered", "refuted", "blocked", "exhausted", "progress"] },
+		hypothesis: { type: "string" },
+		summary: { type: "string" },
+		facts: {
+			type: "array",
+			items: {
+				type: "object",
+				additionalProperties: false,
+				required: ["text", "evidence"],
+				properties: {
+					text: { type: "string" },
+					evidence: { type: "array", items: { type: "string" } },
+				},
+			},
+		},
+		falsifiedBy: { type: "string" },
+		evidence: { type: "array", items: { type: "string" } },
+		covers: { type: "string" },
+		suggestedBranches: { type: "array", items: { type: "string" } },
+		openQuestions: { type: "array", items: { type: "string" } },
+	},
+} as const;
+
 export const WORKER_ENVELOPE = `# Report envelope
 STATUS: covered | refuted | blocked | exhausted | progress
 HYPOTHESIS: one line, restated or revised
@@ -226,6 +254,10 @@ export function renderBrief(input: BriefInput): string {
 			`Save raw command output and HTTP responses under ${artifactPath(input.artifactRoot, campaignId)}; cite path:<...> in the report.`,
 		].join("\n"),
 		WORKER_ENVELOPE.replace("{key.id}", key.id),
+		[
+			"# Structured output",
+			"When the task call carries outputSchema, return the same envelope through yield with status, hypothesis, summary, covers, and optional facts, falsifiedBy, evidence, suggestedBranches, and openQuestions. Otherwise use the text envelope.",
+		].join("\n"),
 		[
 			"# Boundaries",
 			"You own this branch. Use every omp tool except the Ariadne ledger tools; the director owns the ledger. Nested delegation is allowed; return candidate intents.",

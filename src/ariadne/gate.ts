@@ -209,6 +209,7 @@ function renderReport(
 	}
 
 	lines.push("", "## Chair note", "");
+	lines.push("Narrative only; the computed verdict, counts, blockers, and warnings above are authoritative.");
 	if (input.summaryAuthor === "none") {
 		lines.push("None.");
 	} else if (input.summary === undefined) {

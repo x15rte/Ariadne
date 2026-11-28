@@ -3,6 +3,7 @@ import { createReadStream, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
+import { sanitizeConfig, type AriadneConfig } from "./config";
 import type {
 	AgentIdentity,
 	AriadneEventHandler,
@@ -455,8 +456,15 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		getCwd() {
 			return currentCwd();
 		},
-		getConfig() {
-			return {};
+		getConfig(): Partial<AriadneConfig> {
+			// Optional JSON overrides; invalid data falls back to the built-in defaults.
+			const raw = process.env["ARIADNE_CONFIG"];
+			if (raw === undefined || raw.trim() === "") return {};
+			try {
+				return sanitizeConfig(JSON.parse(raw));
+			} catch {
+				return {};
+			}
 		},
 		now() {
 			return Date.now();

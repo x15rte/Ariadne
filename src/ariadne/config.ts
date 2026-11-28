@@ -29,13 +29,41 @@ export const DEFAULT_CONFIG: AriadneConfig = {
 	compactionDigest: true,
 };
 
-export function resolveConfig(partial: Partial<AriadneConfig> = {}): AriadneConfig {
-	const config: AriadneConfig = { ...DEFAULT_CONFIG };
-	for (const key of Object.keys(partial) as (keyof AriadneConfig)[]) {
-		const value = partial[key];
-		if (value !== undefined) {
-			(config as Record<keyof AriadneConfig, unknown>)[key] = value;
-		}
+const POSITIVE_INT_FIELDS = [
+	"minAttempts",
+	"maxAttemptsPerKey",
+	"maxBranches",
+	"maxActiveBranches",
+	"maxWallClockMs",
+	"maxCandidateIntents",
+	"staleAfterMs",
+	"boardCompactTokens",
+	"retroRecentAttempts",
+	"evidenceMaxBytes",
+	"briefMaxTokens",
+] as const;
+
+export function sanitizeConfig(raw: unknown): Partial<AriadneConfig> {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+	const input = raw as Record<string, unknown>;
+	const result: Partial<AriadneConfig> = {};
+	if (input["autonomy"] === "chair" || input["autonomy"] === "autopilot" || input["autonomy"] === "observer") {
+		result.autonomy = input["autonomy"];
 	}
-	return config;
+	if (input["defaultTier"] === "fast" || input["defaultTier"] === "good") {
+		result.defaultTier = input["defaultTier"];
+	}
+	for (const field of POSITIVE_INT_FIELDS) {
+		const value = input[field];
+		if (typeof value === "number" && Number.isInteger(value) && value > 0) result[field] = value;
+	}
+	const artifactRoot = input["artifactRoot"];
+	if (typeof artifactRoot === "string" && artifactRoot.trim() !== "") result.artifactRoot = artifactRoot;
+	if (typeof input["sealReport"] === "boolean") result.sealReport = input["sealReport"];
+	if (typeof input["compactionDigest"] === "boolean") result.compactionDigest = input["compactionDigest"];
+	return result;
+}
+
+export function resolveConfig(partial: unknown = {}): AriadneConfig {
+	return { ...DEFAULT_CONFIG, ...sanitizeConfig(partial) };
 }

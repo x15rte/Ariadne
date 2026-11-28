@@ -162,18 +162,21 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		host.ui.notify(result.content, result.isError ? "error" : "info");
 	}
 
-	async function runAutonomy(value: string): Promise<void> {
+	async function runAutonomy(value: string, directive?: string): Promise<void> {
 		const autonomy = value as Autonomy;
 		if (AUTONOMIES[autonomy] !== true) {
-			host.ui.notify("Usage: /ariadne autonomy <chair|autopilot|observer>", "warning");
+			host.ui.notify("Usage: /ariadne autonomy <chair|autopilot|observer> [directive]", "warning");
 			return;
 		}
 		if (!campaign.state().mode) {
-			await enter(undefined, autonomy);
+			await enter(directive, autonomy);
 			return;
 		}
 		campaign.append({ type: "mode", mode: true, autonomy });
 		host.ui.notify(`Ariadne autonomy: ${autonomy}.`, "info");
+		if (directive !== undefined && directive.trim() !== "") {
+			await host.sendUserMessage(directive);
+		}
 	}
 
 	async function runDone(text: string): Promise<void> {
@@ -318,7 +321,9 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			return;
 		}
 		if (trimmed.startsWith("autonomy ")) {
-			await runAutonomy(trimmed.slice("autonomy ".length).trim());
+			const rest = trimmed.slice("autonomy ".length).trim();
+			const [value, ...directive] = rest.split(/\s+/);
+			await runAutonomy(value ?? "", directive.join(" "));
 			return;
 		}
 		if (trimmed === "done" || trimmed.startsWith("done ")) {

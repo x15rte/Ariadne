@@ -305,10 +305,13 @@ describe("open branch, brief, and hints", () => {
 			"# Hypothesis",
 			"Falsified by:",
 			"# Report envelope",
+			"# Structured output",
 			"path:",
 			"Do not use isolated: true",
 			"# Done",
 			"Fresh branch: none.",
+			"outputSchema",
+			"solutionSpace",
 		]) {
 			expect(opened.content).toContain(line);
 		}
@@ -387,6 +390,7 @@ describe("report, facts, and verify", () => {
 		expect(cell?.state).toBe("frontier");
 		expect(cell?.marker).toBe("retry");
 		expect(cell?.unverifiedCover).toBe("b1");
+		expect(codes(sealDetails(await ok(host, "seal", {})).blockers)).toContain("UNVERIFIED_COVER");
 		expect(await failed(host, "report", {
 			id: "b1",
 			outcome: "progress",
@@ -842,6 +846,7 @@ describe("stop and configured limits", () => {
 		await setContract(active, keys(["a", "b"]));
 		await open(active, "b1", "a");
 		await open(active, "b2", "b");
+		expect((await ok(active, "board", {})).content).toContain("ACTIVE_BRANCH_LIMIT 2 > 1");
 		expect(codes(sealDetails(await ok(active, "seal", {})).warnings)).toContain("BUDGET_OVERRUN");
 	});
 
@@ -912,6 +917,391 @@ describe("stop and configured limits", () => {
 		});
 		const data = sealDetails(await ok(retired, "seal", {}));
 		expect(codes(data.warnings)).toContain("RETIRED_BEFORE_MIN_ATTEMPTS");
+	});
+});
+
+describe("warning and display coverage", () => {
+	test("autopilot contract journals a self-operation warning", async () => {
+		const host = makeHost();
+		await host.runCommand("ariadne", "autonomy autopilot");
+		await setContract(host);
+		expect(codes(sealDetails(await ok(host, "seal", {})).warnings)).toContain("SELF_OPERATION");
+	});
+
+	test("invalid host config falls back to safe defaults", async () => {
+		const host = makeHost({
+			config: {
+				autonomy: null as unknown as AriadneConfig["autonomy"],
+				maxBranches: null as unknown as number,
+			},
+		});
+		await enter(host);
+		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("chair");
+		host.setConfirm(false);
+		expect((await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} }))?.block).toBe(true);
+		host.setConfirm(true);
+		await setContract(host, keys(["a", "b"]));
+		await open(host, "b1", "a");
+		await open(host, "b2", "b");
+	});
+
+	test("optional unverified cover warns but does not block proof", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, [
+			{ id: "a", description: "A", required: true },
+			{ id: "b", description: "B", required: false },
+		]);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		await open(host, "b2", "b");
+		await write(host, "b.txt");
+		await report(host, "b2", "covered", { evidence: ["path:b.txt"] });
+		const data = sealDetails(await ok(host, "seal", {}));
+		expect(data.verdict).toBe("proven");
+		expect(codes(data.warnings)).toContain("NON_REQUIRED_UNVERIFIED");
+	});
+
+	test("older revisions and idle terminal workers warn", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: { results: [{ id: "b1", status: "running" }] },
+			isError: false,
+		});
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "idle", parentId: "Main" }]);
+		await setContract(host, [...keys(["a"]), { id: "b", description: "B", required: false }], { revise: true });
+		const data = sealDetails(await ok(host, "seal", {}));
+		expect(codes(data.warnings)).toContain("OLDER_REVISION");
+		expect(codes(data.warnings)).toContain("IDLE_TERMINAL_WORKER");
+	});
+
+	test("duplicate angles warn and exhausted leaves a retry frontier", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a", { angle: "same-angle" });
+		await report(host, "b1", "exhausted");
+		expect((await ok(host, "board", {})).content).toContain("a [required] frontier retry");
+		await open(host, "b2", "a", { angle: "same-angle" });
+		await report(host, "b2", "blocked");
+		expect(codes(sealDetails(await ok(host, "seal", {})).warnings)).toContain("DUPLICATE_ANGLE");
+	});
+
+	test("brief cap, sealReport, compactionDigest, and candidate caps apply", async () => {
+		const capped = makeHost({ config: { briefMaxTokens: 20 } });
+		await enter(capped);
+		await setContract(capped);
+		await open(capped, "b1", "a");
+		await report(capped, "b1", "blocked");
+		const retry = await open(capped, "b2", "a");
+		expect(details<{ brief: string }>(retry).brief.length).toBeLessThanOrEqual(80);
+
+		const quiet = makeHost({ config: { sealReport: false, compactionDigest: false } });
+		await enter(quiet);
+		await setContract(quiet);
+		expect(await quiet.fire("session_compacting", { agent: MAIN })).toBeUndefined();
+		expect(sealDetails(await ok(quiet, "seal", {})).artifacts).toEqual([]);
+
+		const candidates = makeHost({ config: { maxCandidateIntents: 1 } });
+		await enter(candidates);
+		await setContract(candidates);
+		await open(candidates, "b1", "a");
+		await report(candidates, "b1", "progress", { candidateIntents: ["keep", "drop"] });
+		const fullBoard = await ok(candidates, "board", { detail: "full" });
+		expect(fullBoard.content).toContain("candidate: keep");
+		expect(fullBoard.content).not.toContain("candidate: drop");
+	});
+});
+
+function legacyEvent(
+	seq: number,
+	type: string,
+	payload: Record<string, unknown>,
+	campaignId = "legacy-campaign",
+): SessionEntryLike {
+	return {
+		type: "custom",
+		customType: "dev.ariadne.event",
+		data: {
+			v: 2,
+			campaignId,
+			seq,
+			at: 1_700_000_000_000 + seq,
+			sessionId: "legacy-session",
+			directorAgentId: "Main",
+			type,
+			...payload,
+		},
+	};
+}
+
+function legacyBranch(overrides: Record<string, unknown>): Record<string, unknown> {
+	return {
+		id: "b1",
+		role: "verify",
+		scope: "Legacy branch",
+		entryPoints: [],
+		covers: "a",
+		angle: "legacy-angle",
+		contractRev: 1,
+		status: "covered",
+		createdAt: 1_700_000_000_000,
+		updatedAt: 1_700_000_000_000,
+		leaseUntil: 0,
+		attempts: [],
+		evidence: [],
+		verified: true,
+		...overrides,
+	};
+}
+
+function legacyContract(): Record<string, unknown> {
+	return {
+		goal: "Legacy goal",
+		covers: [{ id: "a", description: "A", required: true }],
+		constraints: ["legacy"],
+		rev: 1,
+		at: 1_700_000_000_000,
+	};
+}
+
+function legacyMode(seq = 1): SessionEntryLike {
+	return legacyEvent(seq, "mode", { mode: true, autonomy: "autopilot" });
+}
+
+describe("replay gate rows", () => {
+	test("missing dispositions and superseded covers are visible", async () => {
+		const host = makeHost();
+		host.seedBranch([
+			legacyMode(),
+			legacyEvent(2, "contract", { contract: legacyContract(), retired: [] }),
+			legacyEvent(3, "open", { branch: legacyBranch({ id: "b1", disposition: "" }) }),
+			legacyEvent(4, "open", { branch: legacyBranch({ id: "b2" }) }),
+		]);
+		await host.fire("session_start", { agent: MAIN });
+		const data = sealDetails(await ok(host, "seal", {}));
+		expect(codes(data.blockers)).toContain("MISSING_DISPOSITION");
+		expect(codes(data.warnings)).toContain("SUPERSEDED_COVER");
+	});
+
+	test("legacy contracts without keys block with NO_KEYS and NO_REQUIRED", async () => {
+		const host = makeHost();
+		host.seedBranch([
+			legacyMode(),
+			legacyEvent(2, "contract", {
+				contract: {
+					goal: "Legacy empty goal",
+					covers: [],
+					constraints: [],
+					rev: 1,
+					at: 1_700_000_000_000,
+				},
+				retired: [],
+			}),
+		]);
+		await host.fire("session_start", { agent: MAIN });
+		const data = sealDetails(await ok(host, "seal", {}));
+		expect(codes(data.blockers)).toContain("NO_KEYS");
+		expect(codes(data.blockers)).toContain("NO_REQUIRED");
+	});
+
+	test("a live owner after a verified cover warns", async () => {
+		const host = makeHost();
+		host.setAgents([{ id: "live", name: "live", kind: "sub", status: "running", parentId: "Main" }]);
+		host.seedBranch([
+			legacyMode(),
+			legacyEvent(2, "contract", { contract: legacyContract(), retired: [] }),
+			legacyEvent(3, "open", { branch: legacyBranch({ id: "b1" }) }),
+			legacyEvent(4, "open", {
+				branch: legacyBranch({
+					id: "b2",
+					status: "active",
+					verified: false,
+					disposition: undefined,
+					spawn: { at: 1_700_000_000_001, agentId: "live", tier: "good" },
+				}),
+			}),
+		]);
+		await host.fire("session_start", { agent: MAIN });
+		expect(codes(sealDetails(await ok(host, "seal", {})).warnings)).toContain("COVER_AND_LIVE");
+	});
+});
+
+describe("remaining command and tool edges", () => {
+	test("missing evidence hints, retro budgets, and nested agents warn", async () => {
+		const hinted = makeHost();
+		await enter(hinted);
+		await setContract(hinted, [
+			{ id: "a", description: "A", required: true, evidenceHint: "path:other.txt" },
+		]);
+		await open(hinted, "b1", "a");
+		await write(hinted, "proof.txt");
+		await report(hinted, "b1", "covered", { evidence: ["path:proof.txt"] });
+		await ok(hinted, "verify", { id: "b1" });
+		expect(codes(sealDetails(await ok(hinted, "seal", {})).warnings)).toContain("EVIDENCE_HINT_MISSING");
+
+		const retro = makeHost({ config: { retroRecentAttempts: 1 } });
+		await enter(retro);
+		await setContract(retro);
+		await open(retro, "b1", "a");
+		await report(retro, "b1", "progress", { nextAngle: "first-next" });
+		await report(retro, "b1", "progress", { nextAngle: "second-next" });
+		const digest = await ok(retro, "retro", {});
+		expect(digest.content).toContain("second-next");
+		expect(digest.content).not.toContain("first-next");
+
+		const global = makeHost({ config: { retroRecentAttempts: 1 } });
+		await enter(global);
+		await setContract(global, keys(["a", "b"]));
+		await open(global, "b1", "a");
+		await report(global, "b1", "progress", { nextAngle: "older-next" });
+		global.advance(1);
+		await open(global, "b2", "b");
+		await report(global, "b2", "progress", { nextAngle: "newer-next" });
+		const globalDigest = await ok(global, "retro", {});
+		expect(globalDigest.content).toContain("newer-next");
+		expect(globalDigest.content).not.toContain("older-next");
+
+		const nested = makeHost();
+		await enter(nested);
+		await setContract(nested);
+		await open(nested, "b1", "a");
+		await write(nested, "a.txt");
+		await report(nested, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(nested, "verify", { id: "b1" });
+		nested.setAgents([{ id: "nested", name: "nested", kind: "sub", status: "running", parentId: "b1" }]);
+		expect(codes(sealDetails(await ok(nested, "seal", {})).warnings)).toContain("UNTRACKED_AGENT");
+	});
+
+	test("contract and branch input validation errors are stable", async () => {
+		const host = makeHost();
+		await enter(host);
+		expect(await failed(host, "contract", {
+			goal: "No keys",
+			covers: [],
+		})).toContain("NO_KEYS");
+		expect(await failed(host, "contract", {
+			goal: "Duplicate",
+			covers: [
+				{ id: "a", description: "A", required: true },
+				{ id: "a", description: "A2", required: true },
+			],
+		})).toContain("KEY_DUPLICATE");
+		expect(await failed(host, "contract", {
+			goal: "No required",
+			covers: [{ id: "a", description: "A", required: false }],
+		})).toContain("NO_REQUIRED");
+		expect(await failed(host, "contract", {
+			goal: "Bad id",
+			covers: [{ id: "A", description: "A", required: true }],
+		})).toContain("KEY_ID_INVALID");
+		expect(await failed(host, "contract", {
+			goal: "Bad floor",
+			covers: [{ id: "a", description: "A", required: true, minAttempts: 0 }],
+		})).toContain("MIN_ATTEMPTS_INVALID");
+		expect(await failed(host, "contract", {
+			goal: "Bad budget",
+			covers: keys(["a"]),
+			budget: { maxBranches: 0 },
+		})).toContain("BUDGET_INVALID");
+		await setContract(host);
+		expect(await failed(host, "contract", {
+			goal: "Prove the campaign",
+			covers: keys(["a"]),
+		})).toContain("CONTRACT_REVISION_REQUIRED");
+		expect(await failed(host, "open_branch", {
+			id: "b1",
+			role: "worker",
+			scope: "Invalid role",
+			covers: "a",
+			angle: "angle",
+		})).toContain("ROLE_INVALID");
+		expect(await failed(host, "open_branch", {
+			id: "b1",
+			role: "explore",
+			scope: "Invalid tier",
+			covers: "a",
+			angle: "angle",
+			tier: "slow",
+		})).toContain("TIER_INVALID");
+		await open(host, "b1", "a");
+		expect(await failed(host, "report", {
+			id: "b1",
+			outcome: "progress",
+			summary: "bad evidence",
+			evidence: ["no-prefix"],
+		})).toContain("INVALID_EVIDENCE");
+	});
+
+	test("retirement, branch identity, parent, and agent collision errors", async () => {
+		const retire = makeHost();
+		await enter(retire);
+		await setContract(retire, keys(["a", "b"]));
+		await open(retire, "b1", "a");
+		expect(await failed(retire, "contract", {
+			goal: "Prove the campaign",
+			covers: keys(["b"]),
+			revise: true,
+			reason: "try retire live",
+		})).toContain("RETIRE_LIVE");
+
+		const identity = makeHost();
+		await enter(identity);
+		await setContract(identity, keys(["a", "b"]));
+		await open(identity, "b1", "a");
+		expect(await failed(identity, "report", {
+			id: "missing",
+			outcome: "progress",
+			summary: "missing branch",
+		})).toContain("UNKNOWN_BRANCH");
+		expect(await failed(identity, "open_branch", {
+			id: "b2",
+			role: "explore",
+			scope: "Missing parent",
+			covers: "b",
+			angle: "angle-b2",
+			parentId: "missing",
+		})).toContain("UNKNOWN_PARENT");
+		identity.setAgents([{ id: "b2", name: "b2", kind: "sub", status: "idle", parentId: "Main" }]);
+		expect(await failed(identity, "open_branch", {
+			id: "b2",
+			role: "explore",
+			scope: "Collision",
+			covers: "b",
+			angle: "angle-b2",
+		})).toContain("AGENT_EXISTS");
+	});
+
+	test("tool errors for mode, contract, verification, and hint command", async () => {
+		const inactive = makeHost();
+		expect(await failed(inactive, "board", {})).toContain("MODE_NOT_ACTIVE");
+
+		const host = makeHost();
+		await enter(host);
+		expect(await failed(host, "contract", {
+			goal: "Revision without contract",
+			covers: keys(["a"]),
+			revise: true,
+		})).toContain("CONTRACT_MISSING");
+		await setContract(host);
+		await open(host, "b1", "a");
+		expect(await failed(host, "verify", { id: "b1" })).toContain("NOT_COVERED");
+		await host.runCommand("ariadne", "hint command hint");
+		await report(host, "b1", "blocked");
+		const retry = await open(host, "b2", "a", { angle: "angle-b2" });
+		expect(retry.content).toContain("command hint");
 	});
 });
 
@@ -999,6 +1389,7 @@ describe("replay and session lifecycle", () => {
 		]);
 		await unknown.fire("session_start", { agent: MAIN });
 		expect(unknown.notifications.some(item => item.text.includes("replay"))).toBe(true);
+		expect(codes(sealDetails(await ok(unknown, "seal", {})).warnings)).toContain("REPLAY_WARNING");
 	});
 
 	test("compaction injects the digest, session_clear keeps the ledger, and subagents are ignored", async () => {
@@ -1079,8 +1470,9 @@ describe("Vibe exclusion and stripped tools", () => {
 
 	test("choosing autonomy while inactive enters the mode", async () => {
 		const host = makeHost();
-		await host.runCommand("ariadne", "autonomy autopilot");
+		await host.runCommand("ariadne", "autonomy autopilot Start the campaign.");
 		expect(host.getActiveTools()).toContain("contract");
+		expect(host.sentUserMessages.at(-1)).toBe("Start the campaign.");
 		host.setConfirm(false);
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} }))?.block).not.toBe(true);
 	});
