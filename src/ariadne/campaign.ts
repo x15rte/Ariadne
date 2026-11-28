@@ -5,6 +5,7 @@ import {
 	EVENT_CUSTOM_TYPE,
 	EVENT_VERSION,
 	initialState,
+	replayEvents,
 	type AriadneEvent,
 	type AriadneEventInput,
 	type AriadneState,
@@ -14,6 +15,8 @@ export interface Campaign {
 	state(): AriadneState;
 	config(): AriadneConfig;
 	append(input: AriadneEventInput): AriadneState;
+	replay(): AriadneState;
+	reset(): AriadneState;
 	subscribe(listener: (state: AriadneState) => void): () => void;
 }
 
@@ -36,24 +39,54 @@ export function createCampaign(host: AriadneHost, config: AriadneConfig): Campai
 		for (const listener of listeners) listener(state);
 	}
 
+	function replace(state: AriadneState): AriadneState {
+		current = state;
+		notify(state);
+		return state;
+	}
+
 	return {
 		state: readState,
 		config: () => config,
 		append(input) {
 			const state = readState();
 			const campaignId = state.campaignId === "" ? host.newId() : state.campaignId;
+			const identity = host.getAgentIdentity();
+			const sessionId = host.getSessionId();
 			const event: AriadneEvent = {
+				...input,
 				v: EVENT_VERSION,
 				campaignId,
 				seq: state.seq + 1,
 				at: host.now(),
-				...input,
+				sessionId: sessionId === "" ? state.sessionId : sessionId,
+				directorAgentId: identity.kind === "main" ? identity.id : state.directorAgentId,
 			};
 			const next = apply(state, event);
 			host.appendEntry(EVENT_CUSTOM_TYPE, event);
-			current = next;
-			notify(next);
-			return next;
+			return replace(next);
+		},
+		replay() {
+			const identity = host.getAgentIdentity();
+			const result = replayEvents(host.getBranch(), {
+				sessionId: host.getSessionId(),
+				directorAgentId: identity.kind === "main" ? identity.id : "",
+				autonomy: config.autonomy,
+				now: host.now(),
+			});
+			return replace(result.state);
+		},
+		reset() {
+			const identity = host.getAgentIdentity();
+			return replace(
+				initialState({
+					campaignId: "",
+					sessionId: host.getSessionId(),
+					directorAgentId: identity.id,
+					autonomy: config.autonomy,
+					now: host.now(),
+				}),
+			);
 		},
 		subscribe(listener) {
 			listeners.add(listener);

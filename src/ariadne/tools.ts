@@ -1,30 +1,814 @@
-import { BOARD_DESCRIPTION, EMPTY_COVERAGE, EMPTY_STATUS } from "./brief";
+import { EMPTY_COVERAGE, EMPTY_STATUS, renderBrief, TOOL_DESCRIPTIONS } from "./brief";
 import type { Campaign } from "./campaign";
+import type { AriadneConfig, Tier } from "./config";
+import { branchLiveness, isStale, projectCoverage } from "./coverage";
+import { evaluateSeal } from "./gate";
 import type { AriadneHost, ToolCallContext, ToolResult } from "./host";
+import {
+	AriadneError,
+	effectiveBudget,
+	hasLiveBranch,
+	hasUnverifiedCover,
+	hasVerifiedCover,
+	isLive,
+	validateContract,
+	type Attempt,
+	type AttemptOutcome,
+	type AriadneState,
+	type Branch,
+	type BranchRole,
+	type Budget,
+	type ContractDraft,
+	type CoverageKey,
+	type Evidence,
+	type Fact,
+	type ReviewVerdict,
+} from "./ledger";
+
+export type AriadneToolName =
+	| "contract"
+	| "open_branch"
+	| "report"
+	| "verify"
+	| "hint"
+	| "board"
+	| "retro"
+	| "seal";
 
 export interface RegisteredTools {
-	names: string[];
+	names: AriadneToolName[];
+	execute(name: AriadneToolName, params: Record<string, unknown>, call: ToolCallContext): Promise<ToolResult>;
+}
+
+const ROLES: Record<BranchRole, true> = {
+	recon: true,
+	explore: true,
+	verify: true,
+	report: true,
+	custom: true,
+};
+const OUTCOMES: Record<AttemptOutcome, true> = {
+	progress: true,
+	covered: true,
+	refuted: true,
+	blocked: true,
+	exhausted: true,
+	paused: true,
+};
+const TIERS: Record<Tier, true> = { fast: true, good: true };
+const BRANCH_ID = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
+
+function text(content: string, details: unknown): ToolResult {
+	return { content, details };
+}
+
+function failure(error: unknown): ToolResult {
+	if (error instanceof AriadneError) {
+		return { content: `${error.code}: ${error.message}`, isError: true, details: { code: error.code } };
+	}
+	return {
+		content: `TOOL_ERROR: ${error instanceof Error ? error.message : String(error)}`,
+		isError: true,
+		details: { code: "TOOL_ERROR" },
+	};
+}
+
+async function executeHandler(
+	handler: (params: Record<string, unknown>, call: ToolCallContext) => Promise<ToolResult>,
+	params: Record<string, unknown>,
+	call: ToolCallContext,
+): Promise<ToolResult> {
+	try {
+		return await handler(params, call);
+	} catch (error) {
+		return failure(error);
+	}
+}
+
+function record(value: unknown, field: string): Record<string, unknown> {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		throw new AriadneError("INVALID_INPUT", `${field} must be an object.`);
+	}
+	return value as Record<string, unknown>;
+}
+
+function requiredText(value: unknown, field: string): string {
+	if (typeof value !== "string" || value.trim() === "") {
+		throw new AriadneError("INVALID_INPUT", `${field} must be non-empty.`);
+	}
+	return value.trim();
+}
+
+function optionalText(value: unknown, field: string): string | undefined {
+	if (value === undefined || value === null) return undefined;
+	return requiredText(value, field);
+}
+
+function stringList(value: unknown, field: string): string[] {
+	if (value === undefined || value === null) return [];
+	if (!Array.isArray(value)) throw new AriadneError("INVALID_INPUT", `${field} must be an array.`);
+	return value.map((item, index) => requiredText(item, `${field}[${index}]`));
+}
+
+function parseEvidence(value: unknown, field: string): Evidence[] {
+	if (value === undefined || value === null) return [];
+	if (!Array.isArray(value)) throw new AriadneError("INVALID_INPUT", `${field} must be an array.`);
+	return value.map((item, index) => {
+		const line = requiredText(item, `${field}[${index}]`);
+		if (line.startsWith("path:")) {
+			const path = line.slice("path:".length).trim();
+			if (path === "") throw new AriadneError("INVALID_EVIDENCE", `${field}[${index}] has an empty path.`);
+			return { kind: "path", value: path };
+		}
+		if (line.startsWith("cmd:") || line.startsWith("command:")) {
+			const command = line.slice(line.indexOf(":") + 1).trim();
+			if (command === "") throw new AriadneError("INVALID_EVIDENCE", `${field}[${index}] has an empty command.`);
+			return { kind: "command", value: command };
+		}
+		throw new AriadneError("INVALID_EVIDENCE", `${field}[${index}] must start with path: or cmd:.`);
+	});
+}
+
+function parseFacts(value: unknown, reportEvidence: readonly Evidence[]): Fact[] {
+	if (value === undefined || value === null) return [];
+	if (!Array.isArray(value)) throw new AriadneError("INVALID_INPUT", "facts must be an array.");
+	return value.map((item, index) => {
+		if (typeof item === "string") {
+			const factText = requiredText(item, `facts[${index}]`);
+			if (reportEvidence.length === 0) {
+				throw new AriadneError("FACT_EVIDENCE", `facts[${index}] needs evidence in the same report.`);
+			}
+			return { text: factText, evidence: [...reportEvidence] };
+		}
+		const fact = record(item, `facts[${index}]`);
+		const factText = requiredText(fact["text"], `facts[${index}].text`);
+		const own = parseEvidence(fact["evidence"], `facts[${index}].evidence`);
+		const evidence = own.length > 0 ? own : [...reportEvidence];
+		if (evidence.length === 0) {
+			throw new AriadneError("FACT_EVIDENCE", `facts[${index}] needs at least one evidence line.`);
+		}
+		return { text: factText, evidence };
+	});
+}
+
+function parseCandidates(value: unknown, cap: number | undefined): string[] {
+	const items = stringList(value, "candidateIntents");
+	return cap === undefined ? items : items.slice(0, cap);
+}
+
+function leaseUntil(config: AriadneConfig, now: number): number {
+	return config.staleAfterMs === undefined ? 0 : now + config.staleAfterMs;
+}
+
+function branchList(state: AriadneState): Branch[] {
+	return Object.values(state.branches).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+}
+
+function trackedRunningWorker(state: AriadneState, host: AriadneHost): boolean {
+	const agents = host.agents.list();
+	return branchList(state).some(branch => isLive(branch) && branchLiveness(branch, agents) === "active");
+}
+
+function keyFor(state: AriadneState, keyId: string): CoverageKey {
+	const key = state.contract?.covers.find(item => item.id === keyId);
+	if (key === undefined) throw new AriadneError("UNKNOWN_KEY", `Coverage key ${keyId} is not in the contract.`);
+	return key;
+}
+
+function branchFor(state: AriadneState, id: string): Branch {
+	const branch = state.branches[id];
+	if (branch === undefined) throw new AriadneError("UNKNOWN_BRANCH", `Branch ${id} does not exist.`);
+	return branch;
+}
+
+function requireMode(state: AriadneState): void {
+	if (!state.mode) throw new AriadneError("MODE_NOT_ACTIVE", "Ariadne mode is not active.");
+}
+
+function requireDirector(call: ToolCallContext): void {
+	if (call.agent.kind !== "main") {
+		throw new AriadneError("DIRECTOR_ONLY", "Only the director may use the campaign tools.");
+	}
+}
+
+function coverageWords(state: AriadneState, host: AriadneHost): string {
+	const coverage = projectCoverage(state, host.agents.list());
+	return `Coverage ${coverage.counts.covered}/${coverage.counts.required} covered · ${coverage.counts.activeBranches} active`;
+}
+
+function requireContract(state: AriadneState): NonNullable<AriadneState["contract"]> {
+	if (state.contract === undefined) throw new AriadneError("NO_CONTRACT", "Set a contract first.");
+	return state.contract;
+}
+
+function effectiveLimit(
+	state: AriadneState,
+	config: AriadneConfig,
+): { maxBranches: number | undefined; maxAttemptsPerKey: number | undefined } {
+	const budget = effectiveBudget(state, config);
+	return { maxBranches: budget.maxBranches, maxAttemptsPerKey: budget.maxAttemptsPerKey };
+}
+
+function attemptsForKey(state: AriadneState, keyId: string): Attempt[] {
+	return branchList(state)
+		.filter(branch => branch.covers === keyId)
+		.flatMap(branch => branch.attempts);
+}
+
+function compact(text: string, tokens: number): string {
+	const maxChars = Math.max(1, tokens) * 4;
+	if (text.length <= maxChars) return text;
+	return `${text.slice(0, Math.max(0, maxChars - 30))}\n… compacted; use detail: full`;
+}
+
+function renderCoverage(state: AriadneState, host: AriadneHost): string[] {
+	const coverage = projectCoverage(state, host.agents.list());
+	if (coverage.cells.length === 0) return [EMPTY_STATUS, EMPTY_COVERAGE];
+	return coverage.cells.map(cell => {
+		const marker = cell.marker === undefined ? "" : ` ${cell.marker}`;
+		const branch = cell.branchId === undefined ? "" : ` branch=${cell.branchId}`;
+		const unverified =
+			cell.unverifiedCover === undefined ? "" : ` unverified-cover=${cell.unverifiedCover}`;
+		const superseded = cell.superseded.length === 0 ? "" : ` superseded=${cell.superseded.join(",")}`;
+		const hint = cell.key.evidenceHint === undefined ? "none" : cell.key.evidenceHint;
+		return `- ${cell.key.id} [${cell.required ? "required" : "optional"}] ${cell.state}${marker}${branch}${unverified}${superseded} hint=${hint} attempts=${cell.attempts} independent=${cell.independentAttempts}`;
+	});
+}
+
+function renderBranches(state: AriadneState, host: AriadneHost): string[] {
+	const agents = host.agents.list();
+	const branches = branchList(state);
+	if (branches.length === 0) return ["- none"];
+	return branches.map(branch => {
+		const liveness = branchLiveness(branch, agents);
+		const stale = isStale(branch, host.now(), host.getConfig().staleAfterMs) ? " stale" : "";
+		const disposition = branch.disposition === undefined ? "" : ` disposition=${branch.disposition}`;
+		const parent = branch.parentId === undefined ? "" : ` parent=${branch.parentId}`;
+		const spawn =
+			branch.spawn === undefined
+				? " agent=none"
+				: ` agent=${branch.spawn.agentId}${branch.spawn.model === undefined ? "" : ` model=${branch.spawn.model}`}`;
+		return `- ${branch.id} ${branch.status}${stale} key=${branch.covers} angle=${branch.angle} live=${liveness}${parent}${spawn}${disposition}`;
+	});
+}
+
+function renderAttention(state: AriadneState, host: AriadneHost): string[] {
+	const coverage = projectCoverage(state, host.agents.list());
+	const agents = host.agents.list();
+	const notes: string[] = [];
+	for (const cell of coverage.cells) {
+		if (cell.unverifiedCover !== undefined) {
+			notes.push(`UNVERIFIED_COVER key=${cell.key.id} branch=${cell.unverifiedCover}`);
+		}
+	}
+	for (const branch of branchList(state)) {
+		const liveness = branchLiveness(branch, agents);
+		if (liveness === "orphaned") notes.push(`ORPHANED_BRANCH branch=${branch.id}`);
+		if (liveness === "quiet") notes.push(`QUIET_BRANCH branch=${branch.id}`);
+		if (branch.status === "covered" && !branch.verified) {
+			notes.push(`UNVERIFIED_COVER key=${branch.covers} branch=${branch.id}`);
+		}
+		if (!isLive(branch) && (branch.disposition === undefined || branch.disposition.trim() === "")) {
+			notes.push(`MISSING_DISPOSITION branch=${branch.id}`);
+		}
+	}
+	for (const key of state.contract?.covers ?? []) {
+		const attempts = attemptsForKey(state, key.id);
+		const repeated = new Set<string>();
+		const seen = new Set<string>();
+		for (const attempt of attempts) {
+			const angle = attempt.angle.trim().toLowerCase();
+			if (seen.has(angle)) repeated.add(angle);
+			else seen.add(angle);
+		}
+		if (repeated.size > 0) notes.push(`DUPLICATE_ANGLE key=${key.id}`);
+	}
+	return notes;
+}
+
+function renderFullFacts(state: AriadneState): string[] {
+	const lines: string[] = [];
+	for (const branch of branchList(state)) {
+		for (const attempt of branch.attempts) {
+			if (attempt.facts.length === 0 && attempt.candidateIntents.length === 0) continue;
+			lines.push(`- ${branch.id} ${attempt.angle} ${attempt.outcome}`);
+			for (const fact of attempt.facts) lines.push(`  fact: ${fact.text}`);
+			for (const intent of attempt.candidateIntents) lines.push(`  candidate: ${intent}`);
+		}
+	}
+	return lines;
+}
+
+function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" | "full"): string {
+	const coverage = projectCoverage(state, host.agents.list());
+	const lines: string[] = [];
+	if (state.contract === undefined) {
+		lines.push(EMPTY_STATUS, EMPTY_COVERAGE);
+	} else {
+		lines.push(`Ariadne · ${state.campaignId}`);
+		lines.push(`Goal: ${state.contract.goal}`);
+		lines.push(`Contract rev ${state.contract.rev} · ${coverage.counts.covered}/${coverage.counts.required} covered · ${coverage.counts.activeBranches} active`);
+		lines.push("Coverage:");
+		lines.push(...renderCoverage(state, host));
+		lines.push("Branches:");
+		lines.push(...renderBranches(state, host));
+		const frontier = coverage.cells
+			.filter(cell => cell.state === "frontier")
+			.map(cell => `${cell.key.id}${cell.marker === undefined ? "" : ` (${cell.marker})`}`);
+		lines.push(`Frontier: ${frontier.length === 0 ? "none" : frontier.join(", ")}`);
+		const attention = [...new Set(renderAttention(state, host))];
+		lines.push(`Attention: ${attention.length === 0 ? "none" : attention.join(", ")}`);
+		if (detail === "full") {
+			lines.push("Facts and candidate intents:");
+			const facts = renderFullFacts(state);
+			lines.push(...(facts.length === 0 ? ["- none"] : facts));
+			lines.push("Hints:");
+			lines.push(...(state.hints.length === 0 ? ["- none"] : state.hints.map(hint => `- ${hint.text}`)));
+			lines.push("Attempts:");
+			const attempts = branchList(state).flatMap(branch =>
+				branch.attempts.map(
+					attempt =>
+						`- ${branch.id} ${attempt.angle} ${attempt.outcome} review=${attempt.review ?? "none"} model=${attempt.model ?? "none"} tier=${attempt.tier ?? "none"}`,
+				),
+			);
+			lines.push(...(attempts.length === 0 ? ["- none"] : attempts));
+		}
+	}
+	return lines.join("\n");
+}
+
+function renderRetro(state: AriadneState, config: AriadneConfig): string {
+	if (state.contract === undefined) return EMPTY_STATUS;
+	const lines = [`Retro · ${state.campaignId}`];
+	for (const key of state.contract.covers) {
+		const rows = branchList(state)
+			.filter(branch => branch.covers === key.id)
+			.flatMap(branch =>
+				branch.attempts.map(attempt => ({ branch, attempt })),
+			);
+		const recent = rows.slice(-config.retroRecentAttempts);
+		lines.push(`## ${key.id} (${key.required ? "required" : "optional"})`);
+		if (recent.length === 0) {
+			lines.push("- no attempts");
+			continue;
+		}
+		for (const { branch, attempt } of recent) {
+			const evidence = attempt.evidence.map(item => `${item.kind}:${item.value}`).join(", ");
+			lines.push(
+				`- ${branch.id} · ${attempt.angle} · ${attempt.outcome} · ${attempt.model ?? "model?"}/${attempt.tier ?? "tier?"} · review=${attempt.review ?? "none"} · next=${attempt.nextAngle ?? "none"} · disposition=${branch.disposition ?? "none"}`,
+			);
+			if (evidence !== "") lines.push(`  evidence: ${evidence}`);
+			for (const intent of attempt.candidateIntents) lines.push(`  candidate: ${intent}`);
+		}
+	}
+	if (state.hints.length > 0) {
+		lines.push("## Hints");
+		for (const hint of state.hints) lines.push(`- ${hint.text}`);
+	}
+	lines.push("Full transcripts: history://<id>.");
+	return lines.join("\n");
+}
+
+async function runSeal(
+	host: AriadneHost,
+	campaign: Campaign,
+	params: Record<string, unknown>,
+): Promise<ToolResult> {
+	const state = campaign.state();
+	requireMode(state);
+	const directorSummary = optionalText(params["summary"], "summary");
+	const summary = directorSummary ?? state.chairNote;
+	const author =
+		directorSummary !== undefined ? "director" : state.chairNote !== undefined ? "chair" : "none";
+	const result = evaluateSeal({
+		state,
+		config: campaign.config(),
+		agents: host.agents.list(),
+		now: host.now(),
+		...(summary === undefined ? {} : { summary }),
+		summaryAuthor: author,
+	});
+	const artifacts: string[] = [];
+	if (campaign.config().sealReport) {
+		const stamp = new Date(result.details.generatedAt).toISOString().replace(/[:.]/g, "-");
+		const path = `${campaign.config().artifactRoot}/${state.campaignId}/report-${stamp}.md`;
+		await host.fs.write(path, result.report);
+		artifacts.push(path);
+	}
+	const details = { ...result.details, artifacts, reportText: result.report };
+	const verdictLine = `Seal: ${result.verdict}${result.passed ? " (passed)" : " (blocked)"} · ${result.details.coverage.counts.covered}/${result.details.coverage.counts.required} required covered`;
+	const blockers =
+		result.details.blockers.length === 0
+			? ""
+			: ` · blockers: ${result.details.blockers.map(item => item.code).join(", ")}`;
+	const artifactLine = artifacts.length === 0 ? "" : ` · report: ${artifacts[0]}`;
+	return text(`${verdictLine}${blockers}${artifactLine}`, details);
 }
 
 export function registerTools(host: AriadneHost, campaign: Campaign): RegisteredTools {
-	host.registerTool({
-		name: "board",
-		description: BOARD_DESCRIPTION,
-		parameters: host.schema.object({ detail: host.schema.optional(host.schema.string()) }),
-		defaultInactive: true,
-		approval: "read",
-		async execute(_params: Record<string, unknown>, call: ToolCallContext): Promise<ToolResult> {
-			if (call.agent.kind !== "main") {
-				return { content: "DIRECTOR_ONLY: only the director may use board.", isError: true };
-			}
-			if (!campaign.state().mode) {
-				return { content: "Ariadne mode is not active.", isError: true };
-			}
-			return {
-				content: `${EMPTY_STATUS}\n${EMPTY_COVERAGE}`,
-				details: { contract: null, covered: 0, total: 0, active: 0 },
+	const schema = host.schema;
+	const handlers: Record<AriadneToolName, (params: Record<string, unknown>, call: ToolCallContext) => Promise<ToolResult>> = {
+		async contract(params, call) {
+			requireDirector(call);
+			const state = campaign.state();
+			requireMode(state);
+			const draft: ContractDraft = {
+				goal: requiredText(params["goal"], "goal"),
+				covers: Array.isArray(params["covers"])
+					? params["covers"].map((item, index) => {
+							const key = record(item, `covers[${index}]`);
+							return {
+								id: requiredText(key["id"], `covers[${index}].id`),
+								description: requiredText(key["description"], `covers[${index}].description`),
+								required: key["required"] === true,
+								...(key["evidenceHint"] === undefined
+									? {}
+									: { evidenceHint: requiredText(key["evidenceHint"], `covers[${index}].evidenceHint`) }),
+								...(key["minAttempts"] === undefined
+									? {}
+									: { minAttempts: key["minAttempts"] as number }),
+							};
+						})
+					: [],
+				...(params["constraints"] === undefined
+					? {}
+					: { constraints: stringList(params["constraints"], "constraints") }),
+				...(params["budget"] === undefined
+					? {}
+					: { budget: params["budget"] as Budget }),
+				...(params["revise"] === true ? { revise: true } : {}),
+				...(params["reason"] === undefined ? {} : { reason: requiredText(params["reason"], "reason") }),
 			};
+			const result = validateContract(state, draft, host.now(), trackedRunningWorker(state, host));
+			campaign.append({ type: "contract", contract: result.contract, retired: result.retired });
+			if (state.autonomy === "autopilot") {
+				campaign.append({
+					type: "note",
+					note: {
+						at: host.now(),
+						kind: "self-operation",
+						text: "Contract set in autopilot without chair confirmation.",
+						author: "director",
+					},
+				});
+			}
+			const retired = result.retired.map(item => item.key.id);
+			return text(
+				`Contract rev ${result.contract.rev}: ${result.contract.goal}\nKeys: ${result.contract.covers.map(key => `${key.id}${key.required ? "*" : ""}`).join(", ")}${retired.length === 0 ? "" : `\nRetired: ${retired.join(", ")}`}`,
+				{ contract: result.contract, retired, coverage: coverageWords(campaign.state(), host) },
+			);
 		},
-	});
-	return { names: ["board"] };
+		async open_branch(params, call) {
+			requireDirector(call);
+			const state = campaign.state();
+			requireMode(state);
+			requireContract(state);
+			const id = requiredText(params["id"], "id");
+			if (!BRANCH_ID.test(id)) throw new AriadneError("BRANCH_ID_INVALID", `Invalid branch id: ${id}`);
+			const existing = Object.values(state.branches).find(
+				branch => branch.id.toLowerCase() === id.toLowerCase(),
+			);
+			if (existing !== undefined) throw new AriadneError("DUPLICATE_BRANCH", `Branch ${id} already exists.`);
+			const agent = host.agents.list().find(item => item.id.toLowerCase() === id.toLowerCase() || item.name.toLowerCase() === id.toLowerCase());
+			if (agent !== undefined) throw new AriadneError("AGENT_EXISTS", `Agent ${id} already exists.`);
+			const covers = requiredText(params["covers"], "covers");
+			const key = keyFor(state, covers);
+			if (state.retiredKeys.includes(covers)) throw new AriadneError("KEY_RETIRED", `Key ${covers} is retired.`);
+			if (hasVerifiedCover(state, covers)) throw new AriadneError("KEY_COVERED", `Key ${covers} has a verified cover.`);
+			if (hasLiveBranch(state, covers)) throw new AriadneError("LIVE_OWNER", `Key ${covers} already has a live branch.`);
+			if (hasUnverifiedCover(state, covers)) {
+				throw new AriadneError("UNVERIFIED_COVER", `Key ${covers} has an unverified cover; verify or downgrade it first.`);
+			}
+			const { maxBranches } = effectiveLimit(state, campaign.config());
+			if (maxBranches !== undefined && Object.keys(state.branches).length >= maxBranches) {
+				throw new AriadneError("BUDGET_BRANCHES", `Branch budget ${maxBranches} reached.`);
+			}
+			const role = requiredText(params["role"], "role") as BranchRole;
+			if (ROLES[role] !== true) {
+				throw new AriadneError(
+					"ROLE_INVALID",
+					`Invalid branch role: ${role}; use ${Object.keys(ROLES).join(", ")}.`,
+				);
+			}
+			if (Array.isArray(params["entryPoints"]) && params["entryPoints"].length === 0) {
+				throw new AriadneError("ENTRY_POINTS_EMPTY", "entryPoints, when supplied, must not be empty.");
+			}
+			const scope = requiredText(params["scope"], "scope");
+			const angle = requiredText(params["angle"], "angle");
+			const tier = optionalText(params["tier"], "tier") as Tier | undefined;
+			if (tier !== undefined && TIERS[tier] !== true) throw new AriadneError("TIER_INVALID", `Invalid tier: ${tier}`);
+			const parentId = optionalText(params["parentId"], "parentId");
+			if (parentId !== undefined && state.branches[parentId] === undefined) {
+				throw new AriadneError("UNKNOWN_PARENT", `Parent branch ${parentId} does not exist.`);
+			}
+			const now = host.now();
+			const branch: Branch = {
+				id,
+				role,
+				scope,
+				entryPoints: stringList(params["entryPoints"], "entryPoints"),
+				covers,
+				angle,
+				...(tier === undefined ? {} : { tier }),
+				contractRev: state.contract?.rev ?? 1,
+				...(parentId === undefined ? {} : { parentId }),
+				status: "open",
+				createdAt: now,
+				updatedAt: now,
+				leaseUntil: leaseUntil(campaign.config(), now),
+				attempts: [],
+				evidence: [],
+				verified: false,
+			};
+			campaign.append({ type: "open", branch });
+			const prior = branchList(state)
+				.filter(item => item.covers === covers && !isLive(item))
+				.slice(-3);
+			const brief = renderBrief({
+				campaignId: state.campaignId,
+				contract: requireContract(state),
+				key,
+				branch,
+				priorBranches: prior,
+				hints: state.hints,
+				artifactRoot: campaign.config().artifactRoot,
+				...(campaign.config().briefMaxTokens === undefined
+					? {}
+					: { briefMaxTokens: campaign.config().briefMaxTokens }),
+			});
+			const worker = tier === "fast" ? "sonic" : "task";
+			return text(
+				`${brief}\n\nNext: task({ name: "${id}", agent: "${worker}", task: <the brief> })`,
+				{ branch, brief, next: { name: id, agent: worker } },
+			);
+		},
+		async report(params, call) {
+			requireDirector(call);
+			const state = campaign.state();
+			requireMode(state);
+			const branch = branchFor(state, requiredText(params["id"], "id"));
+			if (branch.verified) throw new AriadneError("FROZEN", `Branch ${branch.id} is verified and frozen.`);
+			const outcome = requiredText(params["outcome"], "outcome") as AttemptOutcome;
+			if (OUTCOMES[outcome] !== true) throw new AriadneError("OUTCOME_INVALID", `Invalid outcome: ${outcome}`);
+			const summary = requiredText(params["summary"], "summary");
+			const downgrade =
+				branch.status === "covered" &&
+				!branch.verified &&
+				(outcome === "blocked" || outcome === "exhausted");
+			if (!isLive(branch) && !downgrade) {
+				throw new AriadneError("TERMINAL_BRANCH", `Branch ${branch.id} is ${branch.status}; later reports are rejected.`);
+			}
+			const evidence = parseEvidence(params["evidence"], "evidence");
+			const facts = parseFacts(params["facts"], evidence);
+			if (outcome === "covered" && !evidence.some(item => item.kind === "path")) {
+				throw new AriadneError("COVER_NEEDS_PATH", "A covered outcome needs at least one path: evidence line.");
+			}
+			if (outcome === "refuted" && evidence.length === 0) {
+				throw new AriadneError("REFUTE_NEEDS_EVIDENCE", "A refuted outcome needs evidence.");
+			}
+			const { maxAttemptsPerKey } = effectiveLimit(state, campaign.config());
+			const keyAttempts = attemptsForKey(state, branch.covers);
+			if (maxAttemptsPerKey !== undefined && keyAttempts.length >= maxAttemptsPerKey) {
+				throw new AriadneError("BUDGET_ATTEMPTS", `Attempt budget ${maxAttemptsPerKey} reached for ${branch.covers}.`);
+			}
+			const now = host.now();
+			const review = optionalText(params["review"], "review") as ReviewVerdict | undefined;
+			if (review !== undefined && review !== "thin" && review !== "solid") {
+				throw new AriadneError("REVIEW_INVALID", `Invalid review: ${review}`);
+			}
+			const nextAngle = optionalText(params["nextAngle"], "nextAngle");
+			const attempt: Attempt = {
+				at: now,
+				angle: branch.angle,
+				outcome,
+				summary,
+				facts,
+				evidence,
+				candidateIntents: parseCandidates(params["candidateIntents"], campaign.config().maxCandidateIntents),
+				...(nextAngle === undefined ? {} : { nextAngle }),
+				...(branch.spawn?.model === undefined ? {} : { model: branch.spawn.model }),
+				...((branch.spawn?.tier ?? branch.tier) === undefined
+					? {}
+					: { tier: (branch.spawn?.tier ?? branch.tier) as Tier }),
+				...(review === undefined ? {} : { review }),
+			};
+			const terminal = outcome !== "progress";
+			const status = outcome === "progress" ? "active" : outcome;
+			const nextBranch: Branch = {
+				...branch,
+				status,
+				updatedAt: now,
+				leaseUntil: terminal ? 0 : leaseUntil(campaign.config(), now),
+				attempts: [...branch.attempts, attempt],
+				evidence: [...branch.evidence, ...evidence],
+				...(terminal ? { disposition: summary } : {}),
+				...(outcome === "paused" ? { pausedReason: summary } : {}),
+			};
+			campaign.append({ type: "attempt", branch: nextBranch });
+			return text(
+				`Reported ${outcome} for ${branch.id} (${branch.covers}). ${coverageWords(campaign.state(), host)}`,
+				{ branch: nextBranch, attempt },
+			);
+		},
+		async verify(params, call) {
+			requireDirector(call);
+			const state = campaign.state();
+			requireMode(state);
+			const branch = branchFor(state, requiredText(params["id"], "id"));
+			if (branch.status !== "covered") {
+				throw new AriadneError("NOT_COVERED", `Branch ${branch.id} is ${branch.status}, not covered.`);
+			}
+			if (branch.verified) throw new AriadneError("FROZEN", `Branch ${branch.id} is verified and frozen.`);
+			const covering = [...branch.attempts].reverse().find(attempt => attempt.outcome === "covered");
+			if (covering === undefined) throw new AriadneError("NOT_COVERED", `Branch ${branch.id} has no covering attempt.`);
+			const explicit = parseEvidence(params["evidence"], "evidence");
+			const all = [...covering.evidence, ...explicit];
+			const unique = [...new Map(all.map(item => [`${item.kind}:${item.value}`, item])).values()];
+			const maxBytes = campaign.config().evidenceMaxBytes;
+			const resolved: Evidence[] = [];
+			let hasFile = false;
+			let missing = false;
+			for (const item of unique) {
+				if (item.kind === "command") {
+					resolved.push(item);
+					continue;
+				}
+				const stat = host.fs.stat(item.value);
+				if (!stat.exists) {
+					missing = true;
+					resolved.push({ ...item, note: "missing" });
+					continue;
+				}
+				if (!stat.isFile) {
+					resolved.push({ ...item, note: "directory" });
+					continue;
+				}
+				if (maxBytes !== undefined && stat.size > maxBytes) {
+					throw new AriadneError(
+						"EVIDENCE_TOO_LARGE",
+						`${item.value} is ${stat.size} bytes; the cap is ${maxBytes}.`,
+					);
+				}
+				const sha256 = await host.fs.hash(item.value);
+				hasFile = true;
+				resolved.push({ ...item, sha256 });
+			}
+			const verified = hasFile && !missing;
+			if (!verified) {
+				return text(
+					`Verify: unverified for ${branch.id}${missing ? " (missing path)" : " (no regular file hashed)"}.`,
+					{ branchId: branch.id, verified: false, evidence: resolved },
+				);
+			}
+			const nextBranch: Branch = {
+				...branch,
+				verified: true,
+				updatedAt: host.now(),
+				leaseUntil: 0,
+				evidence: [...branch.evidence, ...resolved],
+			};
+			campaign.append({ type: "verify", branch: nextBranch });
+			return text(
+				`Verified ${branch.id}: ${resolved.filter(item => item.sha256 !== undefined).length} file hash(es). ${coverageWords(campaign.state(), host)}`,
+				{ branch: nextBranch, verified: true, evidence: resolved },
+			);
+		},
+		async hint(params, call) {
+			requireDirector(call);
+			const state = campaign.state();
+			requireMode(state);
+			const hint = {
+				id: host.newId(),
+				text: requiredText(params["text"], "text"),
+				at: host.now(),
+				author: "human" as const,
+			};
+			campaign.append({ type: "hint", hint });
+			return text(`Hint recorded: ${hint.text}`, { hint });
+		},
+		async board(params, call) {
+			requireDirector(call);
+			const state = campaign.state();
+			requireMode(state);
+			const detailParam = optionalText(params["detail"], "detail");
+			const detail = detailParam === "full" ? "full" : "compact";
+			const content = detail === "compact" ? compact(renderBoard(state, host, detail), campaign.config().boardCompactTokens) : renderBoard(state, host, detail);
+			const coverage = projectCoverage(state, host.agents.list());
+			return text(content, {
+				contract: state.contract ?? null,
+				campaignId: state.campaignId,
+				sessionId: state.sessionId,
+				mode: state.mode,
+				autonomy: state.autonomy,
+				coverage,
+				counts: coverage.counts,
+				branches: branchList(state),
+				hints: state.hints,
+			});
+		},
+		async retro(_params, call) {
+			requireDirector(call);
+			const state = campaign.state();
+			requireMode(state);
+			return text(renderRetro(state, campaign.config()), {
+				contract: state.contract ?? null,
+				branches: branchList(state),
+				hints: state.hints,
+			});
+		},
+		async seal(params, call) {
+			requireDirector(call);
+			return runSeal(host, campaign, params);
+		},
+	};
+
+	const definitions: Record<AriadneToolName, { parameters: unknown }> = {
+		contract: {
+			parameters: schema.object({
+				goal: schema.string(),
+				covers: schema.array(
+					schema.object({
+						id: schema.string(),
+						description: schema.string(),
+						required: schema.boolean(),
+						evidenceHint: schema.optional(schema.string()),
+						minAttempts: schema.optional(schema.number()),
+					}),
+				),
+				constraints: schema.optional(schema.array(schema.string())),
+				budget: schema.optional(schema.object({})),
+				revise: schema.optional(schema.boolean()),
+				reason: schema.optional(schema.string()),
+			}),
+		},
+		open_branch: {
+			parameters: schema.object({
+				id: schema.string(),
+				role: schema.describe(schema.string(), "recon | explore | verify | report | custom"),
+				scope: schema.string(),
+				entryPoints: schema.optional(schema.array(schema.string())),
+				covers: schema.string(),
+				angle: schema.string(),
+				tier: schema.describe(schema.optional(schema.string()), "fast | good"),
+				parentId: schema.optional(schema.string()),
+			}),
+		},
+		report: {
+			parameters: schema.object({
+				id: schema.string(),
+				outcome: schema.describe(
+					schema.string(),
+					"progress | covered | refuted | blocked | exhausted | paused",
+				),
+				summary: schema.string(),
+				facts: schema.optional(
+					schema.array(
+						schema.object({
+							text: schema.string(),
+							evidence: schema.optional(schema.array(schema.string())),
+						}),
+					),
+				),
+				evidence: schema.optional(schema.array(schema.string())),
+				candidateIntents: schema.optional(schema.array(schema.string())),
+				review: schema.describe(schema.optional(schema.string()), "thin | solid"),
+				nextAngle: schema.optional(schema.string()),
+			}),
+		},
+		verify: {
+			parameters: schema.object({
+				id: schema.string(),
+				evidence: schema.optional(schema.array(schema.string())),
+			}),
+		},
+		hint: { parameters: schema.object({ text: schema.string() }) },
+		board: {
+			parameters: schema.object({
+				detail: schema.describe(schema.optional(schema.string()), "compact | full"),
+			}),
+		},
+		retro: { parameters: schema.object({}) },
+		seal: {
+			parameters: schema.object({ summary: schema.optional(schema.string()) }),
+		},
+	};
+
+	const names = Object.keys(definitions) as AriadneToolName[];
+	for (const name of names) {
+		host.registerTool({
+			name,
+			description: TOOL_DESCRIPTIONS[name],
+			parameters: definitions[name].parameters,
+			defaultInactive: true,
+			approval: "read",
+			execute: (params, call) => executeHandler(handlers[name], params, call),
+		});
+	}
+
+	return {
+		names,
+		execute(name, params, call) {
+			return executeHandler(handlers[name], params, call);
+		},
+	};
 }

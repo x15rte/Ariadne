@@ -1,17 +1,16 @@
 import type { AriadneConfig } from "./config";
+import type { AgentIdentity, AgentLiveness, SessionEntryLike } from "./types";
 
-export interface AgentIdentity {
-	kind: "main" | "sub";
-	id: string;
-	name: string;
-	depth: number;
-	parentId?: string;
+export type { AgentIdentity, AgentLiveness, SessionEntryLike } from "./types";
+
+export interface StatLike {
+	exists: boolean;
+	isFile: boolean;
+	size: number;
 }
 
-export interface SessionEntryLike {
-	type: string;
-	customType?: string;
-	data?: unknown;
+export interface CommandContext {
+	newSession(): Promise<void>;
 }
 
 export interface ToolCallContext {
@@ -47,18 +46,50 @@ export interface AriadneSchemaBuilder {
 }
 
 export interface AriadneHostEventMap {
+	session_start: { agent: AgentIdentity };
+	session_switch: { agent: AgentIdentity };
+	session_branch: { agent: AgentIdentity };
+	session_tree: { agent: AgentIdentity };
 	before_agent_start: {
 		agent: AgentIdentity;
 		reason: "prompt" | "revive";
 		systemPrompt: string[];
 	};
+	tool_call: {
+		agent: AgentIdentity;
+		toolName: string;
+		input: Record<string, unknown>;
+		toolCallId?: string;
+	};
+	tool_result: {
+		agent: AgentIdentity;
+		toolName: string;
+		input: Record<string, unknown>;
+		details: unknown;
+		isError: boolean;
+		toolCallId?: string;
+	};
+	mode_changed: { state: { vibe: { status: "inactive" | "active" } } };
+	session_clear: { agent: AgentIdentity };
+	session_compacting: { agent: AgentIdentity };
+	session_shutdown: { agent: AgentIdentity };
 }
 
 export type AriadneEventName = keyof AriadneHostEventMap;
 export type AriadneHostEvent<E extends AriadneEventName> = AriadneHostEventMap[E];
 
 export interface AriadneHostResultMap {
+	session_start: void;
+	session_switch: void;
+	session_branch: void;
+	session_tree: void;
 	before_agent_start: { systemPrompt?: string[] } | void;
+	tool_call: { block?: boolean; reason?: string } | void;
+	tool_result: void;
+	mode_changed: void;
+	session_clear: void;
+	session_compacting: { context?: string[] } | void;
+	session_shutdown: void;
 }
 
 export type AriadneHostResult<E extends AriadneEventName> = AriadneHostResultMap[E];
@@ -71,10 +102,32 @@ export interface AriadneHostUI {
 	notify(text: string, level: "info" | "warning" | "error"): void;
 	setStatus(key: string, text: string | undefined): void;
 	setWidget(key: string, content: string[] | undefined): void;
+	confirm(message: string): Promise<boolean>;
+}
+
+export interface AriadneHostAgents {
+	list(): AgentLiveness[];
+	kill(id: string): Promise<void>;
+}
+
+export interface AriadneHostFs {
+	stat(path: string): StatLike;
+	hash(path: string): Promise<string>;
+	write(path: string, content: string): Promise<void>;
+}
+
+export interface AriadneMessage {
+	customType: string;
+	content: string;
+	display?: boolean;
 }
 
 export interface AriadneHost {
-	registerCommand(name: string, description: string, handler: (args: string) => Promise<void> | void): void;
+	registerCommand(
+		name: string,
+		description: string,
+		handler: (args: string, ctx: CommandContext) => Promise<void> | void,
+	): void;
 	registerTool(tool: AriadneTool): void;
 	getAllTools(): string[];
 	getActiveTools(): string[];
@@ -83,12 +136,21 @@ export interface AriadneHost {
 	on<E extends AriadneEventName>(event: E, handler: AriadneEventHandler<E>): void;
 
 	appendEntry(customType: string, data: unknown): void;
+	getBranch(): SessionEntryLike[];
+	getSessionId(): string;
 
 	getAgentIdentity(): AgentIdentity;
-	getSessionId(): string;
+	getCwd(): string;
 	getConfig(): Partial<AriadneConfig>;
 	now(): number;
 	newId(): string;
 	schema: AriadneSchemaBuilder;
+	sessionModes: { getState(): { vibe: { status: "inactive" | "active" } } } | undefined;
+
 	ui: AriadneHostUI;
+	agents: AriadneHostAgents;
+	fs: AriadneHostFs;
+
+	sendMessage(message: AriadneMessage): void;
+	sendUserMessage(text: string): Promise<void>;
 }

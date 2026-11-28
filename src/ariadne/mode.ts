@@ -1,58 +1,483 @@
-import { emptyCampaignWidget, EMPTY_STATUS, renderDirectorPrompt } from "./brief";
+import { renderDirectorPrompt } from "./brief";
 import type { Campaign } from "./campaign";
-import type { AriadneHost } from "./host";
+import type { Autonomy } from "./config";
+import { isStale, projectCoverage } from "./coverage";
+import type { AriadneHost, CommandContext, ToolCallContext } from "./host";
+import { isLive, type Attempt, type Branch, type Override } from "./ledger";
+import type { RegisteredTools } from "./tools";
 
-export function registerMode(host: AriadneHost, campaign: Campaign, toolNames: readonly string[]): void {
-	campaign.subscribe(state => {
-		const active = state.mode;
-		host.ui.setStatus("ariadne", active ? EMPTY_STATUS : undefined);
-		host.ui.setWidget("ariadne", active ? emptyCampaignWidget() : undefined);
-	});
+const READONLY_LSP: Record<string, true> = {
+	diagnostics: true,
+	definition: true,
+	type_definition: true,
+	implementation: true,
+	references: true,
+	hover: true,
+	symbols: true,
+	status: true,
+	capabilities: true,
+};
+const BLOCKED_TOOLS: Record<string, true> = {
+	bash: true,
+	edit: true,
+	eval: true,
+	browser: true,
+	ast_edit: true,
+};
+const AUTONOMIES: Record<Autonomy, true> = { chair: true, autopilot: true, observer: true };
 
-	const enter = async (): Promise<void> => {
-		if (campaign.state().mode) {
-			host.ui.notify("Ariadne is already active.", "info");
+function formatAge(milliseconds: number): string {
+	const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+	if (seconds < 60) return `${seconds}s`;
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	return `${hours}h`;
+}
+
+function writeTarget(input: Record<string, unknown>): string {
+	const value = input["path"];
+	return typeof value === "string" ? value : "";
+}
+
+function isAllowedWrite(target: string): boolean {
+	if (target.startsWith("agent://") || target.startsWith("out://")) return true;
+	return /^proc:\/\/[^/]+\/kill\/?$/.test(target);
+}
+
+function taskIsIsolated(input: Record<string, unknown>): boolean {
+	if (input["isolated"] === true) return true;
+	const tasks = input["tasks"];
+	return Array.isArray(tasks) && tasks.some(item => typeof item === "object" && item !== null && (item as Record<string, unknown>)["isolated"] === true);
+}
+
+function actionName(toolName: string, input: Record<string, unknown>): string {
+	if (toolName === "lsp") {
+		const action = input["action"];
+		return `lsp:${typeof action === "string" ? action : ""}`;
+	}
+	return toolName;
+}
+
+export function registerMode(host: AriadneHost, campaign: Campaign, tools: RegisteredTools): void {
+	const config = campaign.config();
+	const mainCall = (): ToolCallContext => ({ agent: host.getAgentIdentity() });
+
+	function syncUi(): void {
+		const state = campaign.state();
+		if (!state.mode) {
+			host.ui.setStatus("ariadne", undefined);
+			host.ui.setWidget("ariadne", undefined);
 			return;
 		}
+		const agents = host.agents.list();
+		const coverage = projectCoverage(state, agents);
+		host.ui.setStatus(
+			"ariadne",
+			`ARIADNE · ${coverage.counts.covered}/${coverage.counts.required} covered · ${coverage.counts.activeBranches} active · ${coverage.counts.orphaned} orphaned · ${coverage.counts.quiet} quiet`,
+		);
+		const branches = Object.values(state.branches)
+			.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+			.slice(0, 10);
+		if (branches.length === 0) {
+			host.ui.setWidget("ariadne", ["No branches."]);
+			return;
+		}
+		const now = host.now();
+		host.ui.setWidget(
+			"ariadne",
+			branches.map(branch => {
+				const last = branch.attempts[branch.attempts.length - 1];
+				const stale = isStale(branch, now, config.staleAfterMs) ? " stale" : "";
+				return `${branch.id} · ${branch.status}${stale} · ${branch.covers} · ${formatAge(now - branch.updatedAt)} · review=${last?.review ?? "none"}`;
+			}),
+		);
+	}
+
+	campaign.subscribe(syncUi);
+
+	async function activateTools(): Promise<void> {
 		const current = host.getActiveTools();
 		const known = new Set(host.getAllTools());
-		const additions = toolNames.filter(name => known.has(name) && !current.includes(name));
+		const additions = tools.names.filter(name => known.has(name) && !current.includes(name));
 		await host.setActiveTools([...current, ...additions]);
-		campaign.append({ type: "mode", mode: true, autonomy: campaign.config().autonomy });
-		host.ui.notify("Ariadne active.", "info");
-	};
+	}
 
-	const leave = async (): Promise<void> => {
-		if (!campaign.state().mode) {
-			host.ui.notify("Ariadne is not active.", "info");
+	async function deactivateTools(): Promise<void> {
+		const remove = new Set<string>(tools.names);
+		await host.setActiveTools(host.getActiveTools().filter(name => !remove.has(name)));
+	}
+
+	async function enter(directive?: string, autonomy?: Autonomy): Promise<void> {
+		const state = campaign.state();
+		if (state.mode) {
+			if (directive !== undefined) await host.sendUserMessage(directive);
+			else host.ui.notify("Ariadne is already active.", "info");
 			return;
 		}
-		const removed = new Set(toolNames);
-		await host.setActiveTools(host.getActiveTools().filter(name => !removed.has(name)));
-		campaign.append({ type: "mode", mode: false, autonomy: campaign.config().autonomy });
-		host.ui.notify("Ariadne off.", "info");
-	};
+		const modes = host.sessionModes;
+		if (modes === undefined) {
+			host.ui.notify("Ariadne: Vibe check skipped because mode state is unavailable.", "warning");
+		} else if (modes.getState().vibe.status === "active") {
+			host.ui.notify("Ariadne cannot enter while Vibe is active. Exit Vibe first.", "error");
+			return;
+		}
+		await activateTools();
+		campaign.append({ type: "mode", mode: true, autonomy: autonomy ?? state.autonomy });
+		host.ui.notify("Ariadne active. You are the chair; the director plans and dispatches.", "info");
+		if (directive !== undefined && directive.trim() !== "") {
+			await host.sendUserMessage(directive);
+		}
+	}
 
-	host.registerCommand("ariadne", "Enter or leave the Ariadne campaign mode.", async args => {
-		const arg = args.trim();
-		if (arg === "") {
+	async function leave(reason?: string): Promise<void> {
+		const state = campaign.state();
+		if (!state.mode) {
+			if (reason === undefined) host.ui.notify("Ariadne is not active.", "info");
+			return;
+		}
+		await deactivateTools();
+		campaign.append({ type: "mode", mode: false, autonomy: state.autonomy });
+		host.ui.notify(reason ?? "Ariadne off. Workers remain alive.", "info");
+	}
+
+	async function runBoard(): Promise<void> {
+		const result = await tools.execute("board", { detail: "full" }, mainCall());
+		if (result.isError) host.ui.notify(result.content, "error");
+		else host.sendMessage({ customType: "ariadne.board", content: result.content, display: true });
+	}
+
+	async function runRetro(): Promise<void> {
+		const result = await tools.execute("retro", {}, mainCall());
+		if (result.isError) host.ui.notify(result.content, "error");
+		else host.sendMessage({ customType: "ariadne.retro", content: result.content, display: true });
+	}
+
+	async function runHint(text: string): Promise<void> {
+		if (text.trim() === "") {
+			host.ui.notify("Usage: /ariadne hint <text>", "warning");
+			return;
+		}
+		const result = await tools.execute("hint", { text }, mainCall());
+		host.ui.notify(result.content, result.isError ? "error" : "info");
+	}
+
+	async function runAutonomy(value: string): Promise<void> {
+		const autonomy = value as Autonomy;
+		if (AUTONOMIES[autonomy] !== true) {
+			host.ui.notify("Usage: /ariadne autonomy <chair|autopilot|observer>", "warning");
+			return;
+		}
+		if (!campaign.state().mode) {
+			await enter(undefined, autonomy);
+			return;
+		}
+		campaign.append({ type: "mode", mode: true, autonomy });
+		host.ui.notify(`Ariadne autonomy: ${autonomy}.`, "info");
+	}
+
+	async function runDone(text: string): Promise<void> {
+		if (!campaign.state().mode) {
+			host.ui.notify("Ariadne is not active.", "warning");
+			return;
+		}
+		if (text.trim() !== "") {
+			campaign.append({
+				type: "note",
+				note: { at: host.now(), kind: "chair", text: text.trim(), author: "human" },
+			});
+		}
+		const result = await tools.execute("seal", {}, mainCall());
+		if (result.isError) {
+			host.ui.notify(result.content, "error");
+			return;
+		}
+		const details = typeof result.details === "object" && result.details !== null
+			? (result.details as Record<string, unknown>)
+			: {};
+		const report = typeof details["reportText"] === "string" ? details["reportText"] : result.content;
+		host.sendMessage({ customType: "ariadne.seal", content: report, display: true });
+	}
+
+	async function runStop(): Promise<void> {
+		const state = campaign.state();
+		if (!state.mode) {
+			host.ui.notify("Ariadne is not active.", "warning");
+			return;
+		}
+		let stopped = 0;
+		for (const branch of Object.values(state.branches).filter(isLive)) {
+			if (branch.spawn !== undefined) {
+				try {
+					await host.agents.kill(branch.spawn.agentId);
+				} catch (error) {
+					host.ui.notify(
+						`Could not kill ${branch.spawn.agentId}: ${error instanceof Error ? error.message : String(error)}`,
+						"warning",
+					);
+				}
+			}
+			const now = host.now();
+			const attempt: Attempt = {
+				at: now,
+				angle: branch.angle,
+				outcome: "blocked",
+				summary: "stopped by chair",
+				facts: [],
+				evidence: [],
+				candidateIntents: [],
+				...(branch.spawn?.model === undefined ? {} : { model: branch.spawn.model }),
+				...(branch.spawn?.tier === undefined ? {} : { tier: branch.spawn.tier }),
+			};
+			const nextBranch: Branch = {
+				...branch,
+				status: "blocked",
+				disposition: "stopped by chair",
+				updatedAt: now,
+				leaseUntil: 0,
+				attempts: [...branch.attempts, attempt],
+			};
+			campaign.append({ type: "attempt", branch: nextBranch });
+			stopped += 1;
+		}
+		host.ui.notify(`Ariadne stopped ${stopped} live branch(es).`, "info");
+	}
+
+	async function runNew(ctx: CommandContext): Promise<void> {
+		await ctx.newSession();
+		campaign.reset();
+		await enter();
+	}
+
+	async function runOverride(value: string): Promise<void> {
+		if (!campaign.state().mode) {
+			host.ui.notify("Ariadne is not active.", "warning");
+			return;
+		}
+		const action = value.trim();
+		if (action === "") {
+			host.ui.notify("Usage: /ariadne override <action>", "warning");
+			return;
+		}
+		const override: Override = { id: host.newId(), action, at: host.now() };
+		campaign.append({ type: "override", override });
+		host.ui.notify(`One-shot override armed for ${action}.`, "info");
+	}
+
+	function consumeOverride(toolName: string, input: Record<string, unknown>): boolean {
+		const state = campaign.state();
+		const wanted = actionName(toolName, input);
+		const match = state.overrides.find(
+			item =>
+				item.consumedAt === undefined &&
+				(item.action.toLowerCase() === wanted.toLowerCase() ||
+					item.action.toLowerCase() === toolName.toLowerCase()),
+		);
+		if (match === undefined) return false;
+		campaign.append({ type: "override", override: { ...match, consumedAt: host.now() } });
+		campaign.append({
+			type: "note",
+			note: {
+				at: host.now(),
+				kind: "override-used",
+				text: `${wanted} allowed by chair override.`,
+				author: "director",
+			},
+		});
+		return true;
+	}
+
+	host.registerCommand("ariadne", "Enter or leave the Ariadne campaign mode.", async (args, ctx) => {
+		const trimmed = args.trim();
+		if (trimmed === "") {
 			await enter();
 			return;
 		}
-		if (arg === "off") {
+		if (trimmed === "off") {
 			await leave();
 			return;
 		}
-		host.ui.notify("Usage: /ariadne [off]", "warning");
+		if (trimmed === "board") {
+			await runBoard();
+			return;
+		}
+		if (trimmed === "retro") {
+			await runRetro();
+			return;
+		}
+		if (trimmed === "stop") {
+			await runStop();
+			return;
+		}
+		if (trimmed === "new") {
+			await runNew(ctx);
+			return;
+		}
+		if (trimmed.startsWith("hint ")) {
+			await runHint(trimmed.slice("hint ".length));
+			return;
+		}
+		if (trimmed.startsWith("autonomy ")) {
+			await runAutonomy(trimmed.slice("autonomy ".length).trim());
+			return;
+		}
+		if (trimmed === "done" || trimmed.startsWith("done ")) {
+			await runDone(trimmed.slice("done".length).trim());
+			return;
+		}
+		if (trimmed.startsWith("override ")) {
+			await runOverride(trimmed.slice("override ".length));
+			return;
+		}
+		await enter(trimmed);
 	});
 
 	host.on("before_agent_start", event => {
-		if (event.agent.kind !== "main" || event.reason !== "prompt") {
-			return undefined;
+		if (event.agent.kind !== "main" || event.reason !== "prompt") return undefined;
+		if (!campaign.state().mode) return undefined;
+		return { systemPrompt: [...event.systemPrompt, renderDirectorPrompt(tools.names)] };
+	});
+
+	host.on("tool_call", async event => {
+		const state = campaign.state();
+		if (!state.mode || event.agent.kind !== "main") return undefined;
+		const { toolName, input } = event;
+		const path = writeTarget(input);
+		const observer = state.autonomy === "observer";
+		if (observer) {
+			if (toolName === "contract" || toolName === "open_branch" || toolName === "task") {
+				return { block: true, reason: "OBSERVER_BLOCKED: observer autonomy reports only." };
+			}
+			if (toolName === "write" && (path.startsWith("agent://") || /^proc:\/\/[^/]+\/kill\/?$/.test(path))) {
+				return { block: true, reason: "OBSERVER_BLOCKED: observer autonomy cannot steer or kill workers." };
+			}
 		}
-		if (!campaign.state().mode) {
-			return undefined;
+		if (toolName === "task" && taskIsIsolated(input)) {
+			return {
+				block: true,
+				reason: "ISOLATED_TASK_BLOCKED: Ariadne workers must share the session workspace.",
+			};
 		}
-		return { systemPrompt: [...event.systemPrompt, renderDirectorPrompt(toolNames)] };
+		if (toolName === "contract" && state.autonomy === "chair") {
+			const approved = await host.ui.confirm("Ariadne: approve this contract?");
+			if (!approved) return { block: true, reason: "CHAIR_DENIED: the chair declined the contract." };
+		}
+		const lspAction = typeof input["action"] === "string" ? input["action"] : "";
+		const blocked =
+			BLOCKED_TOOLS[toolName] === true ||
+			(toolName === "lsp" && READONLY_LSP[lspAction] !== true) ||
+			(toolName === "write" && !isAllowedWrite(path));
+		if (blocked) {
+			if (consumeOverride(toolName, input)) return undefined;
+			return {
+				block: true,
+				reason: `POLICY_BLOCKED: ${actionName(toolName, input)} is reserved for workers; the chair can use /ariadne override <action>.`,
+			};
+		}
+		return undefined;
+	});
+
+	host.on("tool_result", event => {
+		const state = campaign.state();
+		if (!state.mode || event.agent.kind !== "main") return;
+		if (event.toolName !== "task" || event.isError) return;
+		const details =
+			typeof event.details === "object" && event.details !== null
+				? (event.details as Record<string, unknown>)
+				: undefined;
+		if (details === undefined) return;
+		const results = Array.isArray(details["results"]) ? details["results"] : [];
+		const progress = Array.isArray(details["progress"]) ? details["progress"] : [];
+		const items = results.length > 0 ? results : progress;
+		const tasks = Array.isArray(event.input["tasks"]) ? event.input["tasks"] : [event.input];
+		for (let index = 0; index < items.length; index += 1) {
+			const item = items[index];
+			if (typeof item !== "object" || item === null) continue;
+			const record = item as Record<string, unknown>;
+			const task = tasks[index];
+			const requested =
+				typeof task === "object" && task !== null && typeof (task as Record<string, unknown>)["name"] === "string"
+					? ((task as Record<string, unknown>)["name"] as string)
+					: undefined;
+			const actual = record["id"];
+			if (requested === undefined || typeof actual !== "string") continue;
+			const status = record["status"];
+			if (status === "failed" || status === "aborted" || record["aborted"] === true) continue;
+			const current = campaign.state();
+			const branch = Object.values(current.branches).find(
+				itemBranch =>
+					itemBranch.id.toLowerCase() === requested.toLowerCase() ||
+					actual.toLowerCase() === itemBranch.id.toLowerCase() ||
+					actual.toLowerCase().startsWith(`${itemBranch.id.toLowerCase()}-`) ||
+					actual.toLowerCase().endsWith(`.${itemBranch.id.toLowerCase()}`),
+			);
+			if (branch === undefined || branch.spawn !== undefined || branch.status !== "open") continue;
+			const model =
+				typeof record["resolvedModel"] === "string"
+					? record["resolvedModel"]
+					: typeof record["resolvedModelIdentity"] === "string"
+						? record["resolvedModelIdentity"]
+						: undefined;
+			const tier = branch.tier;
+			const now = host.now();
+			const next: Branch = {
+				...branch,
+				status: "active",
+				updatedAt: now,
+				leaseUntil: config.staleAfterMs === undefined ? 0 : now + config.staleAfterMs,
+				spawn: {
+					at: now,
+					agentId: actual,
+					...(model === undefined ? {} : { model }),
+					...(tier === undefined ? {} : { tier }),
+				},
+			};
+			campaign.append({ type: "spawn", branch: next });
+		}
+	});
+
+	const restore = async (): Promise<void> => {
+		const state = campaign.replay();
+		if (state.replayWarnings.length > 0) {
+			host.ui.notify(`Ariadne replay: ${state.replayWarnings.join(" ")}`, "warning");
+		}
+		if (state.mode && host.sessionModes?.getState().vibe.status === "active") {
+			await leave("Vibe is active; Ariadne did not restore.");
+			return;
+		}
+		if (state.mode) await activateTools();
+		else await deactivateTools();
+		syncUi();
+	};
+
+	host.on("session_start", async event => {
+		if (event.agent.kind !== "main") return;
+		await restore();
+	});
+	host.on("session_switch", async event => {
+		if (event.agent.kind !== "main") return;
+		await restore();
+	});
+	host.on("session_branch", async event => {
+		if (event.agent.kind !== "main") return;
+		await restore();
+	});
+	host.on("session_tree", async event => {
+		if (event.agent.kind !== "main") return;
+		await restore();
+	});
+	host.on("session_clear", event => {
+		if (event.agent.kind !== "main") return;
+		syncUi();
+	});
+	host.on("mode_changed", async event => {
+		if (event.state.vibe.status === "active" && campaign.state().mode) {
+			await leave("Vibe activated; Ariadne exited to keep one director.");
+		}
+	});
+	host.on("session_compacting", async event => {
+		if (event.agent.kind !== "main" || !campaign.state().mode || !config.compactionDigest) return undefined;
+		const result = await tools.execute("board", { detail: "compact" }, mainCall());
+		return result.isError ? undefined : { context: [result.content] };
 	});
 }

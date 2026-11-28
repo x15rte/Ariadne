@@ -1,9 +1,15 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, statSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+
 import type {
 	AgentIdentity,
 	AriadneEventHandler,
 	AriadneHost,
 	AriadneHostUI,
 	AriadneSchemaBuilder,
+	SessionEntryLike,
 } from "./host";
 
 interface OmpChainable {
@@ -28,20 +34,43 @@ interface OmpAgentIdentity {
 	parentId?: string;
 }
 
+interface OmpSessionEntry {
+	id: string;
+	type: string;
+	customType?: string;
+	data?: unknown;
+}
+
 interface OmpSessionManager {
 	getSessionId(): string;
+	getBranch(): OmpSessionEntry[];
+}
+
+interface OmpSessionModeState {
+	vibe: { status: "inactive" | "active" };
+}
+
+interface OmpSessionModes {
+	getState(): OmpSessionModeState;
 }
 
 interface OmpUI {
-	notify(message: string, level?: "info" | "warning" | "error"): void;
+	notify(message: string, type?: "info" | "warning" | "error"): void;
 	setStatus(key: string, text: string | undefined): void;
 	setWidget(key: string, content: string[] | undefined): void;
+	confirm(title: string, message: string): Promise<boolean>;
 }
 
 interface OmpExtensionContext {
 	readonly agent: OmpAgentIdentity;
 	readonly ui: OmpUI;
+	readonly cwd: string;
 	readonly sessionManager: OmpSessionManager;
+	readonly sessionModes?: OmpSessionModes;
+}
+
+interface OmpCommandContext extends OmpExtensionContext {
+	newSession(): Promise<unknown>;
 }
 
 interface OmpTextContent {
@@ -73,11 +102,30 @@ interface OmpToolDefinition {
 
 interface OmpCommandOptions {
 	description: string;
-	handler(args: string, ctx: OmpExtensionContext): Promise<void>;
+	handler(args: string, ctx: OmpCommandContext): Promise<void>;
 }
 
 interface OmpToolInfo {
 	name: string;
+}
+
+interface OmpAgentSessionHandle {
+	dispose?(): Promise<void>;
+	abort?(): Promise<void>;
+}
+
+interface OmpAgentRef {
+	id: string;
+	displayName: string;
+	kind: "main" | "sub" | "advisor";
+	status: "running" | "idle" | "parked" | "aborted";
+	parentId?: string;
+	session: OmpAgentSessionHandle | null;
+}
+
+interface OmpAgentRegistry {
+	list(): OmpAgentRef[];
+	get(id: string): OmpAgentRef | undefined;
 }
 
 interface OmpBeforeAgentStartEvent {
@@ -85,23 +133,92 @@ interface OmpBeforeAgentStartEvent {
 	systemPrompt: string[];
 }
 
-type OmpBeforeAgentStartResult = { systemPrompt?: string[] } | undefined;
+interface OmpToolCallEvent {
+	toolCallId: string;
+	toolName: string;
+	input: Record<string, unknown>;
+}
+
+interface OmpToolResultEvent {
+	toolCallId: string;
+	toolName: string;
+	input: Record<string, unknown>;
+	isError: boolean;
+	details?: unknown;
+}
+
+interface OmpModeChangedEvent {
+	state: OmpSessionModeState;
+}
+
+interface OmpSessionSwitchEvent {
+	reason: "new" | "resume" | "fork";
+	previousSessionFile: string | undefined;
+}
+
+interface OmpSessionBranchEvent {
+	reason: "branch" | "fork" | "btw";
+	previousSessionFile: string | undefined;
+}
+
+interface OmpSessionTreeEvent {
+	newLeafId: string | null;
+	oldLeafId: string | null;
+}
+
+interface OmpSessionCompactingEvent {
+	sessionId: string;
+}
+
+interface OmpEventMap {
+	session_start: unknown;
+	session_switch: OmpSessionSwitchEvent;
+	session_branch: OmpSessionBranchEvent;
+	session_tree: OmpSessionTreeEvent;
+	session_clear: unknown;
+	session_shutdown: unknown;
+	"session.compacting": OmpSessionCompactingEvent;
+	before_agent_start: OmpBeforeAgentStartEvent;
+	tool_call: OmpToolCallEvent;
+	tool_result: OmpToolResultEvent;
+	mode_changed: OmpModeChangedEvent;
+}
+
+interface OmpEventResultMap {
+	session_start: void;
+	session_switch: void;
+	session_branch: void;
+	session_tree: void;
+	session_clear: void;
+	session_shutdown: void;
+	"session.compacting": { context?: string[] } | undefined;
+	before_agent_start: { systemPrompt?: string[] } | undefined;
+	tool_call: { block?: boolean; reason?: string } | undefined;
+	tool_result: void;
+	mode_changed: void;
+}
+
+type OmpExtensionHandler<E extends keyof OmpEventMap> = (
+	event: OmpEventMap[E],
+	ctx: OmpExtensionContext,
+) => OmpEventResultMap[E] | Promise<OmpEventResultMap[E]>;
 
 export interface OmpExtensionApi {
 	readonly zod: OmpZod;
+	readonly pi: {
+		readonly AgentRegistry: {
+			global(): OmpAgentRegistry;
+		};
+	};
 	registerCommand(name: string, options: OmpCommandOptions): void;
 	registerTool(tool: OmpToolDefinition): void;
 	getAllTools(): OmpToolInfo[];
 	getActiveTools(): string[];
 	setActiveTools(names: string[]): Promise<void>;
-	on(
-		event: "before_agent_start",
-		handler: (
-			event: OmpBeforeAgentStartEvent,
-			ctx: OmpExtensionContext,
-		) => OmpBeforeAgentStartResult | Promise<OmpBeforeAgentStartResult>,
-	): void;
-	appendEntry(customType: string, data: unknown): void;
+	on<E extends keyof OmpEventMap>(event: E, handler: OmpExtensionHandler<E>): void;
+	appendEntry(customType: string, data?: unknown): void;
+	sendMessage(message: { customType: string; content: string; display?: boolean }): void;
+	sendUserMessage(text: string): Promise<void>;
 }
 
 function toAgent(agent: OmpAgentIdentity): AgentIdentity {
@@ -114,8 +231,19 @@ function toAgent(agent: OmpAgentIdentity): AgentIdentity {
 	};
 }
 
+function toSessionEntryLike(entry: OmpSessionEntry): SessionEntryLike {
+	const mapped: SessionEntryLike = { id: entry.id, type: entry.type };
+	if (entry.type === "custom") {
+		if (entry.customType !== undefined) mapped.customType = entry.customType;
+		if (entry.data !== undefined) mapped.data = entry.data;
+	}
+	return mapped;
+}
+
 export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 	let lastContext: OmpExtensionContext | undefined;
+
+	const currentCwd = (): string => lastContext?.cwd ?? process.cwd();
 
 	const schema: AriadneSchemaBuilder = {
 		object: (shape) => pi.zod.object(shape),
@@ -138,15 +266,23 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		setWidget(key, content) {
 			lastContext?.ui.setWidget(key, content);
 		},
+		async confirm(message) {
+			const ctx = lastContext;
+			return ctx === undefined ? false : ctx.ui.confirm("Ariadne", message);
+		},
 	};
 
-	return {
+	const host: AriadneHost = {
 		registerCommand(name, description, handler) {
 			pi.registerCommand(name, {
 				description,
 				handler: async (args, ctx) => {
 					lastContext = ctx;
-					await handler(args);
+					await handler(args, {
+						newSession: async () => {
+							await ctx.newSession();
+						},
+					});
 				},
 			});
 		},
@@ -168,7 +304,7 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 					return {
 						content: [{ type: "text", text: result.content }],
 						details: result.details,
-						...(result.isError ? { isError: true } : {}),
+						...(result.isError === true ? { isError: true } : {}),
 					};
 				},
 			});
@@ -183,29 +319,141 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 			return pi.setActiveTools(names);
 		},
 		on(event, handler) {
-			if (event !== "before_agent_start") return;
-			const beforeAgentStart = handler as unknown as AriadneEventHandler<"before_agent_start">;
-			pi.on("before_agent_start", async (ompEvent, ctx) => {
-				lastContext = ctx;
-				const handlerResult = (await beforeAgentStart({
-					agent: toAgent(ctx.agent),
-					reason: ompEvent.reason,
-					systemPrompt: ompEvent.systemPrompt,
-				})) as unknown as { systemPrompt?: string[] } | undefined;
-				if (handlerResult?.systemPrompt === undefined) return undefined;
-				return { systemPrompt: handlerResult.systemPrompt };
-			});
+			switch (event) {
+				case "session_start": {
+					const fn = handler as unknown as AriadneEventHandler<"session_start">;
+					pi.on("session_start", async (_event, ctx) => {
+						lastContext = ctx;
+						await fn({ agent: toAgent(ctx.agent) });
+					});
+					return;
+				}
+				case "session_switch": {
+					const fn = handler as unknown as AriadneEventHandler<"session_switch">;
+					pi.on("session_switch", async (_event, ctx) => {
+						lastContext = ctx;
+						await fn({ agent: toAgent(ctx.agent) });
+					});
+					return;
+				}
+				case "session_branch": {
+					const fn = handler as unknown as AriadneEventHandler<"session_branch">;
+					pi.on("session_branch", async (_event, ctx) => {
+						lastContext = ctx;
+						await fn({ agent: toAgent(ctx.agent) });
+					});
+					return;
+				}
+				case "session_tree": {
+					const fn = handler as unknown as AriadneEventHandler<"session_tree">;
+					pi.on("session_tree", async (_event, ctx) => {
+						lastContext = ctx;
+						await fn({ agent: toAgent(ctx.agent) });
+					});
+					return;
+				}
+				case "session_clear": {
+					const fn = handler as unknown as AriadneEventHandler<"session_clear">;
+					pi.on("session_clear", async (_event, ctx) => {
+						lastContext = ctx;
+						await fn({ agent: toAgent(ctx.agent) });
+					});
+					return;
+				}
+				case "session_shutdown": {
+					const fn = handler as unknown as AriadneEventHandler<"session_shutdown">;
+					pi.on("session_shutdown", async (_event, ctx) => {
+						lastContext = ctx;
+						await fn({ agent: toAgent(ctx.agent) });
+					});
+					return;
+				}
+				case "session_compacting": {
+					const fn = handler as unknown as AriadneEventHandler<"session_compacting">;
+					pi.on("session.compacting", async (_event, ctx) => {
+						lastContext = ctx;
+						const result = (await fn({ agent: toAgent(ctx.agent) })) as
+							| { context?: string[] }
+							| undefined;
+						if (result === undefined || result.context === undefined) return undefined;
+						return { context: result.context };
+					});
+					return;
+				}
+				case "before_agent_start": {
+					const fn = handler as unknown as AriadneEventHandler<"before_agent_start">;
+					pi.on("before_agent_start", async (ompEvent, ctx) => {
+						lastContext = ctx;
+						const result = (await fn({
+							agent: toAgent(ctx.agent),
+							reason: ompEvent.reason,
+							systemPrompt: ompEvent.systemPrompt,
+						})) as { systemPrompt?: string[] } | undefined;
+						if (result?.systemPrompt === undefined) return undefined;
+						return { systemPrompt: result.systemPrompt };
+					});
+					return;
+				}
+				case "tool_call": {
+					const fn = handler as unknown as AriadneEventHandler<"tool_call">;
+					pi.on("tool_call", async (ompEvent, ctx) => {
+						lastContext = ctx;
+						const result = (await fn({
+							agent: toAgent(ctx.agent),
+							toolName: ompEvent.toolName,
+							input: ompEvent.input,
+							toolCallId: ompEvent.toolCallId,
+						})) as { block?: boolean; reason?: string } | undefined;
+						if (result === undefined) return undefined;
+						return {
+							...(result.block === undefined ? {} : { block: result.block }),
+							...(result.reason === undefined ? {} : { reason: result.reason }),
+						};
+					});
+					return;
+				}
+				case "tool_result": {
+					const fn = handler as unknown as AriadneEventHandler<"tool_result">;
+					pi.on("tool_result", async (ompEvent, ctx) => {
+						lastContext = ctx;
+						await fn({
+							agent: toAgent(ctx.agent),
+							toolName: ompEvent.toolName,
+							input: ompEvent.input,
+							details: ompEvent.details,
+							isError: ompEvent.isError,
+							toolCallId: ompEvent.toolCallId,
+						});
+					});
+					return;
+				}
+				case "mode_changed": {
+					const fn = handler as unknown as AriadneEventHandler<"mode_changed">;
+					pi.on("mode_changed", async (ompEvent, ctx) => {
+						lastContext = ctx;
+						await fn({ state: { vibe: { status: ompEvent.state.vibe.status } } });
+					});
+					return;
+				}
+			}
 		},
 		appendEntry(customType, data) {
 			pi.appendEntry(customType, data);
+		},
+		getBranch() {
+			const entries = lastContext?.sessionManager.getBranch() ?? [];
+			return entries.map(toSessionEntryLike);
+		},
+		getSessionId() {
+			return lastContext?.sessionManager.getSessionId() ?? "";
 		},
 		getAgentIdentity() {
 			return lastContext === undefined
 				? { kind: "main", id: "Main", name: "main", depth: 0 }
 				: toAgent(lastContext.agent);
 		},
-		getSessionId() {
-			return lastContext?.sessionManager.getSessionId() ?? "";
+		getCwd() {
+			return currentCwd();
 		},
 		getConfig() {
 			return {};
@@ -214,9 +462,73 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 			return Date.now();
 		},
 		newId() {
-			return crypto.randomUUID();
+			return randomUUID();
 		},
 		schema,
+		get sessionModes() {
+			return lastContext?.sessionModes;
+		},
 		ui,
+		agents: {
+			list() {
+				return pi.pi.AgentRegistry.global()
+					.list()
+					.map((ref) => ({
+						id: ref.id,
+						name: ref.displayName,
+						kind: ref.kind,
+						status: ref.status,
+						...(ref.parentId === undefined ? {} : { parentId: ref.parentId }),
+					}));
+			},
+			async kill(id) {
+				const session = pi.pi.AgentRegistry.global().get(id)?.session;
+				if (session === undefined || session === null) return;
+				if (typeof session.dispose === "function") {
+					await session.dispose();
+					return;
+				}
+				if (typeof session.abort === "function") {
+					await session.abort();
+				}
+			},
+		},
+		fs: {
+			stat(path) {
+				const info = statSync(resolve(currentCwd(), path), { throwIfNoEntry: false });
+				if (info === undefined) return { exists: false, isFile: false, size: 0 };
+				return { exists: true, isFile: info.isFile(), size: info.size };
+			},
+			async hash(path) {
+				const digest = createHash("sha256");
+				const stream = createReadStream(resolve(currentCwd(), path));
+				const { promise, resolve: resolveStream, reject: rejectStream } =
+					Promise.withResolvers<void>();
+				stream.on("data", (chunk: Buffer) => {
+					digest.update(chunk);
+				});
+				stream.on("end", () => resolveStream());
+				stream.on("error", error => rejectStream(error));
+				await promise;
+				return digest.digest("hex");
+			},
+			async write(path, content) {
+				const target = resolve(currentCwd(), path);
+				await mkdir(dirname(target), { recursive: true });
+				await writeFile(target, content, "utf8");
+			},
+		},
+		sendMessage(message) {
+			pi.sendMessage({
+				customType: message.customType,
+				content: message.content,
+				display: message.display ?? true,
+			});
+		},
+		sendUserMessage(text) {
+			return pi.sendUserMessage(text);
+		},
 	};
+
+	return host;
 }

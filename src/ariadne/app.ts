@@ -8,5 +8,5 @@ export function createAriadne(host: AriadneHost): void {
 	const config = resolveConfig(host.getConfig());
 	const campaign = createCampaign(host, config);
 	const tools = registerTools(host, campaign);
-	registerMode(host, campaign, tools.names);
+	registerMode(host, campaign, tools);
 }
