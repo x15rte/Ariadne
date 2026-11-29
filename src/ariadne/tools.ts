@@ -37,6 +37,7 @@ import {
 	type ReviewVerdict,
 	type SealReceipt,
 } from "./ledger";
+import type { AgentLiveness } from "./types";
 import { campaignUsage, formatUsage, formatUsageTotal, hasAttemptUsage } from "./usage";
 
 export type AriadneToolName =
@@ -177,6 +178,25 @@ function leaseUntil(config: AriadneConfig, now: number): number {
 
 function branchList(state: AriadneState): Branch[] {
 	return Object.values(state.branches).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+}
+
+function untrackedAgents(state: AriadneState, agents: readonly AgentLiveness[]): AgentLiveness[] {
+	const tracked = new Set<string>();
+	for (const branch of Object.values(state.branches)) {
+		if (branch.spawn !== undefined) tracked.add(branch.spawn.agentId);
+	}
+	return agents
+		.filter(agent => agent.kind === "sub" && !tracked.has(agent.id))
+		.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function renderUntrackedAgents(state: AriadneState, agents: readonly AgentLiveness[]): string[] {
+	const untracked = untrackedAgents(state, agents);
+	if (untracked.length === 0) return ["- none"];
+	return untracked.map(
+		agent =>
+			`- ${agent.id} name=${agent.name} status=${agent.status} parent=${agent.parentId ?? "none"}`,
+	);
 }
 
 function trackedRunningWorker(state: AriadneState, host: AriadneHost): boolean {
@@ -490,6 +510,8 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 		lines.push("Branches:");
 		lines.push(...renderBranches(state, host));
 		if (detail === "full") {
+			lines.push("Untracked agents:");
+			lines.push(...renderUntrackedAgents(state, host.agents.list()));
 			lines.push("Waves:");
 			lines.push(...renderWaves(state));
 		}
@@ -544,7 +566,11 @@ async function writeBoardSnapshot(
 	}
 }
 
-function renderRetro(state: AriadneState, config: AriadneConfig): string {
+function renderRetro(
+	state: AriadneState,
+	config: AriadneConfig,
+	agents: readonly AgentLiveness[],
+): string {
 	if (state.contract === undefined) return EMPTY_STATUS;
 	const lines = [`Retro · ${state.campaignId}`];
 	const current = new Set(state.contract.covers.map(key => key.id));
@@ -574,7 +600,7 @@ function renderRetro(state: AriadneState, config: AriadneConfig): string {
 		for (const { branch, attempt } of keyRows) {
 			const evidence = attempt.evidence.map(item => `${item.kind}:${item.value}`).join(", ");
 			lines.push(
-				`- ${branch.id} · ${attempt.angle} · ${attempt.outcome} · ${attempt.model ?? "model?"}/${attempt.tier ?? "tier?"} · review=${attempt.review ?? "none"} · next=${attempt.nextAngle ?? "none"} · disposition=${branch.disposition ?? "none"} · usage=${formatUsage(attempt.usage, false)}`,
+				`- ${branch.id} · ${attempt.angle} · ${attempt.outcome} · agent=${branch.spawn?.agentId ?? "none"} · ${attempt.model ?? "model?"}/${attempt.tier ?? "tier?"} · review=${attempt.review ?? "none"} · next=${attempt.nextAngle ?? "none"} · disposition=${branch.disposition ?? "none"} · usage=${formatUsage(attempt.usage, false)}`,
 			);
 			for (const model of repeated.get(attempt) ?? []) {
 				lines.push(`  warning: REPEATED_MODEL key=${key.id} model=${model}`);
@@ -596,6 +622,8 @@ function renderRetro(state: AriadneState, config: AriadneConfig): string {
 	}
 	lines.push("## Candidate ranking");
 	lines.push(...renderCandidateRanking(state));
+	lines.push("## Untracked agents");
+	lines.push(...renderUntrackedAgents(state, agents));
 	lines.push(`Campaign usage: ${formatUsageTotal(campaignUsage(branchList(state)))}`);
 	lines.push("Full transcripts: history://<id>.");
 	return lines.join("\n");
@@ -1184,7 +1212,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			requireDirector(call);
 			const state = campaign.state();
 			requireMode(state);
-			return text(renderRetro(state, campaign.config()), {
+			return text(renderRetro(state, campaign.config(), host.agents.list()), {
 				contract: state.contract ?? null,
 				branches: branchList(state),
 				hints: state.hints,

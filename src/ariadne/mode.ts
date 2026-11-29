@@ -57,6 +57,27 @@ function actionName(toolName: string, input: Record<string, unknown>): string {
 	return toolName;
 }
 
+function matchTaskBranch(
+	branches: readonly Branch[],
+	requested: string | undefined,
+	actual: string,
+): Branch | undefined {
+	const live = branches.filter(branch => branch.status === "open" || branch.status === "active");
+	const requestedId = requested?.toLowerCase();
+	const actualId = actual.toLowerCase();
+	const exact = live.find(
+		branch =>
+			(requestedId !== undefined && branch.id.toLowerCase() === requestedId) ||
+			branch.id.toLowerCase() === actualId,
+	);
+	if (exact !== undefined) return exact;
+	const suffixed = live.filter(branch => {
+		const id = branch.id.toLowerCase();
+		return actualId.startsWith(`${id}-`) || actualId.endsWith(`.${id}`);
+	});
+	return suffixed.sort((a, b) => b.id.length - a.id.length || a.id.localeCompare(b.id))[0];
+}
+
 export function registerMode(host: AriadneHost, campaign: Campaign, tools: RegisteredTools): void {
 	const config = campaign.config();
 	const mainCall = (): ToolCallContext => ({ agent: host.getAgentIdentity() });
@@ -522,26 +543,13 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 					? ((task as Record<string, unknown>)["name"] as string)
 					: undefined;
 			const status = record["status"];
-			if (requested === undefined) continue;
 			if (status === "failed" || status === "aborted" || record["aborted"] === true) continue;
 			const settled = normalizeSettledTaskResult(record);
 			if (settled === undefined) continue;
 			const actual = settled.agentId;
 			const current = campaign.state();
-			const branch = Object.values(current.branches).find(
-				itemBranch =>
-					itemBranch.id.toLowerCase() === requested.toLowerCase() ||
-					actual.toLowerCase() === itemBranch.id.toLowerCase() ||
-					actual.toLowerCase().startsWith(`${itemBranch.id.toLowerCase()}-`) ||
-					actual.toLowerCase().endsWith(`.${itemBranch.id.toLowerCase()}`),
-			);
-			if (
-				branch === undefined ||
-				branch.spawn !== undefined ||
-				(branch.status !== "open" && branch.status !== "active")
-			) {
-				continue;
-			}
+			const branch = matchTaskBranch(Object.values(current.branches), requested, actual);
+			if (branch === undefined || branch.spawn !== undefined) continue;
 			const usage = settled.usage;
 			const model = usage?.model;
 			const tier = branch.tier;

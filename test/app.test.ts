@@ -1683,6 +1683,79 @@ describe("spawn observer", () => {
 		expect(afterBatch.branches.find(item => item.id === "b3")?.spawn?.agentId).toBe("b3-7");
 	});
 
+	test("a nameless task result links its actual agent id to the matching branch", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a"]));
+		await open(host, "b1", "a");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { context: "campaign" },
+			details: { results: [{ id: "b1-2", status: "completed" }] },
+			isError: false,
+		});
+		const board = await ok(host, "board", {});
+		const branch = details<BoardDetails>(board).branches.find(item => item.id === "b1");
+		expect(branch?.spawn?.agentId).toBe("b1-2");
+	});
+
+	test("an unmapped agent stays untracked on the board and retro and seal still flags it", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a"]));
+		await open(host, "b1", "a");
+		host.setAgents([{ id: "stray-9", name: "stray", kind: "sub", status: "parked", parentId: "Main" }]);
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { context: "campaign" },
+			details: { results: [{ id: "stray-9", status: "completed" }] },
+			isError: false,
+		});
+		const board = await ok(host, "board", { detail: "full" });
+		expect(board.content).toContain("Untracked agents:");
+		expect(board.content).toContain("- stray-9 name=stray status=parked parent=Main");
+		expect(details<BoardDetails>(board).branches.find(item => item.id === "b1")?.spawn).toBeUndefined();
+		const retro = await ok(host, "retro", {});
+		expect(retro.content).toContain("## Untracked agents");
+		expect(retro.content).toContain("- stray-9 name=stray status=parked parent=Main");
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		expect(codes(sealed.blockers)).toContain("UNTRACKED_AGENT");
+	});
+
+	test("a nameless result for an already-tracked branch records no second spawn", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a"]));
+		await open(host, "b1", "a");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { context: "campaign" },
+			details: { results: [{ id: "b1-2", status: "completed" }] },
+			isError: false,
+		});
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { context: "campaign" },
+			details: { results: [{ id: "b1-3", status: "completed" }] },
+			isError: false,
+		});
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.branches.find(item => item.id === "b1")?.spawn?.agentId).toBe("b1-2");
+		const spawnEvents = host.branchEntries.filter(entry => {
+			const data = entry.data;
+			return (
+				typeof data === "object" &&
+				data !== null &&
+				(data as Record<string, unknown>)["type"] === "spawn"
+			);
+		});
+		expect(spawnEvents).toHaveLength(1);
+	});
+
 	test("failed calls record no spawn; async progress records the running id", async () => {
 		const host = makeHost();
 		await enter(host);
