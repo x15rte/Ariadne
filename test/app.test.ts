@@ -1618,6 +1618,101 @@ describe("usage record", () => {
 	});
 });
 
+describe("model rotation hint", () => {
+	async function attemptWithModel(
+		host: FakeHost,
+		id: string,
+		covers: string,
+		model: string | undefined,
+		outcome: string,
+	): Promise<void> {
+		await open(host, id, covers);
+		const result: Record<string, unknown> = { id: `${id}-2`, status: "completed" };
+		if (model !== undefined) result["resolvedModel"] = model;
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: id },
+			details: { results: [result] },
+			isError: false,
+		});
+		await report(host, id, outcome);
+	}
+
+	test("consecutive attempts on one key that reuse a model warn on board, retro, and seal", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await attemptWithModel(host, "b1", "a", "p/m", "exhausted");
+		await attemptWithModel(host, "b2", "a", "p/m", "blocked");
+
+		const board = await ok(host, "board", {});
+		expect(board.content).toContain("REPEATED_MODEL");
+		const retro = await ok(host, "retro", {});
+		expect(retro.content).toContain("REPEATED_MODEL");
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		expect(codes(sealed.warnings)).toContain("REPEATED_MODEL");
+	});
+
+	test("rotating the model across consecutive attempts produces no warning", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await attemptWithModel(host, "b1", "a", "p/m", "exhausted");
+		await attemptWithModel(host, "b2", "a", "q/n", "blocked");
+
+		const board = await ok(host, "board", {});
+		expect(board.content).not.toContain("REPEATED_MODEL");
+		expect(board.content).toContain("Attention: none");
+		const retro = await ok(host, "retro", {});
+		expect(retro.content).not.toContain("REPEATED_MODEL");
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		expect(codes(sealed.warnings)).not.toContain("REPEATED_MODEL");
+	});
+
+	test("a missing model breaks the consecutive sequence and produces no warning", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await attemptWithModel(host, "b1", "a", "p/m", "exhausted");
+		await attemptWithModel(host, "b2", "a", undefined, "exhausted");
+		await attemptWithModel(host, "b3", "a", "p/m", "blocked");
+
+		const board = await ok(host, "board", {});
+		expect(board.content).not.toContain("REPEATED_MODEL");
+		expect(board.content).toContain("Attention: none");
+		const retro = await ok(host, "retro", {});
+		expect(retro.content).not.toContain("REPEATED_MODEL");
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		expect(codes(sealed.warnings)).not.toContain("REPEATED_MODEL");
+	});
+
+	test("a repeated model warning never blocks proof or changes the verdict", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, [
+			{ id: "a", description: "A", required: true },
+			{ id: "b", description: "B", required: false },
+		]);
+		await attemptWithModel(host, "b1", "b", "p/m", "exhausted");
+		await attemptWithModel(host, "b2", "b", "p/m", "blocked");
+		await open(host, "a1", "a");
+		await write(host, "a.txt");
+		await report(host, "a1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "a1" });
+
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		expect(sealed.verdict).toBe("proven");
+		expect(sealed.passed).toBe(true);
+		expect(sealed.blockers).toEqual([]);
+		expect(codes(sealed.warnings)).toContain("REPEATED_MODEL");
+
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.branches.map(branch => branch.id).sort()).toEqual(["a1", "b1", "b2"]);
+		expect(board.coverage.counts["covered"] ?? 0).toBe(1);
+	});
+});
+
 describe("policy guard and autonomy", () => {
 	test("main execution is blocked, allowed writes and workers pass, and override is one-shot", async () => {
 		const host = makeHost();

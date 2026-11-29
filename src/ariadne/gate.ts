@@ -22,6 +22,7 @@ import {
 	isLive,
 	isVerified,
 } from "./ledger";
+import { repeatedModelWarnings } from "./models";
 import { campaignUsage, formatUsage, formatUsageTotal, type UsageTotal } from "./usage";
 
 export interface SealFinding {
@@ -642,6 +643,13 @@ export function evaluateSeal(input: SealInput): SealResult {
 			warn({
 				code: "DUPLICATE_ANGLE",
 				message: `Key "${key.id}" repeats angle(s): ${duplicates.join(", ")}.`,
+				key: key.id,
+			});
+		}
+		for (const repeated of repeatedModelWarnings(key.id, attemptsForKey(state, key.id))) {
+			warn({
+				code: "REPEATED_MODEL",
+				message: `Key "${key.id}" reuses model "${repeated.model}" on consecutive attempts.`,
 				key: key.id,
 			});
 		}

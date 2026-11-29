@@ -12,6 +12,7 @@ import { branchLiveness, isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
 import type { AriadneHost, ToolCallContext, ToolResult } from "./host";
 import { appendLesson, lessonsPathFor } from "./lessons";
+import { repeatedModelWarnings } from "./models";
 import { reclaimStale } from "./reclaim";
 import {
 	AriadneError,
@@ -301,6 +302,9 @@ function renderAttention(state: AriadneState, host: AriadneHost): string[] {
 			else seen.add(angle);
 		}
 		if (repeated.size > 0) notes.push(`DUPLICATE_ANGLE key=${key.id}`);
+		for (const warning of repeatedModelWarnings(key.id, attempts)) {
+			notes.push(`REPEATED_MODEL key=${key.id} model=${warning.model}`);
+		}
 		const liveAfterCover = branchList(state).find(
 			branch => branch.covers === key.id && isLive(branch),
 		);
@@ -466,11 +470,20 @@ function renderRetro(state: AriadneState, config: AriadneConfig): string {
 			lines.push("- no recent attempts");
 			continue;
 		}
+		const repeated = new Map<Attempt, string[]>();
+		for (const warning of repeatedModelWarnings(key.id, attemptsForKey(state, key.id))) {
+			const models = repeated.get(warning.attempt) ?? [];
+			models.push(warning.model);
+			repeated.set(warning.attempt, models);
+		}
 		for (const { branch, attempt } of keyRows) {
 			const evidence = attempt.evidence.map(item => `${item.kind}:${item.value}`).join(", ");
 			lines.push(
 				`- ${branch.id} · ${attempt.angle} · ${attempt.outcome} · ${attempt.model ?? "model?"}/${attempt.tier ?? "tier?"} · review=${attempt.review ?? "none"} · next=${attempt.nextAngle ?? "none"} · disposition=${branch.disposition ?? "none"} · usage=${formatUsage(attempt.usage, false)}`,
 			);
+			for (const model of repeated.get(attempt) ?? []) {
+				lines.push(`  warning: REPEATED_MODEL key=${key.id} model=${model}`);
+			}
 			if (evidence !== "") lines.push(`  evidence: ${evidence}`);
 			for (const intent of attempt.candidateIntents) lines.push(`  candidate: ${intent}`);
 		}
