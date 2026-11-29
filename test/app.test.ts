@@ -3167,6 +3167,149 @@ describe("replay and session lifecycle", () => {
 	});
 });
 
+describe("contract template", () => {
+	test("a valid template opens a new session and creates the contract from it", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await host.fs.write(
+			".omp/ariadne/templates/full-plan.json",
+			JSON.stringify({
+				goal: "Prove the templated campaign",
+				covers: [
+					{ id: "a", description: "A is covered", required: true },
+					{ id: "b", description: "B is optional", evidenceHint: "path:b.txt", required: false },
+				],
+				constraints: ["read-only"],
+				budget: { maxBranches: 3 },
+			}),
+		);
+
+		await host.runCommand("ariadne", "new --template full-plan");
+
+		expect(host.getSessionId()).toBe("session-2");
+		const board = await ok(host, "board", {});
+		expect(board.content).toContain("Goal: Prove the templated campaign");
+		expect(board.content).toContain("a [required] frontier untried");
+		expect(board.content).toContain("b [optional] frontier untried");
+		expect(details<BoardDetails>(board).sessionId).toBe("session-2");
+
+		const eventTypes = host.entries.map(entry => {
+			const data = entry.data;
+			return typeof data === "object" && data !== null ? (data as Record<string, unknown>)["type"] : undefined;
+		});
+		expect(eventTypes).toEqual(["mode", "contract"]);
+		const event = host.entries.at(-1)?.data as
+			| { contract: { goal: string; covers: { id: string }[]; constraints: string[]; budget?: Record<string, number> } }
+			| undefined;
+		expect(event?.contract.goal).toBe("Prove the templated campaign");
+		expect(event?.contract.covers.map(key => key.id)).toEqual(["a", "b"]);
+		expect(event?.contract.constraints).toEqual(["read-only"]);
+		expect(event?.contract.budget).toEqual({ maxBranches: 3 });
+	});
+
+	test("a missing template warns and leaves the campaign untouched", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		const sessionId = host.getSessionId();
+		const entries = host.entries.length;
+
+		await host.runCommand("ariadne", "new --template absent");
+
+		expect(host.getSessionId()).toBe(sessionId);
+		expect(host.entries.length).toBe(entries);
+		const notice = host.notifications.at(-1);
+		expect(notice?.level).toBe("error");
+		expect(notice?.text).toContain("absent");
+		expect(notice?.text).toContain("not found");
+		const board = await ok(host, "board", {});
+		expect(board.content).toContain("Goal: Prove the campaign");
+		expect(details<BoardDetails>(board).mode).toBe(true);
+	});
+
+	test("a malformed template warns and leaves the campaign untouched", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await host.fs.write(".omp/ariadne/templates/broken.json", "{ not json");
+		const sessionId = host.getSessionId();
+		const entries = host.entries.length;
+
+		await host.runCommand("ariadne", "new --template broken");
+
+		expect(host.getSessionId()).toBe(sessionId);
+		expect(host.entries.length).toBe(entries);
+		const notice = host.notifications.at(-1);
+		expect(notice?.level).toBe("error");
+		expect(notice?.text).toContain("broken");
+		expect(notice?.text).toContain("not valid JSON");
+		const board = await ok(host, "board", {});
+		expect(board.content).toContain("Goal: Prove the campaign");
+		expect(details<BoardDetails>(board).mode).toBe(true);
+	});
+
+	test("an invalid template warns and leaves the campaign untouched", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		const sessionId = host.getSessionId();
+		const entries = host.entries.length;
+
+		await host.fs.write(
+			".omp/ariadne/templates/with-rev.json",
+			JSON.stringify({ goal: "A template goal", covers: [], rev: 2 }),
+		);
+		await host.runCommand("ariadne", "new --template with-rev");
+		expect(host.getSessionId()).toBe(sessionId);
+		expect(host.entries.length).toBe(entries);
+		expect(host.notifications.at(-1)?.level).toBe("error");
+		expect(host.notifications.at(-1)?.text).toContain("with-rev");
+		expect(host.notifications.at(-1)?.text).toContain("rev");
+
+		await host.fs.write(
+			".omp/ariadne/templates/no-required.json",
+			JSON.stringify({
+				goal: "A template goal",
+				covers: [{ id: "a", description: "A is optional", required: false }],
+			}),
+		);
+		await host.runCommand("ariadne", "new --template no-required");
+		expect(host.getSessionId()).toBe(sessionId);
+		expect(host.entries.length).toBe(entries);
+		expect(host.notifications.at(-1)?.level).toBe("error");
+		expect(host.notifications.at(-1)?.text).toContain("no-required");
+		expect(host.notifications.at(-1)?.text).toContain("is invalid");
+		expect(host.notifications.at(-1)?.text).toContain("At least one key must be required");
+
+		const board = await ok(host, "board", {});
+		expect(board.content).toContain("Goal: Prove the campaign");
+		expect(details<BoardDetails>(board).mode).toBe(true);
+	});
+
+	test("plain new still starts an empty campaign without consulting a template", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await host.fs.write(
+			".omp/ariadne/templates/full-plan.json",
+			JSON.stringify({
+				goal: "Prove the templated campaign",
+				covers: [{ id: "a", description: "A is covered", required: true }],
+			}),
+		);
+
+		await host.runCommand("ariadne", "new");
+
+		expect(host.getSessionId()).toBe("session-2");
+		const board = await ok(host, "board", {});
+		expect(board.content).toContain("no contract");
+		expect(board.content).not.toContain("Prove the templated campaign");
+		expect(details<BoardDetails>(board).mode).toBe(true);
+		expect(host.getActiveTools()).toContain("contract");
+	});
+});
+
 describe("Vibe exclusion and stripped tools", () => {
 	test("refuses active Vibe, exits on activation, and warns when detection is unavailable", async () => {
 		const host = makeHost();

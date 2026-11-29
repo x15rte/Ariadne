@@ -3,10 +3,11 @@ import type { Campaign } from "./campaign";
 import type { Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
 import type { AriadneHost, CommandContext, ToolCallContext } from "./host";
-import { isLive, type Branch, type Override } from "./ledger";
+import { isLive, type Branch, type ContractDraft, type Override } from "./ledger";
 import { closeBlockedBranch, reclaimStale } from "./reclaim";
 import { normalizeSettledTaskResult } from "./task-result";
 import { hasReportDraftSource, parseReportDraft } from "./report-draft";
+import { loadTemplate } from "./templates";
 import { attachUsageToLastAttempt } from "./usage";
 import type { RegisteredTools } from "./tools";
 
@@ -258,7 +259,17 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		host.ui.notify(`Ariadne stopped ${stopped} live branch(es).`, "info");
 	}
 
-	async function runNew(ctx: CommandContext): Promise<void> {
+	async function runNew(ctx: CommandContext, templateName?: string): Promise<void> {
+		let template: ContractDraft | undefined;
+		if (templateName !== undefined) {
+			try {
+				template = await loadTemplate(host, config, templateName);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				host.ui.notify(`Ariadne: ${message}`, "error");
+				return;
+			}
+		}
 		const started = await ctx.newSession();
 		if (!started) {
 			host.ui.notify("Ariadne: new session cancelled.", "warning");
@@ -266,6 +277,18 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		}
 		campaign.reset();
 		await enter();
+		if (template === undefined || !campaign.state().mode) return;
+		const result = await tools.execute(
+			"contract",
+			{
+				goal: template.goal,
+				covers: template.covers,
+				...(template.constraints === undefined ? {} : { constraints: template.constraints }),
+				...(template.budget === undefined ? {} : { budget: template.budget }),
+			},
+			mainCall(),
+		);
+		if (result.isError) host.ui.notify(result.content, "error");
 	}
 
 	async function runOverride(value: string): Promise<void> {
@@ -330,6 +353,15 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		}
 		if (trimmed === "new") {
 			await runNew(ctx);
+			return;
+		}
+		if (trimmed === "new --template" || trimmed.startsWith("new --template ")) {
+			const name = trimmed.slice("new --template".length).trim();
+			if (name === "" || /\s/.test(name)) {
+				host.ui.notify("Usage: /ariadne new --template <name>", "warning");
+				return;
+			}
+			await runNew(ctx, name);
 			return;
 		}
 		if (trimmed.startsWith("hint ")) {
