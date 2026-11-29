@@ -921,6 +921,105 @@ describe("seal gate", () => {
 	});
 });
 
+describe("lessons", () => {
+	test("an enabled seal writes a lesson and a later brief points to it", async () => {
+		const host = makeHost({ config: { lessons: true } });
+		await enter(host);
+		await setContract(host, [
+			{ id: "a", description: "A is covered", required: true },
+			{ id: "b", description: "B is refuted", required: false },
+			{ id: "c", description: "C stays open", required: false },
+		]);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		await open(host, "b2", "b");
+		await report(host, "b2", "refuted", { evidence: ["cmd:run tests => failed"] });
+		const sealed = sealDetails(await ok(host, "seal", { summary: "Required key proven; optional key refuted." }));
+		expect(sealed.verdict).toBe("proven");
+
+		const lessonsPath = ".omp/ariadne/lessons.md";
+		expect(host.fs.stat(lessonsPath).exists).toBe(true);
+		const lesson = readFileSync(join(host.getCwd(), lessonsPath), "utf8");
+		expect(lesson).toContain(campaignIdOf(host));
+		expect(lesson).toContain("Prove the campaign");
+		expect(lesson).toContain("proven");
+		expect(lesson).toContain("1/1");
+		expect(lesson).toContain("angle-b2");
+		expect(lesson).toContain("refuted for b2");
+
+		const later = details<{ brief: string }>(await open(host, "b3", "c"));
+		expect(later.brief).toContain(lessonsPath);
+		expect(later.brief.toLowerCase()).toContain("grep");
+	});
+
+	test("repeated seals append another lesson block", async () => {
+		const host = makeHost({ config: { lessons: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+
+		const firstAt = host.now();
+		await ok(host, "seal", {});
+		host.advance(1000);
+		const secondAt = host.now();
+		await ok(host, "seal", {});
+
+		const lessonsPath = ".omp/ariadne/lessons.md";
+		const lesson = readFileSync(join(host.getCwd(), lessonsPath), "utf8");
+		expect(lesson.match(/^## /gm)).toHaveLength(2);
+		expect(lesson).toContain(new Date(firstAt).toISOString());
+		expect(lesson).toContain(new Date(secondAt).toISOString());
+	});
+
+	test("lessons disabled writes no file and adds no brief pointer", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, [
+			{ id: "a", description: "A is covered", required: true },
+			{ id: "c", description: "C stays open", required: false },
+		]);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		expect(sealed.verdict).toBe("proven");
+		expect(host.fs.stat(".omp/ariadne/lessons.md").exists).toBe(false);
+
+		const later = details<{ brief: string }>(await open(host, "b2", "c"));
+		expect(later.brief).not.toContain("lessons.md");
+	});
+
+	test("a lesson write failure warns but does not fail seal", async () => {
+		const host = makeHost({ config: { lessons: true, sealReport: false } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		host.setWriteFailure("disk full");
+
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		expect(sealed.verdict).toBe("proven");
+		expect(sealed.passed).toBe(true);
+		expect(host.fs.stat(".omp/ariadne/lessons.md").exists).toBe(false);
+		expect(
+			host.notifications.some(
+				item =>
+					item.level === "warning" &&
+					item.text.includes("lesson could not be appended") &&
+					item.text.includes("disk full"),
+			),
+		).toBe(true);
+	});
+});
+
 describe("spawn observer", () => {
 	test("sync, batch, and async results record actual ids and models", async () => {
 		const host = makeHost();

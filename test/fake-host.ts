@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { AriadneConfig } from "../src/ariadne/config";
 import type {
@@ -102,6 +102,7 @@ export class FakeHost implements AriadneHost {
 	#intervals = new Set<{ callback: () => void; ms: number }>();
 	#killFailure: string | undefined;
 	#writeFailure: string | undefined;
+	#readFailure: string | undefined;
 	#renameFailure: string | undefined;
 	#hashFailure: string | undefined;
 	#confirmResult = true;
@@ -165,6 +166,10 @@ export class FakeHost implements AriadneHost {
 				stream.on("error", error => rejectStream(error));
 				await promise;
 				return digest.digest("hex");
+			},
+			read: async path => {
+				if (this.#readFailure !== undefined) throw new Error(this.#readFailure);
+				return readFile(this.#resolvePath(path), "utf8");
 			},
 			write: async (path, content) => {
 				if (this.#writeFailure !== undefined) throw new Error(this.#writeFailure);
@@ -296,6 +301,11 @@ export class FakeHost implements AriadneHost {
 	/** Persistent: while set, every fs.write call rejects with this message. */
 	setWriteFailure(message: string | undefined): void {
 		this.#writeFailure = message;
+	}
+
+	/** Persistent: while set, every fs.read call rejects with this message. */
+	setReadFailure(message: string | undefined): void {
+		this.#readFailure = message;
 	}
 
 	/** Persistent: while set, every fs.rename call rejects with this message. */

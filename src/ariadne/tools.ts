@@ -11,6 +11,7 @@ import { writeArtifactAtomically } from "./artifacts";
 import { branchLiveness, isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
 import type { AriadneHost, ToolCallContext, ToolResult } from "./host";
+import { appendLesson, lessonsPathFor } from "./lessons";
 import { reclaimStale } from "./reclaim";
 import {
 	AriadneError,
@@ -522,6 +523,14 @@ async function runSeal(
 			campaign.append({ type: "receipt", receipt });
 		}
 	}
+	if (campaign.config().lessons && result.passed) {
+		try {
+			await appendLesson(host, lessonsPathFor(campaign.config().artifactRoot), state, result);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			host.ui.notify(`Ariadne: lesson could not be appended: ${message}`, "warning");
+		}
+	}
 	const details = {
 		...result.details,
 		artifacts,
@@ -666,6 +675,9 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				priorBranches: prior,
 				hints: state.hints,
 				artifactRoot: campaign.config().artifactRoot,
+				...(campaign.config().lessons
+					? { lessonsPath: lessonsPathFor(campaign.config().artifactRoot) }
+					: {}),
 				...(campaign.config().briefMaxTokens === undefined
 					? {}
 					: { briefMaxTokens: campaign.config().briefMaxTokens }),

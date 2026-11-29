@@ -116,6 +116,7 @@ export interface BriefInput {
 	priorBranches: readonly Branch[];
 	hints: readonly Hint[];
 	artifactRoot: string;
+	lessonsPath?: string;
 	briefMaxTokens?: number;
 	countTokens?: (text: string) => number;
 }
@@ -254,6 +255,14 @@ export function renderBrief(input: BriefInput): string {
 			"Depth-first. Stay inside the entry points and constraints. One objective; split anything larger.",
 		].join("\n"),
 	];
+	if (input.lessonsPath !== undefined && input.lessonsPath.trim() !== "") {
+		head.push(
+			[
+				"# Lessons",
+				`Read or grep ${input.lessonsPath} for lessons from sealed campaigns. Guidance only, not evidence.`,
+			].join("\n"),
+		);
+	}
 	const guidance = renderHints(input.hints);
 	if (guidance !== "") head.push(guidance);
 

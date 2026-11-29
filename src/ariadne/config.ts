@@ -19,6 +19,7 @@ export interface AriadneConfig {
 	sealReport: boolean;
 	boardSnapshot: boolean;
 	compactionDigest: boolean;
+	lessons: boolean;
 	defaultTier?: Tier;
 }
 
@@ -31,6 +32,7 @@ export const DEFAULT_CONFIG: AriadneConfig = {
 	sealReport: true,
 	boardSnapshot: false,
 	compactionDigest: true,
+	lessons: false,
 };
 
 const POSITIVE_INT_FIELDS = [
@@ -66,6 +68,7 @@ export function sanitizeConfig(raw: unknown): Partial<AriadneConfig> {
 	if (typeof input["sealReport"] === "boolean") result.sealReport = input["sealReport"];
 	if (typeof input["boardSnapshot"] === "boolean") result.boardSnapshot = input["boardSnapshot"];
 	if (typeof input["compactionDigest"] === "boolean") result.compactionDigest = input["compactionDigest"];
+	if (typeof input["lessons"] === "boolean") result.lessons = input["lessons"];
 	if (typeof input["autoReclaim"] === "boolean") result.autoReclaim = input["autoReclaim"];
 	return result;
 }
