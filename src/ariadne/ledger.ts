@@ -95,6 +95,7 @@ export interface Branch {
 	angle: string;
 	tier?: Tier;
 	contractRev: number;
+	wave?: string;
 	parentId?: string;
 	status: BranchStatus;
 	createdAt: number;

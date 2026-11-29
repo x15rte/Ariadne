@@ -13,6 +13,7 @@ const SUB: AgentIdentity = { kind: "sub", id: "worker-1", name: "task", depth: 1
 const TOOL_NAMES = [
 	"contract",
 	"open_branch",
+	"open_wave",
 	"report",
 	"verify",
 	"hint",
@@ -170,6 +171,30 @@ interface DraftBoardDetails extends BoardDetails {
 		status: string;
 		attempts: { outcome: string; summary: string }[];
 		draft?: DraftView;
+	}[];
+}
+
+interface WaveDetails {
+	wave: string;
+	branches: { id: string; wave?: string; covers: string; angle: string }[];
+	briefs: { id: string; brief: string }[];
+	next: {
+		tasks: {
+			name: string;
+			agent: string;
+			solutionSpace: string;
+			task: string;
+			outputSchema: unknown;
+		}[];
+	};
+}
+
+interface WaveBoardDetails {
+	branches: {
+		id: string;
+		wave?: string;
+		status: string;
+		spawn?: { agentId: string };
 	}[];
 }
 
@@ -532,6 +557,191 @@ describe("open branch, brief, and hints", () => {
 		expect(retry.content).toContain("Only inspect src.");
 		expect(retry.content).toContain("untrusted");
 		expect(retry.content).toContain("Commands: cmd:npm test");
+	});
+});
+
+describe("multi-key wave", () => {
+	test("a valid wave opens one-key branches and returns one task batch", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a", "b"]));
+
+		const opened = await ok(host, "open_wave", {
+			branches: [
+				{ id: "w1", role: "explore", scope: "Map a", entryPoints: ["src"], covers: "a", angle: "angle-w1" },
+				{ id: "w2", role: "verify", scope: "Prove b", covers: "b", angle: "angle-w2", tier: "fast" },
+			],
+		});
+		const data = details<WaveDetails>(opened);
+		expect(data.wave).not.toBe("");
+		expect(data.branches).toHaveLength(2);
+		expect(data.branches.map(branch => branch.id)).toEqual(["w1", "w2"]);
+		expect(data.branches.every(branch => branch.wave === data.wave)).toBe(true);
+		expect(data.branches.map(branch => branch.covers)).toEqual(["a", "b"]);
+		expect(new Set(data.branches.map(branch => branch.angle)).size).toBe(2);
+		expect(data.briefs.map(item => item.id)).toEqual(["w1", "w2"]);
+		for (const item of data.briefs) {
+			expect(item.brief).toContain("Coverage key:");
+			expect(item.brief).toContain("# Report envelope");
+		}
+		expect(data.next.tasks).toHaveLength(2);
+		expect(data.next.tasks.map(task => task.name)).toEqual(["w1", "w2"]);
+		expect(data.next.tasks.map(task => task.agent)).toEqual(["task", "sonic"]);
+		expect(data.next.tasks[0]?.solutionSpace).toBe("Map a");
+		expect(data.next.tasks[1]?.solutionSpace).toBe("Prove b");
+		expect(data.next.tasks[0]?.task).toBe(data.briefs[0]?.brief);
+		expect(data.next.tasks[1]?.task).toBe(data.briefs[1]?.brief);
+		expect(data.next.tasks.every(task => task.outputSchema !== undefined)).toBe(true);
+		expect(opened.content).toContain("Coverage key: a");
+		expect(opened.content).toContain("Coverage key: b");
+		expect(opened.content).toContain('name: "w1"');
+		expect(opened.content).toContain('name: "w2"');
+		expect(opened.content).toContain("tasks");
+
+		const compactResult = await ok(host, "board", {});
+		const compact = details<WaveBoardDetails>(compactResult);
+		expect(
+			compact.branches.filter(branch => branch.id === "w1" || branch.id === "w2").map(branch => branch.wave),
+		).toEqual([data.wave, data.wave]);
+		expect(compactResult.content).toContain(`wave=${data.wave}`);
+		const full = await ok(host, "board", { detail: "full" });
+		expect(full.content).toContain("Waves:");
+		expect(full.content).toContain(`${data.wave}: w1 (a), w2 (b)`);
+
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { tasks: data.next.tasks.map(task => ({ name: task.name })) },
+			details: {
+				results: [
+					{ id: "w1", status: "completed" },
+					{ id: "w2-2", status: "completed" },
+				],
+			},
+			isError: false,
+		});
+		const after = details<WaveBoardDetails>(await ok(host, "board", {}));
+		expect(after.branches.find(branch => branch.id === "w1")?.spawn?.agentId).toBe("w1");
+		expect(after.branches.find(branch => branch.id === "w2")?.spawn?.agentId).toBe("w2-2");
+	});
+
+	test("duplicate keys, angles, and ids reject the whole wave atomically", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a", "b"]));
+		const before = host.branchEntries.length;
+
+		expect(await failed(host, "open_wave", {
+			branches: [
+				{ id: "w1", role: "explore", scope: "One", covers: "a", angle: "angle-1" },
+				{ id: "w2", role: "explore", scope: "Two", covers: "a", angle: "angle-2" },
+			],
+		})).toContain("DUPLICATE_KEY");
+		expect(await failed(host, "open_wave", {
+			branches: [
+				{ id: "w1", role: "explore", scope: "One", covers: "a", angle: "same-angle" },
+				{ id: "w2", role: "explore", scope: "Two", covers: "b", angle: "same-angle" },
+			],
+		})).toContain("DUPLICATE_ANGLE");
+		expect(await failed(host, "open_wave", {
+			branches: [
+				{ id: "w1", role: "explore", scope: "One", covers: "a", angle: "angle-1" },
+				{ id: "w1", role: "explore", scope: "Two", covers: "b", angle: "angle-2" },
+			],
+		})).toContain("DUPLICATE_BRANCH");
+		expect(await failed(host, "open_wave", {
+			branches: [
+				{ id: "w1", role: "explore", scope: "One", covers: "a", angle: "angle-1" },
+				{ id: "w2", role: "explore", scope: "Two", covers: "z", angle: "angle-2" },
+			],
+		})).toContain("UNKNOWN_KEY");
+
+		expect(host.branchEntries.length).toBe(before);
+		expect(details<BoardDetails>(await ok(host, "board", {})).branches).toHaveLength(0);
+
+		const opened = details<WaveDetails>(await ok(host, "open_wave", {
+			branches: [
+				{ id: "w1", role: "explore", scope: "One", covers: "a", angle: "angle-1" },
+				{ id: "w2", role: "explore", scope: "Two", covers: "b", angle: "angle-2" },
+			],
+		}));
+		expect(opened.branches.map(branch => branch.covers)).toEqual(["a", "b"]);
+		const openedEvents = host.branchEntries.flatMap(entry => {
+			const data = entry.data;
+			if (typeof data !== "object" || data === null || Array.isArray(data)) return [];
+			const record = data as Record<string, unknown>;
+			return record["type"] === "open" ? [record["branch"] as Record<string, unknown>] : [];
+		});
+		expect(openedEvents).toHaveLength(2);
+		expect(openedEvents.map(branch => branch["covers"])).toEqual(["a", "b"]);
+	});
+
+	test("the branch budget rejects the whole wave and leaves existing branches intact", async () => {
+		const host = makeHost({ config: { maxBranches: 2 } });
+		await enter(host);
+		await setContract(host, keys(["a", "b", "c"]));
+		const before = host.branchEntries.length;
+
+		expect(await failed(host, "open_wave", {
+			branches: [
+				{ id: "w1", role: "explore", scope: "One", covers: "a", angle: "angle-1" },
+				{ id: "w2", role: "explore", scope: "Two", covers: "b", angle: "angle-2" },
+				{ id: "w3", role: "explore", scope: "Three", covers: "c", angle: "angle-3" },
+			],
+		})).toContain("BUDGET_BRANCHES");
+		expect(host.branchEntries.length).toBe(before);
+		expect(details<BoardDetails>(await ok(host, "board", {})).branches).toHaveLength(0);
+
+		expect(
+			details<WaveDetails>(await ok(host, "open_wave", {
+				branches: [
+					{ id: "w1", role: "explore", scope: "One", covers: "a", angle: "angle-1" },
+					{ id: "w2", role: "explore", scope: "Two", covers: "b", angle: "angle-2" },
+				],
+			})).branches,
+		).toHaveLength(2);
+		expect(await failed(host, "open_wave", {
+			branches: [{ id: "w3", role: "explore", scope: "Three", covers: "c", angle: "angle-3" }],
+		})).toContain("BUDGET_BRANCHES");
+		expect(
+			details<WaveBoardDetails>(await ok(host, "board", {})).branches.map(branch => branch.id),
+		).toEqual(["w1", "w2"]);
+	});
+
+	test("replay preserves the wave and every branch keeps one key", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a", "b"]));
+		const opened = details<WaveDetails>(await ok(host, "open_wave", {
+			branches: [
+				{ id: "w1", role: "explore", scope: "One", covers: "a", angle: "angle-1" },
+				{ id: "w2", role: "explore", scope: "Two", covers: "b", angle: "angle-2" },
+			],
+		}));
+		const wave = opened.wave;
+		const entries = host.branchEntries.map(entry => ({ ...entry }));
+
+		const restarted = makeHost({ cwd: host.getCwd() });
+		restarted.seedBranch(entries);
+		restarted.setSessionId("session-2");
+		await restarted.fire("session_start", { agent: MAIN });
+
+		const boardResult = await ok(restarted, "board", { detail: "full" });
+		const board = details<WaveBoardDetails>(boardResult);
+		expect(board.branches.map(branch => branch.id)).toEqual(["w1", "w2"]);
+		expect(board.branches.every(branch => branch.wave === wave)).toBe(true);
+		expect(boardResult.content).toContain(`wave=${wave}`);
+		expect(boardResult.content).toContain(`${wave}: w1 (a), w2 (b)`);
+
+		const replayed = restarted.branchEntries.flatMap(entry => {
+			const data = entry.data;
+			if (typeof data !== "object" || data === null || Array.isArray(data)) return [];
+			const record = data as Record<string, unknown>;
+			return record["type"] === "open" ? [record["branch"] as Record<string, unknown>] : [];
+		});
+		expect(replayed).toHaveLength(2);
+		expect(replayed.map(branch => branch["wave"])).toEqual([wave, wave]);
+		for (const branch of replayed) expect(typeof branch["covers"]).toBe("string");
 	});
 });
 

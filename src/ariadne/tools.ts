@@ -40,6 +40,7 @@ import { campaignUsage, formatUsage, formatUsageTotal, hasAttemptUsage } from ".
 export type AriadneToolName =
 	| "contract"
 	| "open_branch"
+	| "open_wave"
 	| "report"
 	| "verify"
 	| "hint"
@@ -193,6 +194,67 @@ function branchFor(state: AriadneState, id: string): Branch {
 	return branch;
 }
 
+function assertBranchSlot(state: AriadneState, host: AriadneHost, id: string, covers: string): CoverageKey {
+	const existing = Object.values(state.branches).find(
+		branch => branch.id.toLowerCase() === id.toLowerCase(),
+	);
+	if (existing !== undefined) throw new AriadneError("DUPLICATE_BRANCH", `Branch ${id} already exists.`);
+	const agent = host.agents
+		.list()
+		.find(item => item.id.toLowerCase() === id.toLowerCase() || item.name.toLowerCase() === id.toLowerCase());
+	if (agent !== undefined) throw new AriadneError("AGENT_EXISTS", `Agent ${id} already exists.`);
+	const key = keyFor(state, covers);
+	if (state.retiredKeys.includes(covers)) throw new AriadneError("KEY_RETIRED", `Key ${covers} is retired.`);
+	if (hasVerifiedCover(state, covers)) throw new AriadneError("KEY_COVERED", `Key ${covers} has a verified cover.`);
+	if (hasLiveBranch(state, covers)) throw new AriadneError("LIVE_OWNER", `Key ${covers} already has a live branch.`);
+	if (hasUnverifiedCover(state, covers)) {
+		throw new AriadneError("UNVERIFIED_COVER", `Key ${covers} has an unverified cover; verify or downgrade it first.`);
+	}
+	return key;
+}
+
+interface BranchSpec {
+	id: string;
+	role: BranchRole;
+	scope: string;
+	entryPoints: string[];
+	covers: string;
+	angle: string;
+	tier?: Tier;
+	parentId?: string;
+}
+
+function parseBranchSpec(value: unknown, index: number, config: AriadneConfig): BranchSpec {
+	const field = `branches[${index}]`;
+	const spec = record(value, field);
+	const id = requiredText(spec["id"], `${field}.id`);
+	if (!BRANCH_ID.test(id)) throw new AriadneError("BRANCH_ID_INVALID", `Invalid branch id: ${id}`);
+	const role = requiredText(spec["role"], `${field}.role`) as BranchRole;
+	if (ROLES[role] !== true) {
+		throw new AriadneError("ROLE_INVALID", `Invalid branch role: ${role}; use ${Object.keys(ROLES).join(", ")}.`);
+	}
+	if (Array.isArray(spec["entryPoints"]) && spec["entryPoints"].length === 0) {
+		throw new AriadneError("ENTRY_POINTS_EMPTY", "entryPoints, when supplied, must not be empty.");
+	}
+	const scope = requiredText(spec["scope"], `${field}.scope`);
+	const covers = requiredText(spec["covers"], `${field}.covers`);
+	const angle = requiredText(spec["angle"], `${field}.angle`);
+	const requestedTier = optionalText(spec["tier"], `${field}.tier`) as Tier | undefined;
+	const tier = requestedTier ?? config.defaultTier;
+	if (tier !== undefined && TIERS[tier] !== true) throw new AriadneError("TIER_INVALID", `Invalid tier: ${tier}`);
+	const parentId = optionalText(spec["parentId"], `${field}.parentId`);
+	return {
+		id,
+		role,
+		scope,
+		entryPoints: stringList(spec["entryPoints"], `${field}.entryPoints`),
+		covers,
+		angle,
+		...(tier === undefined ? {} : { tier }),
+		...(parentId === undefined ? {} : { parentId }),
+	};
+}
+
 function requireMode(state: AriadneState): void {
 	if (!state.mode) throw new AriadneError("MODE_NOT_ACTIVE", "Ariadne mode is not active.");
 }
@@ -268,8 +330,25 @@ function renderBranches(state: AriadneState, host: AriadneHost): string[] {
 				? " agent=none"
 				: ` agent=${branch.spawn.agentId}${branch.spawn.model === undefined ? "" : ` model=${branch.spawn.model}`} usage=${formatUsage(branch.spawn.usage, false)}`;
 		const draft = branch.draft === undefined ? "" : ` draft=${branch.draft.outcome}`;
-		return `- ${branch.id} ${branch.status}${stale} key=${branch.covers} angle=${branch.angle} live=${liveness}${parent}${spawn}${draft}${disposition}`;
+		return `- ${branch.id} ${branch.status}${stale} key=${branch.covers} angle=${branch.angle}${branch.wave === undefined ? "" : ` wave=${branch.wave}`} live=${liveness}${parent}${spawn}${draft}${disposition}`;
 	});
+}
+
+function renderWaves(state: AriadneState): string[] {
+	const groups = new Map<string, Branch[]>();
+	for (const branch of branchList(state)) {
+		if (branch.wave === undefined) continue;
+		const group = groups.get(branch.wave) ?? [];
+		group.push(branch);
+		groups.set(branch.wave, group);
+	}
+	if (groups.size === 0) return ["- none"];
+	return [...groups.entries()]
+		.sort(([left], [right]) => left.localeCompare(right))
+		.map(
+			([wave, branches]) =>
+				`- ${wave}: ${branches.map(branch => `${branch.id} (${branch.covers})`).join(", ")}`,
+		);
 }
 
 function renderAttention(state: AriadneState, host: AriadneHost): string[] {
@@ -399,6 +478,10 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 		lines.push(...renderCoverage(state, host));
 		lines.push("Branches:");
 		lines.push(...renderBranches(state, host));
+		if (detail === "full") {
+			lines.push("Waves:");
+			lines.push(...renderWaves(state));
+		}
 		const frontier = coverage.cells
 			.filter(cell => cell.state === "frontier")
 			.map(cell => `${cell.key.id}${cell.marker === undefined ? "" : ` (${cell.marker})`}`);
@@ -620,20 +703,8 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			requireContract(state);
 			const id = requiredText(params["id"], "id");
 			if (!BRANCH_ID.test(id)) throw new AriadneError("BRANCH_ID_INVALID", `Invalid branch id: ${id}`);
-			const existing = Object.values(state.branches).find(
-				branch => branch.id.toLowerCase() === id.toLowerCase(),
-			);
-			if (existing !== undefined) throw new AriadneError("DUPLICATE_BRANCH", `Branch ${id} already exists.`);
-			const agent = host.agents.list().find(item => item.id.toLowerCase() === id.toLowerCase() || item.name.toLowerCase() === id.toLowerCase());
-			if (agent !== undefined) throw new AriadneError("AGENT_EXISTS", `Agent ${id} already exists.`);
 			const covers = requiredText(params["covers"], "covers");
-			const key = keyFor(state, covers);
-			if (state.retiredKeys.includes(covers)) throw new AriadneError("KEY_RETIRED", `Key ${covers} is retired.`);
-			if (hasVerifiedCover(state, covers)) throw new AriadneError("KEY_COVERED", `Key ${covers} has a verified cover.`);
-			if (hasLiveBranch(state, covers)) throw new AriadneError("LIVE_OWNER", `Key ${covers} already has a live branch.`);
-			if (hasUnverifiedCover(state, covers)) {
-				throw new AriadneError("UNVERIFIED_COVER", `Key ${covers} has an unverified cover; verify or downgrade it first.`);
-			}
+			const key = assertBranchSlot(state, host, id, covers);
 			const { maxBranches } = effectiveLimit(state, campaign.config());
 			if (maxBranches !== undefined && Object.keys(state.branches).length >= maxBranches) {
 				throw new AriadneError("BUDGET_BRANCHES", `Branch budget ${maxBranches} reached.`);
@@ -706,6 +777,142 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					next: { name: id, agent: worker, solutionSpace: scope, outputSchema: REPORT_OUTPUT_SCHEMA },
 				},
 			);
+		},
+		async open_wave(params, call) {
+			requireDirector(call);
+			const state = campaign.state();
+			requireMode(state);
+			requireContract(state);
+			const raw = params["branches"];
+			if (!Array.isArray(raw) || raw.length === 0) {
+				throw new AriadneError("WAVE_EMPTY", "branches must be a non-empty array.");
+			}
+			const specs = raw.map((item, index) => parseBranchSpec(item, index, campaign.config()));
+			const byLowerId = new Map<string, BranchSpec>();
+			const idsByKey = new Map<string, string>();
+			const idsByAngle = new Map<string, string>();
+			for (const spec of specs) {
+				const lower = spec.id.toLowerCase();
+				if (byLowerId.has(lower)) {
+					throw new AriadneError("DUPLICATE_BRANCH", `Branch ${spec.id} appears twice in the wave.`);
+				}
+				byLowerId.set(lower, spec);
+				if (idsByKey.has(spec.covers)) {
+					throw new AriadneError(
+						"DUPLICATE_KEY",
+						`Coverage key ${spec.covers} appears twice in the wave.`,
+					);
+				}
+				idsByKey.set(spec.covers, spec.id);
+				const angle = spec.angle.trim().toLowerCase();
+				if (idsByAngle.has(angle)) {
+					throw new AriadneError("DUPLICATE_ANGLE", `Angle ${spec.angle} appears twice in the wave.`);
+				}
+				idsByAngle.set(angle, spec.id);
+			}
+			const { maxBranches } = effectiveLimit(state, campaign.config());
+			if (maxBranches !== undefined && Object.keys(state.branches).length + specs.length > maxBranches) {
+				throw new AriadneError(
+					"BUDGET_BRANCHES",
+					`Branch budget ${maxBranches} would be exceeded by a wave of ${specs.length}.`,
+				);
+			}
+			const keys = new Map<string, CoverageKey>();
+			for (const spec of specs) {
+				keys.set(spec.id, assertBranchSlot(state, host, spec.id, spec.covers));
+				if (spec.parentId === undefined) continue;
+				const parent = spec.parentId.toLowerCase();
+				if (parent === spec.id.toLowerCase()) {
+					throw new AriadneError("PARENT_CYCLE", `Branch ${spec.id} cannot parent itself.`);
+				}
+				if (state.branches[spec.parentId] === undefined && !byLowerId.has(parent)) {
+					throw new AriadneError("UNKNOWN_PARENT", `Parent branch ${spec.parentId} does not exist.`);
+				}
+			}
+			for (const spec of specs) {
+				const seen = new Set<string>([spec.id.toLowerCase()]);
+				let parentId = spec.parentId;
+				while (parentId !== undefined) {
+					const parent = parentId.toLowerCase();
+					if (seen.has(parent)) {
+						throw new AriadneError("PARENT_CYCLE", `Wave parent cycle at ${parentId}.`);
+					}
+					const parentSpec = byLowerId.get(parent);
+					if (parentSpec === undefined) break;
+					seen.add(parent);
+					parentId = parentSpec.parentId;
+				}
+			}
+			const wave = host.newId();
+			const now = host.now();
+			const branches: Branch[] = specs.map(spec => ({
+				id: spec.id,
+				role: spec.role,
+				scope: spec.scope,
+				entryPoints: spec.entryPoints,
+				covers: spec.covers,
+				angle: spec.angle,
+				...(spec.tier === undefined ? {} : { tier: spec.tier }),
+				contractRev: state.contract?.rev ?? 1,
+				wave,
+				...(spec.parentId === undefined ? {} : { parentId: spec.parentId }),
+				status: "open",
+				createdAt: now,
+				updatedAt: now,
+				leaseUntil: leaseUntil(campaign.config(), now),
+				attempts: [],
+				evidence: [],
+				verified: false,
+			}));
+			for (const branch of branches) campaign.append({ type: "open", branch });
+			const briefs = branches.map(branch => {
+				const key = keys.get(branch.id);
+				if (key === undefined) throw new Error(`Internal: no key for ${branch.id}.`);
+				const prior = branchList(state)
+					.filter(item => item.covers === branch.covers && !isLive(item))
+					.slice(-3);
+				return {
+					id: branch.id,
+					brief: renderBrief({
+						campaignId: state.campaignId,
+						contract: requireContract(state),
+						key,
+						branch,
+						priorBranches: prior,
+						hints: state.hints,
+						artifactRoot: campaign.config().artifactRoot,
+						...(campaign.config().lessons
+							? { lessonsPath: lessonsPathFor(campaign.config().artifactRoot) }
+							: {}),
+						...(campaign.config().briefMaxTokens === undefined
+							? {}
+							: { briefMaxTokens: campaign.config().briefMaxTokens }),
+						countTokens: text => host.countTokens(text),
+					}),
+				};
+			});
+			const tasks = branches.map((branch, index) => ({
+				name: branch.id,
+				agent: branch.tier === "fast" ? "sonic" : "task",
+				solutionSpace: branch.scope,
+				task: briefs[index]?.brief ?? "",
+				outputSchema: REPORT_OUTPUT_SCHEMA,
+			}));
+			const schemaJson = JSON.stringify(REPORT_OUTPUT_SCHEMA);
+			const taskLines = tasks.map(
+				task =>
+					`  { name: "${task.name}", agent: "${task.agent}", solutionSpace: ${JSON.stringify(task.solutionSpace)}, task: <the ${task.name} brief>, outputSchema: ${schemaJson} }`,
+			);
+			const lines = [
+				`Wave ${wave}: ${branches.map(branch => `${branch.id} (${branch.covers})`).join(", ")}`,
+				...briefs.flatMap(item => ["", item.brief]),
+				"",
+				"# Task call",
+				`Next: task({ context: "campaign", tasks: [`,
+				...taskLines.map((line, index) => (index === taskLines.length - 1 ? line : `${line},`)),
+				"] })",
+			];
+			return text(lines.join("\n"), { wave, branches, briefs, next: { tasks } });
 		},
 		async report(params, call) {
 			requireDirector(call);
@@ -997,6 +1204,22 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				angle: schema.string(),
 				tier: schema.describe(schema.optional(schema.string()), "fast | good"),
 				parentId: schema.optional(schema.string()),
+			}),
+		},
+		open_wave: {
+			parameters: schema.object({
+				branches: schema.array(
+					schema.object({
+						id: schema.string(),
+						role: schema.describe(schema.string(), "recon | explore | verify | report | custom"),
+						scope: schema.string(),
+						entryPoints: schema.optional(schema.array(schema.string())),
+						covers: schema.string(),
+						angle: schema.string(),
+						tier: schema.describe(schema.optional(schema.string()), "fast | good"),
+						parentId: schema.optional(schema.string()),
+					}),
+				),
 			}),
 		},
 		report: {

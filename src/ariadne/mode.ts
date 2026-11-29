@@ -366,7 +366,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		const path = writeTarget(input);
 		const observer = state.autonomy === "observer";
 		if (observer) {
-			if (toolName === "contract" || toolName === "open_branch" || toolName === "task") {
+			if (toolName === "contract" || toolName === "open_branch" || toolName === "open_wave" || toolName === "task") {
 				return { block: true, reason: "OBSERVER_BLOCKED: observer autonomy reports only." };
 			}
 			if (toolName === "write" && (path.startsWith("agent://") || /^proc:\/\/[^/]+\/kill\/?$/.test(path))) {

@@ -13,6 +13,8 @@ export const TOOL_DESCRIPTIONS = {
 		"Fix the campaign frame: one falsifiable goal, coverage keys, constraints, optional budget. Call it before the first branch; on revision, send the complete key set. Done when the contract is set and confirmed.",
 	open_branch:
 		"Open one branch for one coverage key and one angle. Returns a self-contained brief and the next call shape. Done when the brief has one key, one angle, one objective, one falsifiable hypothesis, and the envelope.",
+	open_wave:
+		"Open several one-key branches as one wave in a single atomic call. Each branch keeps its own coverage key and angle; the whole wave is validated before anything is recorded. Returns every brief and one task-batch call shape. Done when every branch has one key, one angle, and the wave id.",
 	report:
 		"Record one result for a branch. Map the worker's STATUS/HYPOTHESIS/SUMMARY/FACTS/EVIDENCE/COVERS envelope; a covered outcome needs path evidence; a terminal outcome sets the disposition. Done when the result is recorded once.",
 	verify:
@@ -86,7 +88,7 @@ The chair is in the meeting room. Answer before or alongside your tools. A new h
 Your loop:
 1. CONTRACT. Fix one falsifiable goal, the coverage keys, constraints, and an optional budget. The chair confirms. Done when the contract is set and the chair has confirmed it.
 2. FRONTIER. Call ${resolveToolName("board", names)}. The frontier is the required keys with no proof and no live branch. Done when every required key is proof, has a live branch, or is retired.
-3. WAVE. For each frontier key with no live owner, call ${resolveToolName("open_branch", names)}: one key, one angle, one objective, one falsifiable hypothesis. Dispatch exactly one task worker per branch. Done when every frontier key has one live branch.
+3. WAVE. For each frontier key with no live owner, call ${resolveToolName("open_wave", names)} with one branch spec per key when several are ready, or ${resolveToolName("open_branch", names)} for one: one key, one angle, one objective, one falsifiable hypothesis. Dispatch the wave's tasks in one task call. Done when every frontier key has one live branch.
 4. FAN-IN. Consume each worker result once. Call ${resolveToolName("report", names)}; for a cover, call ${resolveToolName("verify", names)}. A proof is a verified cover. A negative result returns the key to the frontier. Done when every delivered result is recorded and every covering attempt is verified or returned.
 5. REVIEW. Call ${resolveToolName("retro", names)} for prior angles, models, evidence, and terminal reasons. A thin result gets a new angle. The chair may retire a key with a reason; an optional attempt floor only warns. Done when every thin result has a next angle or a chair decision.
 6. SEAL. Call ${resolveToolName("seal", names)}. Ready when every required key is proof or retired, every branch is terminal with a disposition, and every claim is accounted for. Done when seal returns a verdict.
