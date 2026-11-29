@@ -764,7 +764,7 @@ describe("usage record", () => {
 		const attemptLine = full.content.split("\n").find(line => line.includes("- b1 angle-b1 progress"));
 		expect(attemptLine?.endsWith(rendered)).toBe(true);
 		const boardTotal = full.content.split("\n").find(line => line.startsWith("Campaign usage:"));
-		expect(boardTotal).toBe("Campaign usage: tokens=7");
+		expect(boardTotal).toBe("Campaign usage: tokens=7 (partial)");
 
 		const retro = await ok(host, "retro", {});
 		const retroLine = retro.content.split("\n").find(line => line.includes("- b1 · angle-b1 · progress"));
@@ -773,7 +773,7 @@ describe("usage record", () => {
 		const sealed = sealDetails(await ok(host, "seal", {}));
 		expect(sealed.reportText).toContain(`- b1 · angle-b1 · progress · ${sealRendered}`);
 		const sealTotal = sealed.reportText.split("\n").find(line => line.startsWith("Campaign usage:"));
-		expect(sealTotal).toBe("Campaign usage: tokens=7");
+		expect(sealTotal).toBe("Campaign usage: tokens=7 (partial)");
 		expect(sealed.reportText).not.toContain("requests=0");
 		expect(sealed.reportText).not.toContain("durationMs=0");
 		expect(sealed.reportText).not.toContain("cost=$0");
@@ -837,7 +837,7 @@ describe("usage record", () => {
 			});
 		}
 		const full = await ok(host, "board", { detail: "full" });
-		expect(full.content).toContain("Campaign usage: cost=$0.3");
+		expect(full.content).toContain("Campaign usage: cost=$0.3 (partial)");
 		expect(full.content).not.toContain("0.30000000000000004");
 	});
 

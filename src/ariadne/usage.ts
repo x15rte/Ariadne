@@ -5,6 +5,7 @@ export interface UsageTotal {
 	requests?: number;
 	durationMs?: number;
 	cost?: number;
+	partial?: boolean;
 }
 
 function formatCost(cost: number): string {
@@ -32,19 +33,33 @@ export function formatUsageTotal(total: UsageTotal): string {
 	if (total.requests !== undefined) parts.push(`requests=${total.requests}`);
 	if (total.durationMs !== undefined) parts.push(`durationMs=${total.durationMs}`);
 	if (total.cost !== undefined) parts.push(`cost=${formatCost(total.cost)}`);
-	return parts.length === 0 ? "none" : parts.join(" ");
+	const text = parts.length === 0 ? "none" : parts.join(" ");
+	return total.partial === true ? `${text} (partial)` : text;
 }
 
 /** Sums one usage record per spawn, so copied Attempt usage never double-counts. */
 export function campaignUsage(branches: readonly Branch[]): UsageTotal {
 	const total: UsageTotal = {};
+	let partial = false;
 	for (const branch of branches) {
-		const usage = branch.spawn?.usage;
-		if (usage === undefined) continue;
+		if (branch.spawn === undefined) continue;
+		const usage = branch.spawn.usage;
+		if (usage === undefined) {
+			partial = true;
+			continue;
+		}
+		if (
+			usage.tokens === undefined ||
+			usage.requests === undefined ||
+			usage.durationMs === undefined ||
+			usage.cost === undefined
+		) {
+			partial = true;
+		}
 		if (usage.tokens !== undefined) total.tokens = (total.tokens ?? 0) + usage.tokens;
 		if (usage.requests !== undefined) total.requests = (total.requests ?? 0) + usage.requests;
 		if (usage.durationMs !== undefined) total.durationMs = (total.durationMs ?? 0) + usage.durationMs;
 		if (usage.cost !== undefined) total.cost = (total.cost ?? 0) + usage.cost;
 	}
-	return total;
+	return partial ? { ...total, partial: true } : total;
 }
