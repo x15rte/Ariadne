@@ -797,6 +797,7 @@ describe("usage record", () => {
 					{
 						id: "b1-2",
 						status: "completed",
+						resolvedModel: "p/m",
 						tokens: 1200,
 						requests: 4,
 						durationMs: 5000,
@@ -809,8 +810,13 @@ describe("usage record", () => {
 
 		const full = await ok(host, "board", { detail: "full" });
 		const attemptLines = full.content.split("\n").filter(line => line.startsWith("- b1 angle-b1 "));
+		expect(attemptLines[0]).toContain("model=p/m");
 		expect(attemptLines[0]).toContain("usage=tokens=1200 requests=4 durationMs=5000 cost=$0.12");
 		expect(full.content).toContain("Campaign usage: tokens=1200 requests=4 durationMs=5000 cost=$0.12");
+		const retro = await ok(host, "retro", {});
+		const retroLine = retro.content.split("\n").find(line => line.includes("- b1 · angle-b1 · progress"));
+		expect(retroLine).toContain("p/m/");
+		expect(retroLine).not.toContain("model?");
 
 		const blocked = await report(host, "b1", "blocked");
 		expect(details<{ attempt: { usage?: UsageView } }>(blocked).attempt.usage).toBeUndefined();
@@ -839,6 +845,38 @@ describe("usage record", () => {
 		const full = await ok(host, "board", { detail: "full" });
 		expect(full.content).toContain("Campaign usage: cost=$0.3 (partial)");
 		expect(full.content).not.toContain("0.30000000000000004");
+	});
+
+	test("stopping a branch carries its settled usage onto the synthetic attempt", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-2",
+						status: "completed",
+						resolvedModel: "p/m",
+						tokens: 1200,
+						requests: 4,
+						durationMs: 5000,
+						usage: { cost: { total: 0.12 } },
+					},
+				],
+			},
+			isError: false,
+		});
+		await host.runCommand("ariadne", "stop");
+		const full = await ok(host, "board", { detail: "full" });
+		const line = full.content.split("\n").find(item => item.startsWith("- b1 angle-b1 "));
+		expect(line).toContain("blocked");
+		expect(line).toContain("model=p/m");
+		expect(line).toContain("usage=tokens=1200 requests=4 durationMs=5000 cost=$0.12");
 	});
 
 	test("usage survives replay and the campaign total counts one record per spawn", async () => {

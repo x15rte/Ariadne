@@ -1,4 +1,4 @@
-import type { Branch, UsageRecord } from "./ledger";
+import type { Attempt, Branch, UsageRecord } from "./ledger";
 
 export interface UsageTotal {
 	tokens?: number;
@@ -35,6 +35,24 @@ export function formatUsageTotal(total: UsageTotal): string {
 	if (total.cost !== undefined) parts.push(`cost=${formatCost(total.cost)}`);
 	const text = parts.length === 0 ? "none" : parts.join(" ");
 	return total.partial === true ? `${text} (partial)` : text;
+}
+
+export function hasAttemptUsage(branch: Branch): boolean {
+	return branch.attempts.some(attempt => attempt.usage !== undefined);
+}
+
+/** Attaches a settled usage record to the attempt that existed at settlement. */
+export function attachUsageToLastAttempt(branch: Branch, usage: UsageRecord): Attempt[] {
+	if (branch.attempts.length === 0 || hasAttemptUsage(branch)) return branch.attempts;
+	return branch.attempts.map((attempt, index) =>
+		index === branch.attempts.length - 1
+			? {
+					...attempt,
+					usage,
+					...(attempt.model === undefined && usage.model !== undefined ? { model: usage.model } : {}),
+				}
+			: attempt,
+	);
 }
 
 /** Sums one usage record per spawn, so copied Attempt usage never double-counts. */

@@ -5,6 +5,7 @@ import { isStale, projectCoverage } from "./coverage";
 import type { AriadneHost, CommandContext, ToolCallContext } from "./host";
 import { isLive, type Attempt, type Branch, type Override } from "./ledger";
 import { normalizeSettledTaskResult } from "./task-result";
+import { attachUsageToLastAttempt, hasAttemptUsage } from "./usage";
 import type { RegisteredTools } from "./tools";
 
 const BLOCKED_TOOLS: Record<string, true> = {
@@ -211,6 +212,10 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				}
 			}
 			const now = host.now();
+			const stopUsage =
+				branch.spawn?.usage !== undefined && !hasAttemptUsage(branch)
+					? { usage: branch.spawn.usage }
+					: {};
 			const attempt: Attempt = {
 				at: now,
 				angle: branch.angle,
@@ -221,6 +226,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				candidateIntents: [],
 				...(branch.spawn?.model === undefined ? {} : { model: branch.spawn.model }),
 				...(branch.spawn?.tier === undefined ? {} : { tier: branch.spawn.tier }),
+				...stopUsage,
 			};
 			const nextBranch: Branch = {
 				...branch,
@@ -423,14 +429,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			const model = usage?.model;
 			const tier = branch.tier;
 			const now = host.now();
-			const attempts =
-				usage !== undefined &&
-				branch.attempts.length > 0 &&
-				!branch.attempts.some(item => item.usage !== undefined)
-					? branch.attempts.map((attempt, index) =>
-							index === branch.attempts.length - 1 ? { ...attempt, usage } : attempt,
-						)
-					: branch.attempts;
+			const attempts = usage === undefined ? branch.attempts : attachUsageToLastAttempt(branch, usage);
 			const next: Branch = {
 				...branch,
 				status: "active",

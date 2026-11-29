@@ -30,7 +30,7 @@ import {
 	type Fact,
 	type ReviewVerdict,
 } from "./ledger";
-import { campaignUsage, formatUsage, formatUsageTotal } from "./usage";
+import { campaignUsage, formatUsage, formatUsageTotal, hasAttemptUsage } from "./usage";
 
 export type AriadneToolName =
 	| "contract"
@@ -364,16 +364,6 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 		lines.push(`Ariadne · ${state.campaignId}`);
 		lines.push(`Goal: ${state.contract.goal}`);
 		lines.push(`Contract rev ${state.contract.rev} · ${coverage.counts.covered}/${coverage.counts.required} covered · ${coverage.counts.activeBranches} active`);
-		lines.push("Coverage:");
-		lines.push(...renderCoverage(state, host));
-		lines.push("Branches:");
-		lines.push(...renderBranches(state, host));
-		const frontier = coverage.cells
-			.filter(cell => cell.state === "frontier")
-			.map(cell => `${cell.key.id}${cell.marker === undefined ? "" : ` (${cell.marker})`}`);
-		lines.push(`Frontier: ${frontier.length === 0 ? "none" : frontier.join(", ")}`);
-		const attention = [...new Set(renderAttention(state, host))];
-		lines.push(`Attention: ${attention.length === 0 ? "none" : attention.join(", ")}`);
 		if (detail === "compact") {
 			const usageRows = branchList(state).flatMap(branch =>
 				branch.attempts
@@ -384,8 +374,18 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 				lines.push("Attempt usage:");
 				lines.push(...usageRows);
 			}
-			lines.push(`Campaign usage: ${formatUsageTotal(campaignUsage(branchList(state)))}`);
 		}
+		lines.push(`Campaign usage: ${formatUsageTotal(campaignUsage(branchList(state)))}`);
+		lines.push("Coverage:");
+		lines.push(...renderCoverage(state, host));
+		lines.push("Branches:");
+		lines.push(...renderBranches(state, host));
+		const frontier = coverage.cells
+			.filter(cell => cell.state === "frontier")
+			.map(cell => `${cell.key.id}${cell.marker === undefined ? "" : ` (${cell.marker})`}`);
+		lines.push(`Frontier: ${frontier.length === 0 ? "none" : frontier.join(", ")}`);
+		const attention = [...new Set(renderAttention(state, host))];
+		lines.push(`Attention: ${attention.length === 0 ? "none" : attention.join(", ")}`);
 		if (detail === "full") {
 			lines.push("Branch tree:");
 			const tree = renderBranchTree(state);
@@ -403,7 +403,6 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 				),
 			);
 			lines.push(...(attempts.length === 0 ? ["- none"] : attempts));
-			lines.push(`Campaign usage: ${formatUsageTotal(campaignUsage(branchList(state)))}`);
 		}
 	}
 	return lines.join("\n");
@@ -695,8 +694,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				}
 			}
 			const attemptUsage =
-				branch.spawn?.usage !== undefined &&
-				!branch.attempts.some(item => item.usage !== undefined)
+				branch.spawn?.usage !== undefined && !hasAttemptUsage(branch)
 					? { usage: branch.spawn.usage }
 					: {};
 			const attempt: Attempt = {
