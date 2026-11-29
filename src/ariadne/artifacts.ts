@@ -1,5 +1,10 @@
 import type { AriadneHost } from "./host";
 
+export function artifactDirectory(artifactRoot: string, campaignId: string, ...segments: string[]): string {
+	const root = artifactRoot.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+	return [root, campaignId, ...segments].join("/");
+}
+
 export async function writeArtifactAtomically(host: AriadneHost, path: string, content: string): Promise<void> {
 	const temporary = `${path}.tmp-${host.newId()}`;
 	await host.fs.write(temporary, content);

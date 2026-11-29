@@ -486,6 +486,176 @@ describe("board snapshot", () => {
 	});
 });
 
+describe("export", () => {
+	test("export board writes the full board as Markdown and its details as JSON", async () => {
+		const host = makeHost({ config: { boardSnapshot: true } });
+		await enter(host);
+		await setContract(host, keys(["a"]));
+		await open(host, "b1", "a");
+		await report(host, "b1", "progress", {
+			facts: [{ text: "observed", evidence: ["path:missing"] }],
+			candidateIntents: ["candidate intent"],
+			review: "solid",
+		});
+		const campaignId = campaignIdOf(host);
+		const expected = details<BoardDetails>(await ok(host, "board", { detail: "full", readOnly: true }));
+		const entriesBefore = structuredClone(host.entries);
+
+		await host.runCommand("ariadne", "export board");
+
+		const directory = join(host.getCwd(), ".omp", "ariadne", campaignId, "exports");
+		const markdownPath = `.omp/ariadne/${campaignId}/exports/board.md`;
+		const jsonPath = `.omp/ariadne/${campaignId}/exports/board.json`;
+		expect(host.fs.stat(markdownPath).exists).toBe(true);
+		expect(host.fs.stat(jsonPath).exists).toBe(true);
+		const markdown = readFileSync(join(host.getCwd(), markdownPath), "utf8");
+		const json = JSON.parse(readFileSync(join(host.getCwd(), jsonPath), "utf8")) as BoardDetails;
+		expect(markdown).toContain("Goal: Prove the campaign");
+		expect(markdown).toContain("observed");
+		expect(markdown).toContain("candidate intent");
+		expect(json.campaignId).toBe(campaignId);
+		expect(json.mode).toBe(true);
+		expect(json.snapshotPath).toBeNull();
+		expect(json.branches.map(branch => branch.id)).toEqual(["b1"]);
+		expect(json).toEqual(JSON.parse(JSON.stringify(expected)));
+		expect(readdirSync(directory).filter(name => name.endsWith(".html"))).toEqual([]);
+		expect(host.entries).toEqual(entriesBefore);
+		expect(host.fs.stat(`.omp/ariadne/${campaignId}/board.md`).exists).toBe(false);
+		expect(
+			host.renames.some(item => item.to === markdownPath && item.from.startsWith(`${markdownPath}.tmp-`)),
+		).toBe(true);
+		expect(
+			host.renames.some(item => item.to === jsonPath && item.from.startsWith(`${jsonPath}.tmp-`)),
+		).toBe(true);
+	});
+
+	test("export retro writes the retro as Markdown and its details as JSON", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await report(host, "b1", "progress", {
+			facts: [{ text: "observed", evidence: ["path:missing"] }],
+			candidateIntents: ["candidate intent"],
+			review: "solid",
+		});
+		const campaignId = campaignIdOf(host);
+		const expected = details<Record<string, unknown>>(await ok(host, "retro", {}));
+		const entriesBefore = structuredClone(host.entries);
+
+		await host.runCommand("ariadne", "export retro");
+
+		const directory = join(host.getCwd(), ".omp", "ariadne", campaignId, "exports");
+		const markdownPath = `.omp/ariadne/${campaignId}/exports/retro.md`;
+		const jsonPath = `.omp/ariadne/${campaignId}/exports/retro.json`;
+		expect(host.fs.stat(markdownPath).exists).toBe(true);
+		expect(host.fs.stat(jsonPath).exists).toBe(true);
+		const markdown = readFileSync(join(host.getCwd(), markdownPath), "utf8");
+		const json = JSON.parse(readFileSync(join(host.getCwd(), jsonPath), "utf8")) as {
+			contract: { goal: string } | null;
+			branches: { id: string }[];
+			hints: unknown[];
+		};
+		expect(markdown).toContain("Retro ·");
+		expect(markdown).toContain("angle-b1");
+		expect(markdown).toContain("history://");
+		expect(json.contract?.goal).toBe("Prove the campaign");
+		expect(json.branches.map(branch => branch.id)).toEqual(["b1"]);
+		expect(json.hints).toEqual([]);
+		expect(json).toEqual(JSON.parse(JSON.stringify(expected)));
+		expect(readdirSync(directory).filter(name => name.endsWith(".html"))).toEqual([]);
+		expect(host.entries).toEqual(entriesBefore);
+	});
+
+	test("export seal writes the existing report and receipt without running another seal", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		const receipt = sealed.receipt;
+		if (receipt === undefined || receipt === null) throw new Error("seal wrote no receipt");
+		const campaignId = campaignIdOf(host);
+		const entriesBefore = structuredClone(host.entries);
+		const receiptCountBefore = receiptEvents(host).length;
+		const campaignDirectory = join(host.getCwd(), ".omp", "ariadne", campaignId);
+		const reportsBefore = readdirSync(campaignDirectory).filter(name => name.startsWith("report-"));
+
+		await host.runCommand("ariadne", "export seal");
+
+		const directory = join(campaignDirectory, "exports");
+		const markdownPath = `.omp/ariadne/${campaignId}/exports/seal.md`;
+		const jsonPath = `.omp/ariadne/${campaignId}/exports/seal.json`;
+		expect(host.fs.stat(markdownPath).exists).toBe(true);
+		expect(host.fs.stat(jsonPath).exists).toBe(true);
+		const reportText = await host.fs.read(receipt.reportPath);
+		const markdown = readFileSync(join(host.getCwd(), markdownPath), "utf8");
+		const json = JSON.parse(readFileSync(join(host.getCwd(), jsonPath), "utf8")) as {
+			receipt: SealReceiptView;
+			reportPath: string;
+		};
+		expect(markdown).toBe(reportText);
+		expect(markdown).toBe(sealed.reportText);
+		expect(markdown).toContain("# Seal: proven");
+		expect(json.receipt).toEqual(receipt);
+		expect(json.reportPath).toBe(receipt.reportPath);
+		expect(readdirSync(directory).filter(name => name.endsWith(".html"))).toEqual([]);
+		expect(host.entries).toEqual(entriesBefore);
+		expect(receiptEvents(host)).toHaveLength(receiptCountBefore);
+		expect(readdirSync(campaignDirectory).filter(name => name.startsWith("report-"))).toEqual(reportsBefore);
+	});
+
+	test("export seal warns and writes nothing when there is no receipt", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		const campaignId = campaignIdOf(host);
+		const entriesBefore = structuredClone(host.entries);
+
+		await host.runCommand("ariadne", "export seal");
+
+		const directory = `.omp/ariadne/${campaignId}/exports`;
+		expect(host.fs.stat(`${directory}/seal.md`).exists).toBe(false);
+		expect(host.fs.stat(`${directory}/seal.json`).exists).toBe(false);
+		expect(host.fs.stat(directory).exists).toBe(false);
+		expect(host.entries).toEqual(entriesBefore);
+		expect(receiptEvents(host)).toEqual([]);
+		expect(
+			host.notifications.some(
+				item => item.level === "warning" && item.text.includes("no seal receipt"),
+			),
+		).toBe(true);
+	});
+
+	test("a board export write failure warns and writes no files", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		const campaignId = campaignIdOf(host);
+		const entriesBefore = structuredClone(host.entries);
+
+		host.setWriteFailure("disk full");
+		await host.runCommand("ariadne", "export board");
+
+		const directory = `.omp/ariadne/${campaignId}/exports`;
+		expect(host.fs.stat(`${directory}/board.md`).exists).toBe(false);
+		expect(host.fs.stat(`${directory}/board.json`).exists).toBe(false);
+		expect(host.fs.stat(directory).exists).toBe(false);
+		expect(host.entries).toEqual(entriesBefore);
+		const warnings = host.notifications.filter(
+			item =>
+				item.level === "warning" &&
+				item.text.includes("board export") &&
+				item.text.includes("disk full"),
+		);
+		expect(warnings).toHaveLength(2);
+	});
+});
+
 describe("open branch, brief, and hints", () => {
 	test("a branch brief is self-contained and duplicate owners are rejected", async () => {
 		const host = makeHost();

@@ -7,7 +7,7 @@ import {
 } from "./brief";
 import type { Campaign } from "./campaign";
 import type { AriadneConfig, Tier } from "./config";
-import { writeArtifactAtomically } from "./artifacts";
+import { artifactDirectory, writeArtifactAtomically } from "./artifacts";
 import { branchLiveness, isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
 import type { AriadneHost, ToolCallContext, ToolResult } from "./host";
@@ -520,8 +520,7 @@ async function writeBoardSnapshot(
 	content?: string,
 ): Promise<string | null> {
 	if (!campaign.config().boardSnapshot || state.campaignId === "") return null;
-	const root = campaign.config().artifactRoot.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-	const path = `${root}/${state.campaignId}/board.md`;
+	const path = artifactDirectory(campaign.config().artifactRoot, state.campaignId, "board.md");
 	try {
 		await writeArtifactAtomically(host, path, content ?? renderBoard(state, host, "full"));
 		return path;

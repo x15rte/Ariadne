@@ -1,3 +1,4 @@
+import { artifactDirectory, writeArtifactAtomically } from "./artifacts";
 import { renderDirectorPrompt } from "./brief";
 import type { Campaign } from "./campaign";
 import type { Autonomy } from "./config";
@@ -20,6 +21,8 @@ const BLOCKED_TOOLS: Record<string, true> = {
 };
 const AUTONOMIES: Record<Autonomy, true> = { chair: true, autopilot: true, observer: true };
 const RECLAIM_INTERVAL_MS = 1000;
+const EXPORT_USAGE = "Usage: /ariadne export <board|retro|seal>";
+type ExportSource = "board" | "retro" | "seal";
 
 function formatAge(milliseconds: number): string {
 	const seconds = Math.max(0, Math.floor(milliseconds / 1000));
@@ -180,6 +183,67 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		const result = await tools.execute("retro", {}, mainCall());
 		if (result.isError) host.ui.notify(result.content, "error");
 		else host.sendMessage({ customType: "ariadne.retro", content: result.content, display: true });
+	}
+
+	async function writeExports(source: ExportSource, markdown: string, details: unknown): Promise<void> {
+		const state = campaign.state();
+		const directory = artifactDirectory(campaign.config().artifactRoot, state.campaignId, "exports");
+		const files: readonly (readonly [string, string])[] = [
+			[`${directory}/${source}.md`, markdown],
+			[`${directory}/${source}.json`, `${JSON.stringify(details ?? null, null, 2)}\n`],
+		];
+		let written = 0;
+		for (const [path, content] of files) {
+			try {
+				await writeArtifactAtomically(host, path, content);
+				written += 1;
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				host.ui.notify(`Ariadne: ${source} export could not be written to ${path}: ${message}`, "warning");
+			}
+		}
+		if (written === files.length) {
+			host.ui.notify(`Ariadne: exported ${source} to ${directory}.`, "info");
+		}
+	}
+
+	async function runExport(source: string): Promise<void> {
+		if (source !== "board" && source !== "retro" && source !== "seal") {
+			host.ui.notify(EXPORT_USAGE, "warning");
+			return;
+		}
+		const state = campaign.state();
+		if (state.campaignId === "") {
+			host.ui.notify("Ariadne: export requires an active campaign.", "warning");
+			return;
+		}
+		if (source === "seal") {
+			const receipt = state.lastReceipt;
+			if (receipt === undefined) {
+				host.ui.notify("Ariadne: no seal receipt to export; run seal first.", "warning");
+				return;
+			}
+			let report: string;
+			try {
+				report = await host.fs.read(receipt.reportPath);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				host.ui.notify(`Ariadne: seal report could not be read: ${message}`, "warning");
+				return;
+			}
+			await writeExports("seal", report, { receipt, reportPath: receipt.reportPath });
+			return;
+		}
+		const result = await tools.execute(
+			source,
+			source === "board" ? { detail: "full", readOnly: true } : {},
+			mainCall(),
+		);
+		if (result.isError) {
+			host.ui.notify(result.content, "error");
+			return;
+		}
+		await writeExports(source, result.content, result.details);
 	}
 
 	async function runHint(text: string): Promise<void> {
@@ -345,6 +409,10 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		}
 		if (trimmed === "retro") {
 			await runRetro();
+			return;
+		}
+		if (trimmed === "export" || trimmed.startsWith("export ")) {
+			await runExport(trimmed.slice("export".length).trim());
 			return;
 		}
 		if (trimmed === "stop") {
