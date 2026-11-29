@@ -1218,6 +1218,20 @@ describe("remaining command and tool edges", () => {
 			covers: keys(["a"]),
 			budget: { maxBranches: 0 },
 		})).toContain("BUDGET_INVALID");
+		expect(await failed(host, "contract", {
+			goal: "Bad constraints",
+			covers: keys(["a"]),
+			constraints: "not-an-array",
+		})).toContain("INVALID_INPUT");
+		expect(await failed(host, "contract", {
+			goal: "Empty constraint",
+			covers: keys(["a"]),
+			constraints: [""],
+		})).toContain("INVALID_INPUT");
+		expect(await failed(host, "contract", {
+			goal: "Bad hint",
+			covers: [{ id: "a", description: "A", required: true, evidenceHint: "" }],
+		})).toContain("INVALID_INPUT");
 		await setContract(host);
 		expect(await failed(host, "contract", {
 			goal: "Prove the campaign",
