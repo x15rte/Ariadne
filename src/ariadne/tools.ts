@@ -8,6 +8,7 @@ import {
 import type { Campaign } from "./campaign";
 import type { AriadneConfig, Tier } from "./config";
 import { artifactDirectory, writeArtifactAtomically } from "./artifacts";
+import { rankCandidates } from "./candidates";
 import { branchLiveness, isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
 import type { AriadneHost, ToolCallContext, ToolResult } from "./host";
@@ -444,6 +445,15 @@ function renderFullFacts(state: AriadneState): string[] {
 	return lines;
 }
 
+function renderCandidateRanking(state: AriadneState): string[] {
+	const ranked = rankCandidates(branchList(state));
+	if (ranked.length === 0) return ["- none"];
+	return ranked.map(
+		rank =>
+			`- ${rank.text} · count=${rank.count} · latest=${new Date(rank.latestAt).toISOString()} · keys=${rank.keyIds.join(", ")}`,
+	);
+}
+
 function renderDrafts(state: AriadneState): string[] {
 	return branchList(state).flatMap(branch => {
 		const draft = branch.draft;
@@ -496,6 +506,8 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 			lines.push("Facts and candidate intents:");
 			const facts = renderFullFacts(state);
 			lines.push(...(facts.length === 0 ? ["- none"] : facts));
+			lines.push("Candidate ranking:");
+			lines.push(...renderCandidateRanking(state));
 			lines.push("Report drafts:");
 			const drafts = renderDrafts(state);
 			lines.push(...(drafts.length === 0 ? ["- none"] : drafts));
@@ -582,6 +594,8 @@ function renderRetro(state: AriadneState, config: AriadneConfig): string {
 		lines.push("## Hints");
 		for (const hint of state.hints) lines.push(`- ${hint.text}`);
 	}
+	lines.push("## Candidate ranking");
+	lines.push(...renderCandidateRanking(state));
 	lines.push(`Campaign usage: ${formatUsageTotal(campaignUsage(branchList(state)))}`);
 	lines.push("Full transcripts: history://<id>.");
 	return lines.join("\n");

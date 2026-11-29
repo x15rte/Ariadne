@@ -1068,6 +1068,137 @@ describe("report, facts, and verify", () => {
 	});
 });
 
+describe("candidate ranking", () => {
+	test("a repeated candidate ranks above a newer single candidate on the full board", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a", "b"]));
+		await open(host, "b1", "a");
+		await open(host, "b2", "b");
+
+		await report(host, "b1", "progress", { candidateIntents: ["shared next step"] });
+		host.advance(1_000);
+		const sharedLatest = host.now();
+		await report(host, "b1", "progress", {
+			summary: "second shared observation",
+			candidateIntents: ["shared next step"],
+		});
+		host.advance(1_000);
+		const uniqueLatest = host.now();
+		await report(host, "b2", "progress", { candidateIntents: ["newer unique step"] });
+
+		const board = await ok(host, "board", { detail: "full" });
+		const start = board.content.indexOf("Candidate ranking:");
+		expect(start).toBeGreaterThan(-1);
+		const end = board.content.indexOf("Report drafts:", start);
+		expect(end).toBeGreaterThan(start);
+		const ranking = board.content.slice(start, end);
+
+		const sharedLine = `- shared next step · count=2 · latest=${new Date(sharedLatest).toISOString()} · keys=a`;
+		const uniqueLine = `- newer unique step · count=1 · latest=${new Date(uniqueLatest).toISOString()} · keys=b`;
+		expect(ranking).toContain(sharedLine);
+		expect(ranking).toContain(uniqueLine);
+		expect(ranking.indexOf(sharedLine)).toBeLessThan(ranking.indexOf(uniqueLine));
+		expect(board.content).toContain("candidate: shared next step");
+	});
+
+	test("equal counts order by latest time then text, and Retro mirrors the ranking", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a", "b"]));
+		await open(host, "b1", "a");
+		await open(host, "b2", "b");
+
+		const firstAt = host.now();
+		await report(host, "b1", "progress", { candidateIntents: ["alpha step"] });
+		host.advance(1_000);
+		const latestAt = host.now();
+		await report(host, "b2", "progress", { candidateIntents: ["zulu step"] });
+		await report(host, "b2", "progress", {
+			summary: "second candidate at the same time",
+			candidateIntents: ["beta step"],
+		});
+
+		const alphaLine = `- alpha step · count=1 · latest=${new Date(firstAt).toISOString()} · keys=a`;
+		const betaLine = `- beta step · count=1 · latest=${new Date(latestAt).toISOString()} · keys=b`;
+		const zuluLine = `- zulu step · count=1 · latest=${new Date(latestAt).toISOString()} · keys=b`;
+
+		const board = await ok(host, "board", { detail: "full" });
+		const start = board.content.indexOf("Candidate ranking:");
+		const end = board.content.indexOf("Report drafts:", start);
+		expect(start).toBeGreaterThan(-1);
+		expect(end).toBeGreaterThan(start);
+		const ranking = board.content.slice(start, end);
+		expect(ranking).toContain(betaLine);
+		expect(ranking).toContain(zuluLine);
+		expect(ranking).toContain(alphaLine);
+		expect(ranking.indexOf(betaLine)).toBeLessThan(ranking.indexOf(zuluLine));
+		expect(ranking.indexOf(zuluLine)).toBeLessThan(ranking.indexOf(alphaLine));
+
+		const retro = await ok(host, "retro", {});
+		const retroRanking = retro.content.slice(retro.content.indexOf("## Candidate ranking"));
+		expect(retroRanking).toContain(betaLine);
+		expect(retroRanking).toContain(zuluLine);
+		expect(retroRanking).toContain(alphaLine);
+		expect(retroRanking.indexOf(betaLine)).toBeLessThan(retroRanking.indexOf(zuluLine));
+		expect(retroRanking.indexOf(zuluLine)).toBeLessThan(retroRanking.indexOf(alphaLine));
+	});
+
+	test("a single candidate works and keeps its key basis", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		const at = host.now();
+		await report(host, "b1", "progress", { candidateIntents: ["lone intent"] });
+
+		const line = `- lone intent · count=1 · latest=${new Date(at).toISOString()} · keys=a`;
+		const board = await ok(host, "board", { detail: "full" });
+		expect(board.content).toContain("Candidate ranking:");
+		expect(board.content).toContain(line);
+		const retro = await ok(host, "retro", {});
+		expect(retro.content).toContain("## Candidate ranking");
+		expect(retro.content).toContain(line);
+	});
+
+	test("an empty candidate list renders an explicit empty ranking on Board and Retro", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+
+		const board = await ok(host, "board", { detail: "full" });
+		expect(board.content).toContain("Candidate ranking:\n- none");
+		const retro = await ok(host, "retro", {});
+		expect(retro.content).toContain("## Candidate ranking\n- none");
+	});
+
+	test("ranking never opens a branch or key, appends state, or changes the seal verdict", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await report(host, "b1", "progress", { candidateIntents: ["follow up on x"] });
+
+		const beforeSeal = sealDetails(await ok(host, "seal", {}));
+		const beforeBoard = host.branchEntries.length;
+		const board = await ok(host, "board", { detail: "full" });
+		const retro = await ok(host, "retro", {});
+		expect(host.branchEntries.length).toBe(beforeBoard);
+
+		expect(board.content).toContain("Candidate ranking:");
+		expect(retro.content).toContain("## Candidate ranking");
+		const view = details<BoardDetails>(board);
+		expect(view.branches.map(branch => branch.id)).toEqual(["b1"]);
+		expect(view.coverage.cells.map(cell => cell.key.id)).toEqual(["a"]);
+		expect(view.coverage.counts).toEqual(beforeSeal.coverage.counts);
+
+		const afterSeal = sealDetails(await ok(host, "seal", {}));
+		expect(afterSeal.verdict).toBe(beforeSeal.verdict);
+		expect(codes(afterSeal.blockers)).toEqual(codes(beforeSeal.blockers));
+		expect(codes(afterSeal.blockers).some(code => code.includes("CANDIDATE"))).toBe(false);
+	});
+});
+
 describe("seal gate", () => {
 	test("seal blocks a frontier and passes only when required keys are proven", async () => {
 		const host = makeHost();
