@@ -1,46 +1,41 @@
 import type { Campaign } from "./campaign";
-import { isStale } from "./coverage";
+import { branchLiveness, isStale } from "./coverage";
 import type { AriadneHost } from "./host";
-import { isLive, type Attempt, type Branch } from "./ledger";
+import { isLive, type Branch } from "./ledger";
 import { hasAttemptUsage } from "./usage";
 
 export const RECLAIM_SUMMARY = "auto-reclaimed: lease expired";
 
-function isRunning(host: AriadneHost, branch: Branch): boolean {
-	if (branch.spawn === undefined) return false;
-	const agent = host.agents.list().find(item => item.id === branch.spawn?.agentId);
-	return agent?.status === "running" && agent.running !== false;
-}
+const inFlight = new WeakMap<Campaign, Promise<void>>();
 
-function reclaimAttempt(branch: Branch, now: number): Attempt {
+/** Closes a live branch as blocked, copying spawn model/tier and unclaimed usage. */
+export function closeBlockedBranch(branch: Branch, now: number, disposition: string): Branch {
 	const spawn = branch.spawn;
-	return {
-		at: now,
-		angle: branch.angle,
-		outcome: "blocked",
-		summary: RECLAIM_SUMMARY,
-		facts: [],
-		evidence: [],
-		candidateIntents: [],
-		...(spawn?.model === undefined ? {} : { model: spawn.model }),
-		...(spawn?.tier === undefined ? {} : { tier: spawn.tier }),
-		...(spawn?.usage !== undefined && !hasAttemptUsage(branch) ? { usage: spawn.usage } : {}),
-	};
-}
-
-function reclaimedBranch(branch: Branch, now: number): Branch {
 	return {
 		...branch,
 		status: "blocked",
-		disposition: RECLAIM_SUMMARY,
+		disposition,
 		updatedAt: now,
 		leaseUntil: 0,
-		attempts: [...branch.attempts, reclaimAttempt(branch, now)],
+		attempts: [
+			...branch.attempts,
+			{
+				at: now,
+				angle: branch.angle,
+				outcome: "blocked",
+				summary: disposition,
+				facts: [],
+				evidence: [],
+				candidateIntents: [],
+				...(spawn?.model === undefined ? {} : { model: spawn.model }),
+				...(spawn?.tier === undefined ? {} : { tier: spawn.tier }),
+				...(spawn?.usage !== undefined && !hasAttemptUsage(branch) ? { usage: spawn.usage } : {}),
+			},
+		],
 	};
 }
 
-/** Closes stale live branches when autoReclaim is enabled. Never opens a replacement. */
-export async function reclaimStale(host: AriadneHost, campaign: Campaign): Promise<void> {
+async function reclaimOnce(host: AriadneHost, campaign: Campaign): Promise<void> {
 	const config = campaign.config();
 	if (!config.autoReclaim || config.staleAfterMs === undefined) return;
 	const initial = campaign.state();
@@ -55,7 +50,7 @@ export async function reclaimStale(host: AriadneHost, campaign: Campaign): Promi
 		if (before === undefined || !isLive(before) || !isStale(before, host.now(), config.staleAfterMs)) {
 			continue;
 		}
-		if (isRunning(host, before)) {
+		if (branchLiveness(before, host.agents.list()) === "active") {
 			const agentId = before.spawn?.agentId;
 			if (agentId === undefined) continue;
 			try {
@@ -69,9 +64,20 @@ export async function reclaimStale(host: AriadneHost, campaign: Campaign): Promi
 			if (afterKill === undefined || !isLive(afterKill) || !isStale(afterKill, host.now(), config.staleAfterMs)) {
 				continue;
 			}
-			campaign.append({ type: "attempt", branch: reclaimedBranch(afterKill, host.now()) });
+			campaign.append({ type: "attempt", branch: closeBlockedBranch(afterKill, host.now(), RECLAIM_SUMMARY) });
 			continue;
 		}
-		campaign.append({ type: "attempt", branch: reclaimedBranch(before, host.now()) });
+		campaign.append({ type: "attempt", branch: closeBlockedBranch(before, host.now(), RECLAIM_SUMMARY) });
 	}
+}
+
+/** Closes stale live branches when autoReclaim is enabled. Never opens a replacement. */
+export function reclaimStale(host: AriadneHost, campaign: Campaign): Promise<void> {
+	const pending = inFlight.get(campaign);
+	if (pending !== undefined) return pending;
+	const run = reclaimOnce(host, campaign).finally(() => {
+		inFlight.delete(campaign);
+	});
+	inFlight.set(campaign, run);
+	return run;
 }

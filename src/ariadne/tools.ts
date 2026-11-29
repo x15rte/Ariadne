@@ -918,7 +918,8 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 		},
 		async board(params, call) {
 			requireDirector(call);
-			await reclaimStale(host, campaign);
+			const readOnly = params["readOnly"] === true;
+			if (!readOnly) await reclaimStale(host, campaign);
 			const state = campaign.state();
 			requireMode(state);
 			const detailParam = optionalText(params["detail"], "detail");
@@ -928,7 +929,9 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					? compact(host, renderBoard(state, host, detail), campaign.config().boardCompactTokens)
 					: renderBoard(state, host, detail);
 			const coverage = projectCoverage(state, host.agents.list());
-			const snapshotPath = await writeBoardSnapshot(host, campaign, state, detail === "full" ? content : undefined);
+			const snapshotPath = readOnly
+				? null
+				: await writeBoardSnapshot(host, campaign, state, detail === "full" ? content : undefined);
 			return text(content, {
 				contract: state.contract ?? null,
 				campaignId: state.campaignId,

@@ -55,10 +55,25 @@ function stripEvidenceSuffix(line: string): string {
 	return (index === -1 ? line : line.slice(0, index)).trim();
 }
 
-function evidenceItems(value: unknown): string[] {
-	return stringItems(value)
-		.map(stripEvidenceSuffix)
-		.filter(item => item !== "");
+function evidenceLocator(line: string): string | undefined {
+	const locator = stripEvidenceSuffix(line);
+	if (locator.startsWith("path:")) {
+		return locator.slice("path:".length).trim() === "" ? undefined : locator;
+	}
+	if (locator.startsWith("cmd:") || locator.startsWith("command:")) {
+		return locator.slice(locator.indexOf(":") + 1).trim() === "" ? undefined : locator;
+	}
+	return undefined;
+}
+
+function evidenceItems(value: unknown): string[] | undefined {
+	const items: string[] = [];
+	for (const item of stringItems(value)) {
+		const locator = evidenceLocator(item);
+		if (locator === undefined) return undefined;
+		items.push(locator);
+	}
+	return items;
 }
 
 function draftOutcome(value: unknown): AttemptOutcome | undefined {
@@ -68,13 +83,15 @@ function draftOutcome(value: unknown): AttemptOutcome | undefined {
 function parseStructuredFacts(
 	value: unknown,
 	reportEvidence: readonly string[],
-): { text: string; evidence: string[] }[] {
+): { text: string; evidence: string[] }[] | undefined {
 	if (!Array.isArray(value)) return [];
 	const facts: { text: string; evidence: string[] }[] = [];
 	for (const item of value) {
 		if (typeof item === "string") {
 			const text = textValue(item);
-			if (text !== undefined) facts.push({ text, evidence: [...reportEvidence] });
+			if (text === undefined) continue;
+			if (reportEvidence.length === 0) return undefined;
+			facts.push({ text, evidence: [...reportEvidence] });
 			continue;
 		}
 		const fact = objectValue(item);
@@ -82,7 +99,10 @@ function parseStructuredFacts(
 		const text = textValue(fact["text"]);
 		if (text === undefined) continue;
 		const own = evidenceItems(fact["evidence"]);
-		facts.push({ text, evidence: own.length > 0 ? own : [...reportEvidence] });
+		if (own === undefined) return undefined;
+		const evidence = own.length > 0 ? own : [...reportEvidence];
+		if (evidence.length === 0) return undefined;
+		facts.push({ text, evidence });
 	}
 	return facts;
 }
@@ -95,6 +115,9 @@ function parseStructured(input: ReportDraftInput, payload: Record<string, unknow
 	const covers = textValue(payload["covers"]);
 	if (covers !== undefined && covers !== input.branchKey) return undefined;
 	const evidence = evidenceItems(payload["evidence"]);
+	if (evidence === undefined) return undefined;
+	const facts = parseStructuredFacts(payload["facts"], evidence);
+	if (facts === undefined) return undefined;
 	const suggested = stringItems(payload["suggestedBranches"]);
 	const candidateIntents = suggested.length > 0 ? suggested : stringItems(payload["candidateIntents"]);
 	return {
@@ -102,7 +125,7 @@ function parseStructured(input: ReportDraftInput, payload: Record<string, unknow
 		outcome,
 		summary,
 		evidence,
-		facts: parseStructuredFacts(payload["facts"], evidence),
+		facts,
 		candidateIntents,
 		...(covers === undefined ? {} : { covers }),
 		source: "structured",
@@ -169,11 +192,15 @@ function parseEnvelope(input: ReportDraftInput, output: unknown): ReportDraft | 
 	const evidenceLines = lists["EVIDENCE"] ?? [];
 	const factLines = lists["FACTS"] ?? [];
 	const suggestedLines = lists["SUGGESTED BRANCHES"] ?? [];
-	const evidence = evidenceLines.map(stripEvidenceSuffix).filter(item => item !== "");
-	const facts = factLines
-		.map(stripBullet)
-		.filter(item => item !== "")
-		.map(text => ({ text, evidence: [...evidence] }));
+	const evidence = evidenceItems(evidenceLines);
+	if (evidence === undefined) return undefined;
+	const facts: { text: string; evidence: string[] }[] = [];
+	for (const line of factLines) {
+		const text = stripBullet(line);
+		if (text === "") continue;
+		if (evidence.length === 0) return undefined;
+		facts.push({ text, evidence: [...evidence] });
+	}
 	return {
 		at: input.at,
 		outcome,

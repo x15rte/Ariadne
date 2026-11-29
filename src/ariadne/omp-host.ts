@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Tokenizer } from "@oh-my-pi/pi-agent-core";
 
@@ -58,14 +58,25 @@ interface OmpSessionModes {
 
 interface OmpCustomRender {
 	render(): string[];
+	handleInput?(data: string): void;
 }
+
+type OmpCustomDone = (result: unknown) => void;
 
 interface OmpUI {
 	notify(message: string, type?: "info" | "warning" | "error"): void;
 	setStatus(key: string, text: string | undefined): void;
 	setWidget(key: string, content: string[] | undefined): void;
 	confirm(title: string, message: string): Promise<boolean>;
-	custom(factory: () => OmpCustomRender, options: { overlay: boolean }): Promise<unknown>;
+	custom(
+		factory: (
+			ui: unknown,
+			theme: unknown,
+			keybindings: unknown,
+			done: OmpCustomDone,
+		) => OmpCustomRender,
+		options: { overlay: boolean },
+	): Promise<unknown>;
 }
 
 interface OmpModel {
@@ -291,7 +302,15 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		async overlay(content) {
 			const ctx = lastContext;
 			if (ctx === undefined || ctx.mode !== "tui") return false;
-			await ctx.ui.custom(() => ({ render: () => content.split("\n") }), { overlay: true });
+			await ctx.ui.custom(
+				(_ui, _theme, _keybindings, done) => ({
+					render: () => content.split("\n"),
+					handleInput(data) {
+						if (data === "\x1b") done(undefined);
+					},
+				}),
+				{ overlay: true },
+			);
 			return true;
 		},
 	};
@@ -571,6 +590,9 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 			},
 			async rename(from, to) {
 				await rename(resolve(currentCwd(), from), resolve(currentCwd(), to));
+			},
+			async remove(path) {
+				await unlink(resolve(currentCwd(), path));
 			},
 		},
 		sendMessage(message) {

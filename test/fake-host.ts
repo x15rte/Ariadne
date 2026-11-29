@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { AriadneConfig } from "../src/ariadne/config";
 import type {
@@ -68,6 +68,7 @@ export class FakeHost implements AriadneHost {
 	readonly sentMessages: AriadneMessage[] = [];
 	readonly kills: string[] = [];
 	readonly renames: { from: string; to: string }[] = [];
+	readonly removals: string[] = [];
 	readonly confirmMessages: string[] = [];
 	readonly overlayContents: string[] = [];
 	readonly schema = fakeSchema;
@@ -191,6 +192,10 @@ export class FakeHost implements AriadneHost {
 				await mkdir(dirname(target), { recursive: true });
 				await rename(source, target);
 				this.renames.push({ from, to });
+			},
+			remove: async path => {
+				await unlink(this.#resolvePath(path));
+				this.removals.push(path);
 			},
 		};
 	}

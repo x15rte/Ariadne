@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAriadne } from "../src/ariadne/app";
@@ -448,6 +448,8 @@ describe("board snapshot", () => {
 		expect(seal.snapshotPath).toBeNull();
 		expect(seal.artifacts).toHaveLength(1);
 		expect(host.fs.stat(snapshotPath).exists).toBe(false);
+		const snapshotDir = join(host.getCwd(), ".omp", "ariadne", campaignIdOf(host));
+		expect(readdirSync(snapshotDir).filter(name => name.startsWith("board.md.tmp-"))).toEqual([]);
 		expect(
 			host.notifications.some(
 				item =>
@@ -1304,6 +1306,107 @@ describe("report draft", () => {
 		expect(host.notifications.filter(item => item.text.includes("ENVELOPE_INVALID"))).toHaveLength(3);
 	});
 
+	test("malformed draft evidence and unbacked facts are rejected when the spawn is observed", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a", "b", "c", "d"]));
+		const malformed = [
+			{
+				branch: "b1",
+				key: "a",
+				details: {
+					results: [
+						{
+							id: "b1-2",
+							status: "completed",
+							output: "STATUS: blocked\nSUMMARY: Unlocatable evidence.\nEVIDENCE: random notes\nCOVERS: a",
+						},
+					],
+				},
+			},
+			{
+				branch: "b2",
+				key: "b",
+				details: {
+					results: [
+						{
+							id: "b2-2",
+							status: "completed",
+							output: "STATUS: blocked\nSUMMARY: Unbacked fact.\nFACTS: proof exists\nCOVERS: b",
+						},
+					],
+				},
+			},
+			{
+				branch: "b3",
+				key: "c",
+				details: {
+					results: [
+						{
+							id: "b3-2",
+							status: "completed",
+							structuredOutput: {
+								data: {
+									status: "blocked",
+									summary: "Unlocatable structured evidence.",
+									evidence: ["random notes"],
+									covers: "c",
+								},
+							},
+						},
+					],
+				},
+			},
+		];
+		for (const item of malformed) {
+			await open(host, item.branch, item.key);
+			await host.fire("tool_result", {
+				agent: MAIN,
+				toolName: "task",
+				input: { name: item.branch },
+				details: item.details,
+				isError: false,
+			});
+		}
+		const warnings = host.notifications.filter(item => item.text.includes("ENVELOPE_INVALID"));
+		expect(warnings).toHaveLength(3);
+		for (const item of malformed) {
+			expect(warnings.some(warning => warning.text.includes(item.branch))).toBe(true);
+		}
+
+		const board = details<DraftBoardDetails>(await ok(host, "board", {}));
+		for (const item of malformed) {
+			const branch = board.branches.find(candidate => candidate.id === item.branch);
+			expect(branch?.draft).toBeUndefined();
+			expect(branch?.attempts).toHaveLength(0);
+			expect(await failed(host, "report", { id: item.branch, acceptDraft: true })).toContain("DRAFT_NOT_FOUND");
+		}
+
+		await open(host, "b4", "d");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b4" },
+			details: {
+				results: [
+					{
+						id: "b4-2",
+						status: "completed",
+						output:
+							"STATUS: blocked\nSUMMARY: Command evidence.\nEVIDENCE: command:echo ok => ok\nCOVERS: d",
+					},
+				],
+			},
+			isError: false,
+		});
+		const accepted = details<{ attempt: { evidence: { kind: string; value: string }[]; facts: unknown[] } }>(
+			await ok(host, "report", { id: "b4", acceptDraft: true }),
+		).attempt;
+		expect(accepted.evidence).toEqual([{ kind: "command", value: "echo ok" }]);
+		expect(accepted.facts).toEqual([]);
+		expect(host.notifications.filter(item => item.text.includes("ENVELOPE_INVALID"))).toHaveLength(3);
+	});
+
 	test("a spawn draft survives replay and remains acceptable", async () => {
 		const host = makeHost();
 		await enter(host);
@@ -1828,6 +1931,36 @@ describe("board, retro, and status", () => {
 		expect([...host.status]).toEqual(statusBefore);
 	});
 
+	test("board --overlay stays read-only with reclaim and snapshots enabled", async () => {
+		const host = makeHost({
+			config: { autoReclaim: true, staleAfterMs: 100, boardSnapshot: true },
+		});
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: { results: [{ id: "b1", status: "running" }] },
+			isError: false,
+		});
+		host.advance(200);
+		const readOnly = await ok(host, "board", { readOnly: true });
+		const campaignId = details<BoardDetails>(readOnly).campaignId;
+		const entriesBefore = structuredClone(host.entries);
+		const branchesBefore = structuredClone(host.branchEntries);
+
+		await host.runCommand("ariadne", "board --overlay");
+
+		expect(host.kills).toEqual([]);
+		expect(host.entries).toEqual(entriesBefore);
+		expect(host.branchEntries).toEqual(branchesBefore);
+		expect(host.fs.stat(`.omp/ariadne/${campaignId}/board.md`).exists).toBe(false);
+		expect(host.overlayContents.at(-1)).toContain("Goal: Prove the campaign");
+	});
+
 	test("board supports compact and full, retro shows angles, and commands print", async () => {
 		const host = makeHost();
 		await enter(host);
@@ -1947,6 +2080,31 @@ describe("lease auto-reclaim", () => {
 		});
 	});
 
+	test("the reclaim interval runs while enabled and stops with the mode", async () => {
+		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: { results: [{ id: "b1", status: "running" }] },
+			isError: false,
+		});
+		host.advance(200);
+		expect(host.intervalCount()).toBe(1);
+
+		await host.tick();
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(host.kills).toEqual(["b1"]);
+		expect(board.branches.find(item => item.id === "b1")?.status).toBe("blocked");
+
+		await host.runCommand("ariadne", "off");
+		expect(host.intervalCount()).toBe(0);
+	});
+
 	test("a stale idle worker is closed without a kill", async () => {
 		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
 		await enter(host);
@@ -2022,6 +2180,29 @@ describe("lease auto-reclaim", () => {
 			item => item.level === "warning" && item.text.includes("could not reclaim b1"),
 		);
 		expect(warning?.text).toContain("worker refuses to stop");
+	});
+
+	test("concurrent board and seal reclaim a stale worker once", async () => {
+		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: { results: [{ id: "b1", status: "running" }] },
+			isError: false,
+		});
+		host.setKillFailure("worker refuses to stop");
+		host.advance(200);
+
+		await Promise.all([ok(host, "board", {}), ok(host, "seal", {})]);
+		const warnings = host.notifications.filter(
+			item => item.level === "warning" && item.text.includes("could not reclaim b1"),
+		);
+		expect(warnings).toHaveLength(1);
 	});
 
 	test("seal reclaims a stale worker and replay preserves the attempt", async () => {

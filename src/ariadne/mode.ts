@@ -3,11 +3,11 @@ import type { Campaign } from "./campaign";
 import type { Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
 import type { AriadneHost, CommandContext, ToolCallContext } from "./host";
-import { isLive, type Attempt, type Branch, type Override } from "./ledger";
-import { reclaimStale } from "./reclaim";
+import { isLive, type Branch, type Override } from "./ledger";
+import { closeBlockedBranch, reclaimStale } from "./reclaim";
 import { normalizeSettledTaskResult } from "./task-result";
 import { hasReportDraftSource, parseReportDraft } from "./report-draft";
-import { attachUsageToLastAttempt, hasAttemptUsage } from "./usage";
+import { attachUsageToLastAttempt } from "./usage";
 import type { RegisteredTools } from "./tools";
 
 const BLOCKED_TOOLS: Record<string, true> = {
@@ -91,12 +91,10 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	campaign.subscribe(syncUi);
 
 	let stopReclaimTimer: (() => void) | undefined;
-	let reclaimBusy = false;
 
 	function cancelReclaimTimer(): void {
 		stopReclaimTimer?.();
 		stopReclaimTimer = undefined;
-		reclaimBusy = false;
 	}
 
 	function syncReclaimTimer(): void {
@@ -106,20 +104,13 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			return;
 		}
 		if (stopReclaimTimer !== undefined) return;
-		const tick = (): void => {
-			if (reclaimBusy) return;
-			reclaimBusy = true;
-			void reclaimStale(host, campaign)
-				.catch(error => {
-					host.ui.notify(
-						`Ariadne: reclaim failed: ${error instanceof Error ? error.message : String(error)}`,
-						"warning",
-					);
-				})
-				.finally(() => {
-					reclaimBusy = false;
-				});
-		};
+		const tick = (): Promise<void> =>
+			reclaimStale(host, campaign).catch(error => {
+				host.ui.notify(
+					`Ariadne: reclaim failed: ${error instanceof Error ? error.message : String(error)}`,
+					"warning",
+				);
+			});
 		stopReclaimTimer = host.setInterval(tick, RECLAIM_INTERVAL_MS);
 	}
 
@@ -171,7 +162,11 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	}
 
 	async function runBoard(overlay = false): Promise<void> {
-		const result = await tools.execute("board", { detail: "full" }, mainCall());
+		const result = await tools.execute(
+			"board",
+			overlay ? { detail: "full", readOnly: true } : { detail: "full" },
+			mainCall(),
+		);
 		if (result.isError) {
 			host.ui.notify(result.content, "error");
 			return;
@@ -254,31 +249,10 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				}
 			}
 			const now = host.now();
-			const stopUsage =
-				branch.spawn?.usage !== undefined && !hasAttemptUsage(branch)
-					? { usage: branch.spawn.usage }
-					: {};
-			const attempt: Attempt = {
-				at: now,
-				angle: branch.angle,
-				outcome: "blocked",
-				summary: "stopped by chair",
-				facts: [],
-				evidence: [],
-				candidateIntents: [],
-				...(branch.spawn?.model === undefined ? {} : { model: branch.spawn.model }),
-				...(branch.spawn?.tier === undefined ? {} : { tier: branch.spawn.tier }),
-				...stopUsage,
-			};
-			const nextBranch: Branch = {
-				...branch,
-				status: "blocked",
-				disposition: "stopped by chair",
-				updatedAt: now,
-				leaseUntil: 0,
-				attempts: [...branch.attempts, attempt],
-			};
-			campaign.append({ type: "attempt", branch: nextBranch });
+			campaign.append({
+				type: "attempt",
+				branch: closeBlockedBranch(branch, now, "stopped by chair"),
+			});
 			stopped += 1;
 		}
 		host.ui.notify(`Ariadne stopped ${stopped} live branch(es).`, "info");
