@@ -3462,6 +3462,16 @@ function legacyEvent(
 	};
 }
 
+function v1Event(
+	seq: number,
+	type: string,
+	payload: Record<string, unknown>,
+	campaignId = "legacy-campaign",
+): SessionEntryLike {
+	const entry = legacyEvent(seq, type, payload, campaignId);
+	return { ...entry, data: { ...(entry.data as Record<string, unknown>), v: 1 } };
+}
+
 function legacyBranch(overrides: Record<string, unknown>): Record<string, unknown> {
 	return {
 		id: "b1",
@@ -3817,6 +3827,153 @@ describe("replay and session lifecycle", () => {
 			await restarted.fire(event, { agent: MAIN });
 			expect((await ok(restarted, "board", {})).content).toContain("Prove the campaign");
 		}
+	});
+
+	test("version 1 events replay and upgrade in memory", async () => {
+		const host = makeHost();
+		host.seedBranch([
+			v1Event(1, "mode", { mode: true, autonomy: "autopilot" }),
+			v1Event(2, "contract", { contract: legacyContract(), retired: [] }),
+			v1Event(3, "open", {
+				branch: legacyBranch({ id: "b1", status: "active", verified: false, disposition: undefined }),
+			}),
+		]);
+		await host.fire("session_start", { agent: MAIN });
+		const board = await ok(host, "board", {});
+		expect(board.content).toContain("Legacy goal");
+		expect(board.content).toContain("b1");
+		expect(details<BoardDetails>(board).mode).toBe(true);
+		expect(host.getActiveTools()).toContain("contract");
+	});
+
+	test("version 1 optional fields survive replay", async () => {
+		const host = makeHost();
+		const at = 1_700_000_000_000;
+		const usage = { tokens: 12, requests: 2, durationMs: 3000, model: "v1/model", cost: 0.25 };
+		const draft = {
+			at,
+			outcome: "covered",
+			summary: "v1 draft survives",
+			evidence: [],
+			facts: [],
+			candidateIntents: [],
+			source: "structured",
+		};
+		const steer = { at, branchId: "b1", agentId: "b1-worker", text: "v1 steer survives", author: "human" };
+		const receipt = { verdict: "closed_with_gaps", reportPath: "report.md", reportHash: "deadbeef", at };
+		host.seedBranch([
+			v1Event(1, "mode", { mode: true, autonomy: "autopilot" }),
+			v1Event(2, "contract", { contract: legacyContract(), retired: [] }),
+			v1Event(3, "open", {
+				branch: legacyBranch({
+					id: "b1",
+					status: "active",
+					verified: false,
+					disposition: undefined,
+					spawn: { at, agentId: "b1-worker", model: "v1/model", usage },
+					draft,
+				}),
+			}),
+			v1Event(4, "steer", { steer }),
+			v1Event(5, "receipt", { receipt }),
+		]);
+		await host.fire("session_start", { agent: MAIN });
+
+		const board = await ok(host, "board", {});
+		expect(board.content).toContain("Campaign usage: tokens=12 requests=2 durationMs=3000 cost=$0.25");
+		expect(board.content).toContain("usage=tokens=12 requests=2 durationMs=3000 cost=$0.25");
+		expect(board.content).toContain("draft=covered");
+		const data = details<BoardDetails>(board);
+		expect(data.branches.find(branch => branch.id === "b1")?.spawn?.usage).toEqual(usage);
+		expect(data.receipt).toEqual(receipt);
+		const full = await ok(host, "board", { detail: "full" });
+		expect(full.content).toContain("v1 draft survives");
+		expect(full.content).toContain("v1 steer survives");
+	});
+
+	test("an unknown event version warns, is skipped, and leaves state intact", async () => {
+		const host = makeHost();
+		host.seedBranch([
+			v1Event(1, "mode", { mode: true, autonomy: "autopilot" }),
+			v1Event(2, "contract", { contract: legacyContract(), retired: [] }),
+			v1Event(3, "open", {
+				branch: legacyBranch({ id: "b1", status: "active", verified: false, disposition: undefined }),
+			}),
+			{
+				type: "custom",
+				customType: "dev.ariadne.event",
+				data: {
+					v: 99,
+					campaignId: "legacy-campaign",
+					seq: 4,
+					at: 1_700_000_000_004,
+					sessionId: "legacy-session",
+					directorAgentId: "Main",
+					type: "mode",
+					mode: false,
+					autonomy: "manual",
+				},
+			},
+		]);
+		await host.fire("session_start", { agent: MAIN });
+
+		expect(
+			host.notifications.some(item => item.level === "warning" && item.text.includes("Skipped event version 99")),
+		).toBe(true);
+		const board = await ok(host, "board", {});
+		expect(board.content).toContain("Legacy goal");
+		expect(details<BoardDetails>(board).mode).toBe(true);
+	});
+
+	test("a malformed version 1 event warns without crashing or dropping the campaign", async () => {
+		const host = makeHost();
+		host.seedBranch([
+			v1Event(1, "mode", { mode: true, autonomy: "autopilot" }),
+			v1Event(2, "contract", { contract: legacyContract(), retired: [] }),
+			v1Event(3, "open", {
+				branch: legacyBranch({ id: "b1", status: "active", verified: false, disposition: undefined }),
+			}),
+			{
+				type: "custom",
+				customType: "dev.ariadne.event",
+				data: { v: 1, campaignId: "legacy-campaign", seq: 4, at: 1_700_000_000_004, type: "mode" },
+			},
+		]);
+		await host.fire("session_start", { agent: MAIN });
+
+		expect(
+			host.notifications.some(item => item.level === "warning" && item.text.includes("malformed")),
+		).toBe(true);
+		const board = await ok(host, "board", {});
+		expect(board.content).toContain("Legacy goal");
+		expect(details<BoardDetails>(board).mode).toBe(true);
+	});
+
+	test("replay never rewrites or appends seeded entries", async () => {
+		const host = makeHost();
+		host.seedBranch([
+			v1Event(1, "mode", { mode: true, autonomy: "autopilot" }),
+			v1Event(2, "contract", { contract: legacyContract(), retired: [] }),
+			{
+				type: "custom",
+				customType: "dev.ariadne.event",
+				data: { v: 99, type: "mode" },
+			},
+			{
+				type: "custom",
+				customType: "dev.ariadne.event",
+				data: { v: 1, campaignId: "legacy-campaign", seq: 3, at: 1_700_000_000_003, type: "mode" },
+			},
+		]);
+		const before = JSON.stringify(host.branchEntries);
+		const beforeData = host.branchEntries.map(entry => JSON.stringify(entry.data));
+
+		await host.fire("session_start", { agent: MAIN });
+		await ok(host, "board", {});
+
+		expect(host.branchEntries).toHaveLength(4);
+		expect(JSON.stringify(host.branchEntries)).toBe(before);
+		expect(host.branchEntries.map(entry => JSON.stringify(entry.data))).toEqual(beforeData);
 	});
 
 	test("duplicate seq is ignored, conflicting seq blocks, and unknown versions warn", async () => {

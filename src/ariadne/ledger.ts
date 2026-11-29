@@ -397,6 +397,8 @@ export interface ReplayResult {
 	corruption?: string;
 }
 
+const READABLE_VERSIONS: Record<number, true> = { 1: true, [EVENT_VERSION]: true };
+
 const EVENT_TYPES: Record<string, true> = {
 	mode: true,
 	contract: true,
@@ -435,8 +437,9 @@ export function replayEvents(entries: readonly SessionEntryLike[], options: Repl
 			continue;
 		}
 		const record = data as Record<string, unknown>;
-		if (record["v"] !== EVENT_VERSION) {
-			warnings.push(`Skipped event version ${String(record["v"])}.`);
+		const version = record["v"];
+		if (typeof version !== "number" || READABLE_VERSIONS[version] !== true) {
+			warnings.push(`Skipped event version ${String(version)}.`);
 			continue;
 		}
 		const type = record["type"];
@@ -444,11 +447,12 @@ export function replayEvents(entries: readonly SessionEntryLike[], options: Repl
 			warnings.push(`Skipped unknown event type ${String(type)}.`);
 			continue;
 		}
-		if (!isEvent(record)) {
+		const candidate = version === EVENT_VERSION ? record : { ...record, v: EVENT_VERSION };
+		if (!isEvent(candidate)) {
 			warnings.push("Skipped a malformed Ariadne event.");
 			continue;
 		}
-		valid.push(record);
+		valid.push(candidate);
 	}
 
 	if (valid.length === 0) {
