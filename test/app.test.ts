@@ -202,7 +202,7 @@ interface SealDetails {
 	passed: boolean;
 	verdict: string;
 	blockers: { code: string }[];
-	warnings: { code: string }[];
+	warnings: { code: string; message?: string }[];
 	artifacts: string[];
 	snapshotPath?: string | null;
 	reportText: string;
@@ -1238,6 +1238,102 @@ describe("seal gate", () => {
 		).toBe(true);
 		const board = details<BoardDetails>(await ok(host, "board", {}));
 		expect(board.receipt).toBeNull();
+	});
+
+	test("re-hash reports a changed path as EVIDENCE_CHANGED without changing the verdict", async () => {
+		const host = makeHost({ config: { rehashEvidence: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt", "original");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		await write(host, "a.txt", "changed");
+
+		const data = sealDetails(await ok(host, "seal", {}));
+		expect(codes(data.warnings)).toContain("EVIDENCE_CHANGED");
+		expect(data.reportText).toContain("EVIDENCE_CHANGED");
+		expect(data.verdict).toBe("proven");
+		expect(data.passed).toBe(true);
+	});
+
+	test("re-hash reports evidence older than the TTL as EVIDENCE_EXPIRED", async () => {
+		const host = makeHost({ config: { rehashEvidence: true, evidenceTtlMs: 1000 } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt", "original");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		host.advance(2000);
+
+		const data = sealDetails(await ok(host, "seal", {}));
+		expect(codes(data.warnings)).toContain("EVIDENCE_EXPIRED");
+		expect(data.reportText).toContain("EVIDENCE_EXPIRED");
+		expect(data.verdict).toBe("proven");
+		expect(data.passed).toBe(true);
+	});
+
+	test("re-hash reports a missing path as EVIDENCE_MISSING", async () => {
+		const host = makeHost({ config: { rehashEvidence: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt", "original");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		await host.fs.remove("a.txt");
+
+		const data = sealDetails(await ok(host, "seal", {}));
+		expect(codes(data.warnings)).toContain("EVIDENCE_MISSING");
+		expect(data.reportText).toContain("EVIDENCE_MISSING");
+		expect(data.verdict).toBe("proven");
+		expect(data.passed).toBe(true);
+	});
+
+	test("re-hash is off by default and reports no evidence warnings", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt", "original");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		await write(host, "a.txt", "changed");
+
+		const data = sealDetails(await ok(host, "seal", {}));
+		expect(codes(data.warnings)).not.toContain("EVIDENCE_CHANGED");
+		expect(codes(data.warnings)).not.toContain("EVIDENCE_EXPIRED");
+		expect(codes(data.warnings)).not.toContain("EVIDENCE_MISSING");
+		expect(data.reportText).not.toContain("EVIDENCE_CHANGED");
+		expect(data.verdict).toBe("proven");
+		expect(data.passed).toBe(true);
+	});
+
+	test("re-hash warnings leave the verified branch snapshot and ledger unchanged", async () => {
+		const host = makeHost({ config: { rehashEvidence: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt", "original");
+		await write(host, "b.txt", "stable");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt", "path:b.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		const before = structuredClone(host.branchEntries);
+		await write(host, "a.txt", "changed");
+
+		const data = sealDetails(await ok(host, "seal", {}));
+		const changed = data.warnings.filter(item => item.code === "EVIDENCE_CHANGED");
+		expect(changed).toHaveLength(1);
+		expect(changed[0]?.message).toContain("a.txt");
+		expect(changed.some(item => item.message?.includes("b.txt"))).toBe(false);
+		expect(data.verdict).toBe("proven");
+		expect(data.passed).toBe(true);
+		expect(receiptEvents(host)).toHaveLength(1);
+		expect(host.branchEntries.slice(0, before.length)).toEqual(before);
+		const added = host.branchEntries.slice(before.length);
+		expect(added).toHaveLength(1);
+		expect((added[0]?.data as Record<string, unknown>)["type"]).toBe("receipt");
 	});
 
 	test("sealReport disabled writes no report and no receipt", async () => {

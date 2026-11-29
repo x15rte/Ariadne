@@ -14,6 +14,8 @@ export interface AriadneConfig {
 	boardCompactTokens: number;
 	retroRecentAttempts: number;
 	evidenceMaxBytes?: number;
+	evidenceTtlMs?: number;
+	rehashEvidence: boolean;
 	briefMaxTokens?: number;
 	artifactRoot: string;
 	sealReport: boolean;
@@ -30,6 +32,7 @@ export const DEFAULT_CONFIG: AriadneConfig = {
 	autoReclaim: false,
 	boardCompactTokens: 2000,
 	retroRecentAttempts: 10,
+	rehashEvidence: false,
 	artifactRoot: ".omp/ariadne",
 	sealReport: true,
 	boardSnapshot: false,
@@ -48,6 +51,7 @@ const POSITIVE_INT_FIELDS = [
 	"boardCompactTokens",
 	"retroRecentAttempts",
 	"evidenceMaxBytes",
+	"evidenceTtlMs",
 	"briefMaxTokens",
 ] as const;
 
@@ -75,6 +79,7 @@ export function sanitizeConfig(raw: unknown): Partial<AriadneConfig> {
 	if (typeof input["boardSnapshot"] === "boolean") result.boardSnapshot = input["boardSnapshot"];
 	if (typeof input["compactionDigest"] === "boolean") result.compactionDigest = input["compactionDigest"];
 	if (typeof input["lessons"] === "boolean") result.lessons = input["lessons"];
+	if (typeof input["rehashEvidence"] === "boolean") result.rehashEvidence = input["rehashEvidence"];
 	if (typeof input["autoReclaim"] === "boolean") result.autoReclaim = input["autoReclaim"];
 	return result;
 }

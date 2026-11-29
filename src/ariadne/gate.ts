@@ -55,6 +55,7 @@ export interface SealInput {
 	now: number;
 	summary?: string;
 	summaryAuthor: "director" | "chair" | "none";
+	extraWarnings?: readonly SealFinding[];
 }
 
 export interface SealResult {
@@ -654,6 +655,8 @@ export function evaluateSeal(input: SealInput): SealResult {
 			});
 		}
 	}
+
+	for (const warning of input.extraWarnings ?? []) warn(warning);
 
 	const requiredIds = new Set<string>();
 	for (const key of requiredKeys) requiredIds.add(key.id);

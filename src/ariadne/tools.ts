@@ -14,6 +14,7 @@ import type { AriadneHost, ToolCallContext, ToolResult } from "./host";
 import { appendLesson, lessonsPathFor } from "./lessons";
 import { repeatedModelWarnings } from "./models";
 import { reclaimStale } from "./reclaim";
+import { rehashEvidence } from "./rehash";
 import {
 	AriadneError,
 	effectiveBudget,
@@ -587,17 +588,23 @@ async function runSeal(
 	await reclaimStale(host, campaign);
 	const state = campaign.state();
 	requireMode(state);
+	const config = campaign.config();
+	const now = host.now();
 	const directorSummary = optionalText(params["summary"], "summary");
 	const summary = directorSummary ?? state.chairNote;
 	const author =
 		directorSummary !== undefined ? "director" : state.chairNote !== undefined ? "chair" : "none";
+	const extraWarnings = config.rehashEvidence
+		? await rehashEvidence(host, state, config, now)
+		: [];
 	const result = evaluateSeal({
 		state,
-		config: campaign.config(),
+		config,
 		agents: host.agents.list(),
-		now: host.now(),
+		now,
 		...(summary === undefined ? {} : { summary }),
 		summaryAuthor: author,
+		extraWarnings,
 	});
 	const artifacts: string[] = [];
 	let receipt: SealReceipt | undefined;
