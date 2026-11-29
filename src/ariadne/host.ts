@@ -143,6 +143,7 @@ export interface AriadneHost {
 	getCwd(): string;
 	getConfig(): Partial<AriadneConfig>;
 	countTokens(text: string): number;
+	lspReadOnlyActions: ReadonlySet<string>;
 	now(): number;
 	newId(): string;
 	schema: AriadneSchemaBuilder;

@@ -45,6 +45,7 @@ export function branchLiveness(
 	if (branch.spawn === undefined) return branch.status === "open" ? "none" : "orphaned";
 	const agent = agents.find(item => item.id === branch.spawn?.agentId);
 	if (agent === undefined || agent.status === "aborted") return "orphaned";
+	if (agent.status === "running" && agent.running === false) return "orphaned";
 	if (agent.status === "running") return "active";
 	if (agent.status === "idle" || agent.status === "parked") return "quiet";
 	return "none";

@@ -69,6 +69,17 @@ export class FakeHost implements AriadneHost {
 	readonly kills: string[] = [];
 	readonly confirmMessages: string[] = [];
 	readonly schema = fakeSchema;
+	readonly lspReadOnlyActions = new Set([
+		"diagnostics",
+		"definition",
+		"type_definition",
+		"implementation",
+		"references",
+		"hover",
+		"symbols",
+		"status",
+		"capabilities",
+	]);
 
 	config: Partial<AriadneConfig>;
 	sessionModes: AriadneHost["sessionModes"] = undefined;

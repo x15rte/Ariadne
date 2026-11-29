@@ -11,6 +11,7 @@ export interface AgentLiveness {
 	name: string;
 	kind: "main" | "sub" | "advisor";
 	status: "running" | "idle" | "parked" | "aborted";
+	running?: boolean;
 	parentId?: string;
 }
 

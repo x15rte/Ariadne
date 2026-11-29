@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import * as natives from "@oh-my-pi/pi-natives";
+import { Tokenizer } from "@oh-my-pi/pi-agent-core";
 
 import { sanitizeConfig, type AriadneConfig } from "./config";
 import type {
@@ -133,6 +133,7 @@ interface OmpAgentRef {
 interface OmpAgentRegistry {
 	list(): OmpAgentRef[];
 	get(id: string): OmpAgentRef | undefined;
+	isRunning(ref: OmpAgentRef): boolean;
 }
 
 interface OmpBeforeAgentStartEvent {
@@ -216,6 +217,7 @@ export interface OmpExtensionApi {
 		readonly AgentRegistry: {
 			global(): OmpAgentRegistry;
 		};
+		readonly LSP_READONLY_ACTIONS: ReadonlySet<string>;
 	};
 	registerCommand(name: string, options: OmpCommandOptions): void;
 	registerTool(tool: OmpToolDefinition): void;
@@ -238,24 +240,6 @@ function toAgent(agent: OmpAgentIdentity): AgentIdentity {
 	};
 }
 
-const ENCODING_BY_TOKENIZER: Record<string, natives.Encoding> = {
-	"claude-v3": natives.Encoding.ClaudeV3,
-	"claude-v47": natives.Encoding.ClaudeV47,
-	"claude-v5": natives.Encoding.ClaudeV5,
-	"claude-v5-sonnet": natives.Encoding.ClaudeV5Sonnet,
-	qwen3: natives.Encoding.Qwen3,
-	"deepseek-v3": natives.Encoding.DeepSeekV3,
-	"kimi-k2": natives.Encoding.KimiK2,
-	glm5: natives.Encoding.Glm5,
-	o200k: natives.Encoding.O200kBase,
-	cl100k: natives.Encoding.Cl100kBase,
-};
-
-function encodingFor(model: OmpModel | undefined): natives.Encoding {
-	const tokenizer = model?.tokenizer;
-	return tokenizer === undefined ? natives.Encoding.O200kBase : (ENCODING_BY_TOKENIZER[tokenizer] ?? natives.Encoding.O200kBase);
-}
-
 function toSessionEntryLike(entry: OmpSessionEntry): SessionEntryLike {
 	const mapped: SessionEntryLike = { id: entry.id, type: entry.type };
 	if (entry.type === "custom") {
@@ -267,6 +251,8 @@ function toSessionEntryLike(entry: OmpSessionEntry): SessionEntryLike {
 
 export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 	let lastContext: OmpExtensionContext | undefined;
+	let tokenizer: Tokenizer | undefined;
+	let tokenizerModel: OmpModel | undefined;
 
 	const currentCwd = (): string => lastContext?.cwd ?? process.cwd();
 
@@ -492,8 +478,14 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 			}
 		},
 		countTokens(text) {
-			return natives.countTokens(text, encodingFor(lastContext?.model));
+			const model = lastContext?.model;
+			if (tokenizer === undefined || tokenizerModel !== model) {
+				tokenizer = new Tokenizer(model);
+				tokenizerModel = model;
+			}
+			return tokenizer.countTokens(text);
 		},
+		lspReadOnlyActions: pi.pi.LSP_READONLY_ACTIONS ?? new Set<string>(),
 		now() {
 			return Date.now();
 		},
@@ -507,15 +499,15 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		ui,
 		agents: {
 			list() {
-				return pi.pi.AgentRegistry.global()
-					.list()
-					.map((ref) => ({
-						id: ref.id,
-						name: ref.displayName,
-						kind: ref.kind,
-						status: ref.status,
-						...(ref.parentId === undefined ? {} : { parentId: ref.parentId }),
-					}));
+				const registry = pi.pi.AgentRegistry.global();
+				return registry.list().map((ref) => ({
+					id: ref.id,
+					name: ref.displayName,
+					kind: ref.kind,
+					status: ref.status,
+					running: registry.isRunning(ref),
+					...(ref.parentId === undefined ? {} : { parentId: ref.parentId }),
+				}));
 			},
 			async kill(id) {
 				const session = pi.pi.AgentRegistry.global().get(id)?.session;

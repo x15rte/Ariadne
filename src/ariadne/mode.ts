@@ -6,17 +6,6 @@ import type { AriadneHost, CommandContext, ToolCallContext } from "./host";
 import { isLive, type Attempt, type Branch, type Override } from "./ledger";
 import type { RegisteredTools } from "./tools";
 
-const READONLY_LSP: Record<string, true> = {
-	diagnostics: true,
-	definition: true,
-	type_definition: true,
-	implementation: true,
-	references: true,
-	hover: true,
-	symbols: true,
-	status: true,
-	capabilities: true,
-};
 const BLOCKED_TOOLS: Record<string, true> = {
 	bash: true,
 	edit: true,
@@ -374,7 +363,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		const lspAction = typeof input["action"] === "string" ? input["action"] : "";
 		const blocked =
 			BLOCKED_TOOLS[toolName] === true ||
-			(toolName === "lsp" && READONLY_LSP[lspAction] !== true) ||
+			(toolName === "lsp" && !host.lspReadOnlyActions.has(lspAction)) ||
 			(toolName === "write" && !isAllowedWrite(path));
 		if (blocked) {
 			if (consumeOverride(toolName, input)) return undefined;

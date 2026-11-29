@@ -789,6 +789,11 @@ describe("lease and liveness", () => {
 		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "aborted", parentId: "Main" }]);
 		const orphaned = sealDetails(await ok(host, "seal", {}));
 		expect(codes(orphaned.blockers)).toContain("ORPHANED_BRANCH");
+
+		host.setAgents([
+			{ id: "b1", name: "b1", kind: "sub", status: "running", running: false, parentId: "Main" },
+		]);
+		expect(codes(sealDetails(await ok(host, "seal", {})).blockers)).toContain("ORPHANED_BRANCH");
 	});
 
 	test("a report renews the lease and closing the branch clears the claim", async () => {
