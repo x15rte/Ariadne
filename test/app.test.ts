@@ -2507,6 +2507,103 @@ describe("board, retro, and status", () => {
 		expect((host.widgets.get("ariadne") ?? []).join("\n")).toContain("b1");
 	});
 
+	test("retro renders each fact with its branch, attempt identity/time, and evidence", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		const at = host.now();
+		await report(host, "b1", "progress", {
+			summary: "Fact provenance",
+			evidence: ["path:src/api.ts"],
+			facts: [{ text: "endpoint accepts duplicate ids", evidence: ["path:src/api.ts"] }],
+		});
+		const retro = (await ok(host, "retro", {})).content;
+		expect(retro).toContain("fact: endpoint accepts duplicate ids");
+		expect(retro).toContain(
+			`fact provenance: branch=b1 attempt=angle-b1 at=${new Date(at).toISOString()} evidence=path:src/api.ts`,
+		);
+		expect(retro).toContain("evidence: path:src/api.ts");
+	});
+
+	test("retro fact provenance carries command evidence", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		const at = host.now();
+		await report(host, "b1", "progress", {
+			summary: "Command fact",
+			evidence: ["cmd:echo ok"],
+			facts: [{ text: "echo succeeds", evidence: ["cmd:echo ok"] }],
+		});
+		const retro = (await ok(host, "retro", {})).content;
+		expect(retro).toContain("fact: echo succeeds");
+		expect(retro).toContain(
+			`fact provenance: branch=b1 attempt=angle-b1 at=${new Date(at).toISOString()} evidence=command:echo ok`,
+		);
+		expect(retro).toContain("evidence: command:echo ok");
+	});
+
+	test("retro fact provenance survives replay and the verdict is unchanged", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await report(host, "b1", "progress", {
+			summary: "Replay fact",
+			evidence: ["path:src/api.ts"],
+			facts: [{ text: "replayed fact", evidence: ["path:src/api.ts"] }],
+		});
+		const before = (await ok(host, "retro", {})).content;
+		const sealBefore = sealDetails(await ok(host, "seal", {}));
+
+		const entries = host.branchEntries.map(entry => ({ ...entry }));
+		const restarted = makeHost({ cwd: host.getCwd() });
+		restarted.seedBranch(entries);
+		restarted.setSessionId("session-2");
+		await restarted.fire("session_start", { agent: MAIN });
+
+		expect((await ok(restarted, "retro", {})).content).toBe(before);
+		const sealAfter = sealDetails(await ok(restarted, "seal", {}));
+		expect(sealAfter.verdict).toBe(sealBefore.verdict);
+		expect(codes(sealAfter.blockers)).toEqual(codes(sealBefore.blockers));
+	});
+
+	test("facts do not gate coverage or change the seal verdict", async () => {
+		const plain = makeHost();
+		await enter(plain);
+		await setContract(plain);
+		await open(plain, "b1", "a");
+		await report(plain, "b1", "progress", {
+			summary: "Same attempt",
+			evidence: ["path:src/api.ts"],
+		});
+		const plainBoard = details<BoardDetails>(await ok(plain, "board", {}));
+		const plainSeal = sealDetails(await ok(plain, "seal", {}));
+
+		const withFact = makeHost();
+		await enter(withFact);
+		await setContract(withFact);
+		await open(withFact, "b1", "a");
+		await report(withFact, "b1", "progress", {
+			summary: "Same attempt",
+			evidence: ["path:src/api.ts"],
+			facts: ["a fact without its own evidence"],
+		});
+		const factBoard = details<BoardDetails>(await ok(withFact, "board", {}));
+		expect(factBoard.coverage).toEqual(plainBoard.coverage);
+		const factSeal = sealDetails(await ok(withFact, "seal", {}));
+		expect(factSeal.verdict).toBe(plainSeal.verdict);
+		expect(codes(factSeal.blockers)).toEqual(codes(plainSeal.blockers));
+
+		const retro = (await ok(withFact, "retro", {})).content;
+		expect(retro).toContain("fact: a fact without its own evidence");
+		expect(retro).toContain(
+			`fact provenance: branch=b1 attempt=angle-b1 at=${new Date(withFact.now()).toISOString()} evidence=path:src/api.ts`,
+		);
+	});
+
 	test("compact board respects its display budget while full does not", async () => {
 		const host = makeHost({ config: { boardCompactTokens: 20 } });
 		await enter(host);

@@ -568,6 +568,13 @@ function renderRetro(state: AriadneState, config: AriadneConfig): string {
 				lines.push(`  warning: REPEATED_MODEL key=${key.id} model=${model}`);
 			}
 			if (evidence !== "") lines.push(`  evidence: ${evidence}`);
+			for (const fact of attempt.facts) {
+				const factEvidence = fact.evidence.map(item => `${item.kind}:${item.value}`).join(", ");
+				lines.push(`  fact: ${fact.text}`);
+				lines.push(
+					`  fact provenance: branch=${branch.id} attempt=${attempt.angle} at=${new Date(attempt.at).toISOString()} evidence=${factEvidence}`,
+				);
+			}
 			for (const intent of attempt.candidateIntents) lines.push(`  candidate: ${intent}`);
 		}
 	}
