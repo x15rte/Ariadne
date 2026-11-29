@@ -170,10 +170,14 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		host.ui.notify(reason ?? "Ariadne off. Workers remain alive.", "info");
 	}
 
-	async function runBoard(): Promise<void> {
+	async function runBoard(overlay = false): Promise<void> {
 		const result = await tools.execute("board", { detail: "full" }, mainCall());
-		if (result.isError) host.ui.notify(result.content, "error");
-		else host.sendMessage({ customType: "ariadne.board", content: result.content, display: true });
+		if (result.isError) {
+			host.ui.notify(result.content, "error");
+			return;
+		}
+		if (overlay && (await host.ui.overlay(result.content))) return;
+		host.sendMessage({ customType: "ariadne.board", content: result.content, display: true });
 	}
 
 	async function runRetro(): Promise<void> {
@@ -338,8 +342,8 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			await leave();
 			return;
 		}
-		if (trimmed === "board") {
-			await runBoard();
+		if (trimmed === "board" || trimmed === "board overlay" || trimmed === "board --overlay") {
+			await runBoard(trimmed !== "board");
 			return;
 		}
 		if (trimmed === "retro") {

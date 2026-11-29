@@ -103,6 +103,7 @@ export interface AriadneHostUI {
 	setStatus(key: string, text: string | undefined): void;
 	setWidget(key: string, content: string[] | undefined): void;
 	confirm(message: string): Promise<boolean>;
+	overlay(content: string): Promise<boolean>;
 }
 
 export interface AriadneHostAgents {

@@ -69,6 +69,7 @@ export class FakeHost implements AriadneHost {
 	readonly kills: string[] = [];
 	readonly renames: { from: string; to: string }[] = [];
 	readonly confirmMessages: string[] = [];
+	readonly overlayContents: string[] = [];
 	readonly schema = fakeSchema;
 	readonly lspReadOnlyActions = new Set([
 		"diagnostics",
@@ -106,6 +107,7 @@ export class FakeHost implements AriadneHost {
 	#renameFailure: string | undefined;
 	#hashFailure: string | undefined;
 	#confirmResult = true;
+	#overlayAvailable = true;
 	cancelNextNewSession = false;
 
 	constructor(options?: FakeHostOptions);
@@ -135,6 +137,11 @@ export class FakeHost implements AriadneHost {
 			confirm: async message => {
 				this.confirmMessages.push(message);
 				return this.#confirmResult;
+			},
+			overlay: async content => {
+				if (!this.#overlayAvailable) return false;
+				this.overlayContents.push(content);
+				return true;
 			},
 		};
 
@@ -291,6 +298,11 @@ export class FakeHost implements AriadneHost {
 	/** Persistent: the given result is returned by every subsequent ui.confirm call. */
 	setConfirm(result: boolean): void {
 		this.#confirmResult = result;
+	}
+
+	/** Persistent: whether ui.overlay can open; false makes callers use their text fallback. */
+	setOverlayAvailable(available: boolean): void {
+		this.#overlayAvailable = available;
 	}
 
 	/** Persistent: while set, every agents.kill call rejects with this message. */

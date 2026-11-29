@@ -56,11 +56,16 @@ interface OmpSessionModes {
 	getState(): OmpSessionModeState;
 }
 
+interface OmpCustomRender {
+	render(): string[];
+}
+
 interface OmpUI {
 	notify(message: string, type?: "info" | "warning" | "error"): void;
 	setStatus(key: string, text: string | undefined): void;
 	setWidget(key: string, content: string[] | undefined): void;
 	confirm(title: string, message: string): Promise<boolean>;
+	custom(factory: () => OmpCustomRender, options: { overlay: boolean }): Promise<unknown>;
 }
 
 interface OmpModel {
@@ -70,6 +75,7 @@ interface OmpModel {
 interface OmpExtensionContext {
 	readonly agent: OmpAgentIdentity;
 	readonly ui: OmpUI;
+	readonly mode?: string;
 	readonly cwd: string;
 	readonly sessionManager: OmpSessionManager;
 	readonly sessionModes?: OmpSessionModes;
@@ -281,6 +287,12 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		async confirm(message) {
 			const ctx = lastContext;
 			return ctx === undefined ? false : ctx.ui.confirm("Ariadne", message);
+		},
+		async overlay(content) {
+			const ctx = lastContext;
+			if (ctx === undefined || ctx.mode !== "tui") return false;
+			await ctx.ui.custom(() => ({ render: () => content.split("\n") }), { overlay: true });
+			return true;
 		},
 	};
 

@@ -1681,6 +1681,58 @@ describe("policy guard and autonomy", () => {
 });
 
 describe("board, retro, and status", () => {
+	test("board --overlay opens the full board in the TUI without the text fallback", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a"]));
+		await open(host, "b1", "a");
+		await report(host, "b1", "progress", {
+			facts: [{ text: "observed", evidence: ["path:missing"] }],
+		});
+		const full = await ok(host, "board", { detail: "full" });
+		host.sentMessages.length = 0;
+
+		await host.runCommand("ariadne", "board --overlay");
+
+		expect(host.overlayContents).toEqual([full.content]);
+		expect(host.sentMessages).toEqual([]);
+	});
+
+	test("board --overlay falls back to the text board when the host cannot overlay", async () => {
+		const host = makeHost();
+		host.setOverlayAvailable(false);
+		await enter(host);
+		await setContract(host, keys(["a"]));
+		const full = await ok(host, "board", { detail: "full" });
+		host.sentMessages.length = 0;
+
+		await host.runCommand("ariadne", "board --overlay");
+
+		expect(host.overlayContents).toEqual([]);
+		expect(host.sentMessages.at(-1)?.customType).toBe("ariadne.board");
+		expect(host.sentMessages.at(-1)?.content).toBe(full.content);
+	});
+
+	test("board --overlay is read-only and leaves the ledger and UI untouched", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a"]));
+		await open(host, "b1", "a");
+		await report(host, "b1", "progress");
+		const entriesBefore = structuredClone(host.entries);
+		const branchBefore = structuredClone(host.branchEntries);
+		const widgetsBefore = [...host.widgets];
+		const statusBefore = [...host.status];
+
+		await host.runCommand("ariadne", "board --overlay");
+
+		expect(host.overlayContents.at(-1)).toContain("Goal: Prove the campaign");
+		expect(host.entries).toEqual(entriesBefore);
+		expect(host.branchEntries).toEqual(branchBefore);
+		expect([...host.widgets]).toEqual(widgetsBefore);
+		expect([...host.status]).toEqual(statusBefore);
+	});
+
 	test("board supports compact and full, retro shows angles, and commands print", async () => {
 		const host = makeHost();
 		await enter(host);
