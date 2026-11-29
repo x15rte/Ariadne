@@ -5,6 +5,7 @@ import { isStale, projectCoverage } from "./coverage";
 import type { AriadneHost, CommandContext, ToolCallContext } from "./host";
 import { isLive, type Attempt, type Branch, type Override } from "./ledger";
 import { normalizeSettledTaskResult } from "./task-result";
+import { hasReportDraftSource, parseReportDraft } from "./report-draft";
 import { attachUsageToLastAttempt, hasAttemptUsage } from "./usage";
 import type { RegisteredTools } from "./tools";
 
@@ -429,6 +430,18 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			const model = usage?.model;
 			const tier = branch.tier;
 			const now = host.now();
+			const output = record["output"];
+			const draftSource = {
+				...(settled.structuredOutput === undefined ? {} : { structuredOutput: settled.structuredOutput }),
+				...(typeof output === "string" ? { output } : {}),
+			};
+			const draft = parseReportDraft({ ...draftSource, branchKey: branch.covers, at: now });
+			if (draft === undefined && hasReportDraftSource(draftSource)) {
+				host.ui.notify(
+					`Ariadne: ENVELOPE_INVALID for ${branch.id}; no report draft was created.`,
+					"warning",
+				);
+			}
 			const attempts = usage === undefined ? branch.attempts : attachUsageToLastAttempt(branch, usage);
 			const next: Branch = {
 				...branch,
@@ -436,6 +449,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				updatedAt: now,
 				leaseUntil: config.staleAfterMs === undefined ? 0 : now + config.staleAfterMs,
 				attempts,
+				...(draft === undefined ? {} : { draft }),
 				spawn: {
 					at: now,
 					agentId: actual,

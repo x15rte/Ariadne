@@ -136,6 +136,26 @@ interface BoardDetails {
 	}[];
 }
 
+interface DraftView {
+	at: number;
+	outcome: string;
+	summary: string;
+	evidence: string[];
+	facts: { text: string; evidence: string[] }[];
+	candidateIntents: string[];
+	covers?: string;
+	source: "structured" | "envelope";
+}
+
+interface DraftBoardDetails extends BoardDetails {
+	branches: {
+		id: string;
+		status: string;
+		attempts: { outcome: string; summary: string }[];
+		draft?: DraftView;
+	}[];
+}
+
 interface SealDetails {
 	passed: boolean;
 	verdict: string;
@@ -672,6 +692,274 @@ describe("spawn observer", () => {
 		});
 		board = details<BoardDetails>(await ok(host, "board", {}));
 		expect(board.branches.find(item => item.id === "b2")?.spawn?.agentId).toBe("b2-running");
+	});
+});
+
+describe("report draft", () => {
+	test("structured output becomes a visible draft that report accepts and clears", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "proof.txt");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-2",
+						status: "completed",
+						structuredOutput: {
+							data: {
+								status: "covered",
+								hypothesis: "The proof exists",
+								summary: "Structured proof of a.",
+								evidence: ["path:proof.txt => sha256 deadbeef"],
+								facts: [{ text: "proof.txt exists", evidence: ["path:proof.txt"] }],
+								covers: "a",
+								suggestedBranches: ["inspect proof.txt"],
+							},
+						},
+					},
+				],
+			},
+			isError: false,
+		});
+		const before = details<DraftBoardDetails>(await ok(host, "board", {}));
+		const branch = before.branches.find(item => item.id === "b1");
+		expect(branch?.attempts).toHaveLength(0);
+		expect(branch?.draft?.outcome).toBe("covered");
+		expect(branch?.draft?.summary).toBe("Structured proof of a.");
+		expect(branch?.draft?.evidence).toEqual(["path:proof.txt"]);
+		expect(branch?.draft?.facts).toEqual([{ text: "proof.txt exists", evidence: ["path:proof.txt"] }]);
+		expect(branch?.draft?.candidateIntents).toEqual(["inspect proof.txt"]);
+		expect(branch?.draft?.covers).toBe("a");
+		expect(branch?.draft?.source).toBe("structured");
+		expect((await ok(host, "board", { detail: "full" })).content).toContain("draft=covered");
+
+		const accepted = await ok(host, "report", { id: "b1", acceptDraft: true });
+		const attempt = details<{
+			attempt: {
+				outcome: string;
+				summary: string;
+				evidence: { kind: string; value: string }[];
+				facts: { text: string; evidence: { kind: string; value: string }[] }[];
+				candidateIntents: string[];
+			};
+		}>(accepted).attempt;
+		expect(attempt.outcome).toBe("covered");
+		expect(attempt.summary).toBe("Structured proof of a.");
+		expect(attempt.evidence).toEqual([{ kind: "path", value: "proof.txt" }]);
+		expect(attempt.facts).toEqual([
+			{ text: "proof.txt exists", evidence: [{ kind: "path", value: "proof.txt" }] },
+		]);
+		expect(attempt.candidateIntents).toEqual(["inspect proof.txt"]);
+
+		const after = details<DraftBoardDetails>(await ok(host, "board", {}));
+		const reported = after.branches.find(item => item.id === "b1");
+		expect(reported?.attempts).toHaveLength(1);
+		expect(reported?.draft).toBeUndefined();
+	});
+
+	test("envelope output becomes a draft only when structured output is absent", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a", "b"]));
+		await open(host, "b1", "a");
+		await write(host, "proof.txt");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-2",
+						status: "completed",
+						output: [
+							"Worker notes before the envelope.",
+							"REPORT_ENVELOPE",
+							"STATUS: blocked",
+							"HYPOTHESIS: The proof is incomplete",
+							"SUMMARY: Envelope says blocked.",
+							"EVIDENCE: path:proof.txt => sha256 cafebabe",
+							"EVIDENCE: cmd:echo context => context",
+							"FACTS: proof.txt exists",
+							"SUGGESTED BRANCHES: inspect proof.txt",
+							"COVERS: a",
+						].join("\n"),
+					},
+				],
+			},
+			isError: false,
+		});
+		const before = details<DraftBoardDetails>(await ok(host, "board", {}));
+		const branch = before.branches.find(item => item.id === "b1");
+		expect(branch?.attempts).toHaveLength(0);
+		expect(branch?.draft?.source).toBe("envelope");
+		expect(branch?.draft?.outcome).toBe("blocked");
+		expect(branch?.draft?.summary).toBe("Envelope says blocked.");
+		expect(branch?.draft?.evidence).toEqual(["path:proof.txt", "cmd:echo context"]);
+		expect(branch?.draft?.facts).toEqual([
+			{ text: "proof.txt exists", evidence: ["path:proof.txt", "cmd:echo context"] },
+		]);
+		expect(branch?.draft?.candidateIntents).toEqual(["inspect proof.txt"]);
+		expect(branch?.draft?.covers).toBe("a");
+
+		const accepted = await ok(host, "report", { id: "b1", acceptDraft: true });
+		const attempt = details<{ attempt: { outcome: string; summary: string } }>(accepted).attempt;
+		expect(attempt.outcome).toBe("blocked");
+		expect(attempt.summary).toBe("Envelope says blocked.");
+		const after = details<DraftBoardDetails>(await ok(host, "board", {}));
+		expect(after.branches.find(item => item.id === "b1")?.draft).toBeUndefined();
+
+		await open(host, "b2", "b");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b2" },
+			details: {
+				results: [
+					{
+						id: "b2-2",
+						status: "completed",
+						structuredOutput: {
+							data: {
+								status: "progress",
+								summary: "Structured wins.",
+								evidence: ["cmd:structured"],
+								covers: "b",
+							},
+						},
+						output: "STATUS: blocked\nSUMMARY: Envelope loses.\nCOVERS: b",
+					},
+				],
+			},
+			isError: false,
+		});
+		const precedence = details<DraftBoardDetails>(await ok(host, "board", {}));
+		const structured = precedence.branches.find(item => item.id === "b2");
+		expect(structured?.draft?.source).toBe("structured");
+		expect(structured?.draft?.outcome).toBe("progress");
+		expect(structured?.draft?.summary).toBe("Structured wins.");
+	});
+
+	test("invalid envelopes warn, leave no draft, and create no attempt", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a", "b", "c", "d"]));
+		const cases = [
+			{
+				branch: "b1",
+				key: "a",
+				output: "STATUS: paused\nSUMMARY: Not a worker status.\nCOVERS: a",
+			},
+			{
+				branch: "b2",
+				key: "b",
+				output: "STATUS: progress\nEVIDENCE: cmd:test\nCOVERS: b",
+			},
+			{
+				branch: "b3",
+				key: "c",
+				output: "STATUS: covered\nSUMMARY: Wrong key.\nEVIDENCE: path:proof.txt\nCOVERS: a",
+			},
+		];
+		for (const item of cases) {
+			await open(host, item.branch, item.key);
+			await host.fire("tool_result", {
+				agent: MAIN,
+				toolName: "task",
+				input: { name: item.branch },
+				details: {
+					results: [{ id: `${item.branch}-2`, status: "completed", output: item.output }],
+				},
+				isError: false,
+			});
+		}
+		const warnings = host.notifications.filter(item => item.text.includes("ENVELOPE_INVALID"));
+		expect(warnings).toHaveLength(3);
+		expect(warnings.every(item => item.level === "warning")).toBe(true);
+		expect(warnings.map(item => item.text).join("\n")).toContain("b1");
+		expect(warnings.map(item => item.text).join("\n")).toContain("b2");
+		expect(warnings.map(item => item.text).join("\n")).toContain("b3");
+
+		const board = details<DraftBoardDetails>(await ok(host, "board", {}));
+		for (const item of cases) {
+			const branch = board.branches.find(candidate => candidate.id === item.branch);
+			expect(branch?.draft).toBeUndefined();
+			expect(branch?.attempts).toHaveLength(0);
+		}
+		expect(await failed(host, "report", { id: "b1", acceptDraft: true })).toContain("DRAFT_NOT_FOUND");
+
+		await open(host, "b4", "d");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b4" },
+			details: {
+				results: [
+					{ id: "b4-2", status: "completed", output: "I looked around and found nothing useful." },
+				],
+			},
+			isError: false,
+		});
+		const prose = details<DraftBoardDetails>(await ok(host, "board", {}));
+		const proseBranch = prose.branches.find(item => item.id === "b4");
+		expect(proseBranch?.draft).toBeUndefined();
+		expect(proseBranch?.attempts).toHaveLength(0);
+		expect(host.notifications.filter(item => item.text.includes("ENVELOPE_INVALID"))).toHaveLength(3);
+	});
+
+	test("a spawn draft survives replay and remains acceptable", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-2",
+						status: "completed",
+						structuredOutput: {
+							data: {
+								status: "covered",
+								summary: "Replay proof of a.",
+								evidence: ["path:proof.txt"],
+								covers: "a",
+							},
+						},
+					},
+				],
+			},
+			isError: false,
+		});
+		const entries = host.branchEntries.map(entry => ({ ...entry }));
+
+		const restarted = makeHost({ cwd: host.getCwd() });
+		restarted.seedBranch(entries);
+		restarted.setSessionId("session-2");
+		await restarted.fire("session_start", { agent: MAIN });
+		const replayed = details<DraftBoardDetails>(await ok(restarted, "board", {}));
+		const branch = replayed.branches.find(item => item.id === "b1");
+		expect(branch?.attempts).toHaveLength(0);
+		expect(branch?.draft?.outcome).toBe("covered");
+		expect(branch?.draft?.summary).toBe("Replay proof of a.");
+		expect(branch?.draft?.evidence).toEqual(["path:proof.txt"]);
+		expect((await ok(restarted, "board", { detail: "full" })).content).toContain("draft=covered");
+
+		const accepted = await ok(restarted, "report", { id: "b1", acceptDraft: true });
+		expect(details<{ attempt: { outcome: string; summary: string } }>(accepted).attempt.outcome).toBe("covered");
+		const after = details<DraftBoardDetails>(await ok(restarted, "board", {}));
+		const reported = after.branches.find(item => item.id === "b1");
+		expect(reported?.attempts).toHaveLength(1);
+		expect(reported?.draft).toBeUndefined();
 	});
 });
 

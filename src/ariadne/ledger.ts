@@ -75,6 +75,17 @@ export interface Spawn {
 	usage?: UsageRecord;
 }
 
+export interface ReportDraft {
+	at: number;
+	outcome: AttemptOutcome;
+	summary: string;
+	evidence: string[];
+	facts: { text: string; evidence: string[] }[];
+	candidateIntents: string[];
+	covers?: string;
+	source: "structured" | "envelope";
+}
+
 export interface Branch {
 	id: string;
 	role: BranchRole;
@@ -92,6 +103,7 @@ export interface Branch {
 	attempts: Attempt[];
 	evidence: Evidence[];
 	spawn?: Spawn;
+	draft?: ReportDraft;
 	disposition?: string;
 	verified: boolean;
 	pausedReason?: string;

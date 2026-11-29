@@ -262,7 +262,8 @@ function renderBranches(state: AriadneState, host: AriadneHost): string[] {
 			branch.spawn === undefined
 				? " agent=none"
 				: ` agent=${branch.spawn.agentId}${branch.spawn.model === undefined ? "" : ` model=${branch.spawn.model}`} usage=${formatUsage(branch.spawn.usage, false)}`;
-		return `- ${branch.id} ${branch.status}${stale} key=${branch.covers} angle=${branch.angle} live=${liveness}${parent}${spawn}${disposition}`;
+		const draft = branch.draft === undefined ? "" : ` draft=${branch.draft.outcome}`;
+		return `- ${branch.id} ${branch.status}${stale} key=${branch.covers} angle=${branch.angle} live=${liveness}${parent}${spawn}${draft}${disposition}`;
 	});
 }
 
@@ -355,6 +356,16 @@ function renderFullFacts(state: AriadneState): string[] {
 	return lines;
 }
 
+function renderDrafts(state: AriadneState): string[] {
+	return branchList(state).flatMap(branch => {
+		const draft = branch.draft;
+		if (draft === undefined) return [];
+		return [
+			`- ${branch.id} draft=${draft.outcome} source=${draft.source} evidence=${draft.evidence.length}: ${draft.summary}`,
+		];
+	});
+}
+
 function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" | "full"): string {
 	const coverage = projectCoverage(state, host.agents.list());
 	const lines: string[] = [];
@@ -393,6 +404,9 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 			lines.push("Facts and candidate intents:");
 			const facts = renderFullFacts(state);
 			lines.push(...(facts.length === 0 ? ["- none"] : facts));
+			lines.push("Report drafts:");
+			const drafts = renderDrafts(state);
+			lines.push(...(drafts.length === 0 ? ["- none"] : drafts));
 			lines.push("Hints:");
 			lines.push(...(state.hints.length === 0 ? ["- none"] : state.hints.map(hint => `- ${hint.text}`)));
 			lines.push("Attempts:");
@@ -633,9 +647,20 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			requireMode(state);
 			const branch = branchFor(state, requiredText(params["id"], "id"));
 			if (branch.verified) throw new AriadneError("FROZEN", `Branch ${branch.id} is verified and frozen.`);
-			const outcome = requiredText(params["outcome"], "outcome") as AttemptOutcome;
+			const acceptedDraft = params["acceptDraft"] === true ? branch.draft : undefined;
+			if (params["acceptDraft"] === true && acceptedDraft === undefined) {
+				throw new AriadneError("DRAFT_NOT_FOUND", `Branch ${branch.id} has no report draft to accept.`);
+			}
+			const outcome = (
+				acceptedDraft === undefined
+					? requiredText(params["outcome"], "outcome")
+					: acceptedDraft.outcome
+			) as AttemptOutcome;
 			if (OUTCOMES[outcome] !== true) throw new AriadneError("OUTCOME_INVALID", `Invalid outcome: ${outcome}`);
-			const summary = requiredText(params["summary"], "summary");
+			const summary =
+				acceptedDraft === undefined
+					? requiredText(params["summary"], "summary")
+					: acceptedDraft.summary;
 			const downgrade =
 				branch.status === "covered" &&
 				!branch.verified &&
@@ -643,15 +668,24 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			if (!isLive(branch) && !downgrade) {
 				throw new AriadneError("TERMINAL_BRANCH", `Branch ${branch.id} is ${branch.status}; later reports are rejected.`);
 			}
-			const evidence = parseEvidence(params["evidence"], "evidence");
-			const facts = parseFacts(params["facts"], evidence);
+			const evidence =
+				acceptedDraft === undefined
+					? parseEvidence(params["evidence"], "evidence")
+					: parseEvidence(acceptedDraft.evidence, "draft.evidence");
+			const facts =
+				acceptedDraft === undefined
+					? parseFacts(params["facts"], evidence)
+					: parseFacts(acceptedDraft.facts, evidence);
 			if (outcome === "covered" && !evidence.some(item => item.kind === "path")) {
 				throw new AriadneError("COVER_NEEDS_PATH", "A covered outcome needs at least one path: evidence line.");
 			}
 			if (outcome === "refuted" && evidence.length === 0) {
 				throw new AriadneError("REFUTE_NEEDS_EVIDENCE", "A refuted outcome needs evidence.");
 			}
-			const candidateIntents = parseCandidates(params["candidateIntents"], campaign.config().maxCandidateIntents);
+			const candidateIntents =
+				acceptedDraft === undefined
+					? parseCandidates(params["candidateIntents"], campaign.config().maxCandidateIntents)
+					: parseCandidates(acceptedDraft.candidateIntents, campaign.config().maxCandidateIntents);
 			const review = optionalText(params["review"], "review") as ReviewVerdict | undefined;
 			if (review !== undefined && review !== "thin" && review !== "solid") {
 				throw new AriadneError("REVIEW_INVALID", `Invalid review: ${review}`);
@@ -715,8 +749,10 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			};
 			const terminal = outcome !== "progress";
 			const status = outcome === "progress" ? "active" : outcome;
+			const remainingBranch: Branch = { ...branch };
+			if (acceptedDraft !== undefined) delete remainingBranch.draft;
 			const nextBranch: Branch = {
-				...branch,
+				...remainingBranch,
 				status,
 				updatedAt: now,
 				leaseUntil: terminal ? 0 : leaseUntil(campaign.config(), now),
@@ -894,10 +930,11 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			parameters: schema.object({
 				id: schema.string(),
 				outcome: schema.describe(
-					schema.string(),
-					"progress | covered | refuted | blocked | exhausted | paused",
+					schema.optional(schema.string()),
+					"progress | covered | refuted | blocked | exhausted | paused; omitted when acceptDraft is true",
 				),
-				summary: schema.string(),
+				summary: schema.optional(schema.string()),
+				acceptDraft: schema.optional(schema.boolean()),
 				facts: schema.optional(
 					schema.array(
 						schema.object({
