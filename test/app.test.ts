@@ -187,6 +187,8 @@ describe("mode shell and prompt", () => {
 		expect(prompt).toContain("Done when");
 		expect(prompt).toContain("/ariadne override");
 		expect(prompt).toContain("meeting room");
+		expect(prompt).toContain("MCP");
+		expect(prompt).toContain("custom");
 		expect(sub).toBeUndefined();
 		expect(revive).toBeUndefined();
 	});
@@ -1423,6 +1425,11 @@ describe("replay and session lifecycle", () => {
 		expect(host.kills).toEqual([]);
 		expect(host.getActiveTools()).toEqual(["read", "bash"]);
 		await enter(host);
+		expect((await ok(host, "board", {})).content).toContain("Prove the campaign");
+
+		host.cancelNextNewSession = true;
+		await host.runCommand("ariadne", "new");
+		expect(host.getSessionId()).toBe("session-1");
 		expect((await ok(host, "board", {})).content).toContain("Prove the campaign");
 
 		await host.runCommand("ariadne", "new");

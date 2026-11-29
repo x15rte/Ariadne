@@ -247,7 +247,11 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	}
 
 	async function runNew(ctx: CommandContext): Promise<void> {
-		await ctx.newSession();
+		const started = await ctx.newSession();
+		if (!started) {
+			host.ui.notify("Ariadne: new session cancelled.", "warning");
+			return;
+		}
 		campaign.reset();
 		await enter();
 	}

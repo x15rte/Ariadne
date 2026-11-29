@@ -88,6 +88,7 @@ export class FakeHost implements AriadneHost {
 	#nextId = 1;
 	#agents: AgentLiveness[] = [];
 	#confirmResult = true;
+	cancelNextNewSession = false;
 
 	constructor(options?: FakeHostOptions);
 	constructor(activeTools?: string[], config?: Partial<AriadneConfig>);
@@ -247,7 +248,16 @@ export class FakeHost implements AriadneHost {
 	async runCommand(name: string, args = ""): Promise<void> {
 		const command = this.commands.get(name);
 		if (command === undefined) throw new Error(`Unknown command: ${name}`);
-		await command.handler(args, { newSession: async () => this.newSession() });
+		await command.handler(args, {
+			newSession: async () => {
+				if (this.cancelNextNewSession) {
+					this.cancelNextNewSession = false;
+					return false;
+				}
+				this.newSession();
+				return true;
+			},
+		});
 	}
 
 	async runTool(

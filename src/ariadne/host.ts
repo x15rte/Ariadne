@@ -10,7 +10,7 @@ export interface StatLike {
 }
 
 export interface CommandContext {
-	newSession(): Promise<void>;
+	newSession(): Promise<boolean>;
 }
 
 export interface ToolCallContext {

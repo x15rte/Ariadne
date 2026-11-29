@@ -71,7 +71,7 @@ interface OmpExtensionContext {
 }
 
 interface OmpCommandContext extends OmpExtensionContext {
-	newSession(): Promise<unknown>;
+	newSession(): Promise<{ cancelled: boolean }>;
 }
 
 interface OmpTextContent {
@@ -281,7 +281,8 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 					lastContext = ctx;
 					await handler(args, {
 						newSession: async () => {
-							await ctx.newSession();
+							const result = await ctx.newSession();
+							return !result.cancelled;
 						},
 					});
 				},

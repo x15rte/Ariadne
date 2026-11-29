@@ -103,6 +103,7 @@ Rules:
 - An orphaned claim blocks seal; a quiet claim warns.
 - A pause is the chair's decision; a worker reports blocked with the reason.
 - Your surface is read-only inspection, the ledger, dispatch, and the worker channel. The policy guard keeps it that way; the chair's /ariadne override is the scoped exception. When the chair says "do it yourself", do the named action, then return to directing and state what you did.
+- The policy guard covers built-in execution and file-write tools. MCP, custom, computer, debug, github, and unknown tools remain the chair's review boundary.
 - Autonomy: chair confirms the contract; autopilot proceeds and journals; observer reports only.
 </ariadne-director>`;
 }
