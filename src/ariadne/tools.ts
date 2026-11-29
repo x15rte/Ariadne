@@ -600,6 +600,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				...(campaign.config().briefMaxTokens === undefined
 					? {}
 					: { briefMaxTokens: campaign.config().briefMaxTokens }),
+				countTokens: text => host.countTokens(text),
 			});
 			const worker = tier === "fast" ? "sonic" : "task";
 			const schemaJson = JSON.stringify(REPORT_OUTPUT_SCHEMA);

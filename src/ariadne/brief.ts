@@ -117,6 +117,7 @@ export interface BriefInput {
 	hints: readonly Hint[];
 	artifactRoot: string;
 	briefMaxTokens?: number;
+	countTokens?: (text: string) => number;
 }
 
 function oneLine(text: string): string {
@@ -205,11 +206,18 @@ function artifactPath(artifactRoot: string, campaignId: string): string {
 	return `${base}/evidence/`;
 }
 
-function clip(text: string, limit: number): string {
+function clipToTokens(text: string, limit: number, count: (value: string) => number): string {
 	if (limit <= 0) return "";
-	if (text.length <= limit) return text;
-	if (limit === 1) return "…";
-	return `${text.slice(0, limit - 1).trimEnd()}…`;
+	if (count(text) <= limit) return text;
+	let low = 0;
+	let high = text.length;
+	while (low < high) {
+		const middle = Math.ceil((low + high) / 2);
+		const candidate = `${text.slice(0, middle).trimEnd()}…`;
+		if (count(candidate) <= limit) low = middle;
+		else high = middle - 1;
+	}
+	return `${text.slice(0, low).trimEnd()}…`;
 }
 
 export function renderBrief(input: BriefInput): string {
@@ -274,14 +282,25 @@ export function renderBrief(input: BriefInput): string {
 	const prelude = [...head, "# Prior evidence"].join("\n\n") + "\n";
 	const epilogue = `\n\n${tail.join("\n\n")}`;
 	let text = prelude + priorBody + epilogue;
-	const maxChars =
-		input.briefMaxTokens !== undefined && input.briefMaxTokens > 0
-			? input.briefMaxTokens * 4
-			: undefined;
-	if (maxChars !== undefined && text.length > maxChars) {
-		const room = maxChars - (prelude.length + epilogue.length);
-		text = prelude + (room > 0 ? clip(priorBody, room) : "…") + epilogue;
-		if (text.length > maxChars) text = clip(text, maxChars);
+	const maxTokens = input.briefMaxTokens !== undefined && input.briefMaxTokens > 0 ? input.briefMaxTokens : undefined;
+	if (maxTokens !== undefined) {
+		const count = input.countTokens ?? ((value: string) => Math.ceil(value.length / 4));
+		if (count(text) > maxTokens) {
+			if (count(prelude + epilogue) >= maxTokens) {
+				text = clipToTokens(prelude + epilogue, maxTokens, count);
+			} else {
+				let low = 0;
+				let high = priorBody.length;
+				while (low < high) {
+					const middle = Math.ceil((low + high) / 2);
+					const candidate = prelude + priorBody.slice(0, middle) + epilogue;
+					if (count(candidate) <= maxTokens) low = middle;
+					else high = middle - 1;
+				}
+				text = prelude + priorBody.slice(0, low) + epilogue;
+				if (count(text) > maxTokens) text = clipToTokens(text, maxTokens, count);
+			}
+		}
 	}
 	return text;
 }
