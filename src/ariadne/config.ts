@@ -17,6 +17,7 @@ export interface AriadneConfig {
 	briefMaxTokens?: number;
 	artifactRoot: string;
 	sealReport: boolean;
+	boardSnapshot: boolean;
 	compactionDigest: boolean;
 	defaultTier?: Tier;
 }
@@ -28,6 +29,7 @@ export const DEFAULT_CONFIG: AriadneConfig = {
 	retroRecentAttempts: 10,
 	artifactRoot: ".omp/ariadne",
 	sealReport: true,
+	boardSnapshot: false,
 	compactionDigest: true,
 };
 
@@ -62,6 +64,7 @@ export function sanitizeConfig(raw: unknown): Partial<AriadneConfig> {
 	const artifactRoot = input["artifactRoot"];
 	if (typeof artifactRoot === "string" && artifactRoot.trim() !== "") result.artifactRoot = artifactRoot;
 	if (typeof input["sealReport"] === "boolean") result.sealReport = input["sealReport"];
+	if (typeof input["boardSnapshot"] === "boolean") result.boardSnapshot = input["boardSnapshot"];
 	if (typeof input["compactionDigest"] === "boolean") result.compactionDigest = input["compactionDigest"];
 	if (typeof input["autoReclaim"] === "boolean") result.autoReclaim = input["autoReclaim"];
 	return result;

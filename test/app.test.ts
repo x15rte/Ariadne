@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -122,11 +123,20 @@ interface UsageView {
 	cost?: number;
 }
 
+interface SealReceiptView {
+	verdict: string;
+	reportPath: string;
+	reportHash: string;
+	at: number;
+}
+
 interface BoardDetails {
 	campaignId: string;
 	sessionId: string;
 	mode: boolean;
 	autonomy: string;
+	snapshotPath?: string | null;
+	receipt?: SealReceiptView | null;
 	coverage: { counts: Record<string, number>; cells: { key: { id: string }; state: string; marker?: string; unverifiedCover?: string }[] };
 	branches: {
 		id: string;
@@ -169,10 +179,12 @@ interface SealDetails {
 	blockers: { code: string }[];
 	warnings: { code: string }[];
 	artifacts: string[];
+	snapshotPath?: string | null;
 	reportText: string;
 	summaryAuthor: string;
 	coverage: { counts: Record<string, number> };
 	usage?: UsageView;
+	receipt?: SealReceiptView | null;
 }
 
 function sealDetails(result: ToolResult): SealDetails {
@@ -185,6 +197,25 @@ function codes(items: { code: string }[]): string[] {
 
 function statusOf(host: FakeHost): string {
 	return host.status.get("ariadne") ?? "";
+}
+
+function campaignIdOf(host: FakeHost): string {
+	for (const entry of host.branchEntries) {
+		const data = entry.data;
+		if (typeof data !== "object" || data === null || Array.isArray(data)) continue;
+		const campaignId = (data as Record<string, unknown>)["campaignId"];
+		if (typeof campaignId === "string" && campaignId !== "") return campaignId;
+	}
+	throw new Error("no campaign id");
+}
+
+function receiptEvents(host: FakeHost): Record<string, unknown>[] {
+	return host.branchEntries.flatMap(entry => {
+		const data = entry.data;
+		if (typeof data !== "object" || data === null || Array.isArray(data)) return [];
+		const record = data as Record<string, unknown>;
+		return record["type"] === "receipt" ? [record] : [];
+	});
 }
 
 describe("mode shell and prompt", () => {
@@ -321,6 +352,110 @@ describe("contract and coverage", () => {
 			revise: true,
 		});
 		expect(readd).toContain("KEY_RETIRED");
+	});
+});
+
+describe("board snapshot", () => {
+	test("an enabled board writes the complete board snapshot under the artifact root", async () => {
+		const host = makeHost({ config: { boardSnapshot: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+
+		const board = await ok(host, "board", {});
+		const data = details<BoardDetails>(board);
+		const snapshotPath = `.omp/ariadne/${data.campaignId}/board.md`;
+		expect(data.snapshotPath).toBe(snapshotPath);
+		expect(host.fs.stat(snapshotPath).exists).toBe(true);
+
+		const snapshot = readFileSync(join(host.getCwd(), snapshotPath), "utf8");
+		expect(snapshot).toContain("Branch tree:");
+		expect(snapshot).toContain("Campaign usage:");
+		expect(host.renames.some(item => item.to === snapshotPath && item.from.startsWith(`${snapshotPath}.tmp-`))).toBe(
+			true,
+		);
+		const full = await ok(host, "board", { detail: "full" });
+		expect(snapshot).toBe(full.content);
+	});
+
+	test("an enabled seal writes the board snapshot apart from report artifacts", async () => {
+		const host = makeHost({ config: { boardSnapshot: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+
+		const seal = sealDetails(await ok(host, "seal", {}));
+		const snapshotPath = `.omp/ariadne/${campaignIdOf(host)}/board.md`;
+		expect(seal.snapshotPath).toBe(snapshotPath);
+		expect(seal.artifacts).toHaveLength(1);
+		expect(seal.artifacts).not.toContain(snapshotPath);
+		const snapshot = readFileSync(join(host.getCwd(), snapshotPath), "utf8");
+		expect(snapshot).toContain("Branch tree:");
+		expect(snapshot).toContain("Campaign usage:");
+		expect(snapshot).toContain("b1");
+	});
+
+	test("a disabled board snapshot writes no file for board or seal", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.snapshotPath).toBeNull();
+		const snapshotPath = `.omp/ariadne/${board.campaignId}/board.md`;
+		expect(host.fs.stat(snapshotPath).exists).toBe(false);
+
+		const seal = sealDetails(await ok(host, "seal", {}));
+		expect(seal.snapshotPath).toBeNull();
+		expect(host.fs.stat(snapshotPath).exists).toBe(false);
+	});
+
+	test("a snapshot write failure warns and does not block board or seal", async () => {
+		const host = makeHost({ config: { boardSnapshot: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		const snapshotPath = `.omp/ariadne/${campaignIdOf(host)}/board.md`;
+
+		host.setWriteFailure("disk full");
+		const board = await ok(host, "board", {});
+		expect(board.content).toContain("Ariadne ·");
+		expect(details<BoardDetails>(board).snapshotPath).toBeNull();
+		expect(host.fs.stat(snapshotPath).exists).toBe(false);
+		expect(
+			host.notifications.some(
+				item =>
+					item.level === "warning" &&
+					item.text.includes("board snapshot") &&
+					item.text.includes("disk full"),
+			),
+		).toBe(true);
+
+		host.setWriteFailure(undefined);
+		host.setRenameFailure("rename denied");
+		const seal = sealDetails(await ok(host, "seal", {}));
+		expect(seal.verdict).toBe("proven");
+		expect(seal.snapshotPath).toBeNull();
+		expect(seal.artifacts).toHaveLength(1);
+		expect(host.fs.stat(snapshotPath).exists).toBe(false);
+		expect(
+			host.notifications.some(
+				item =>
+					item.level === "warning" &&
+					item.text.includes("board snapshot") &&
+					item.text.includes("rename denied"),
+			),
+		).toBe(true);
 	});
 });
 
@@ -572,6 +707,156 @@ describe("seal gate", () => {
 
 		await host.runCommand("ariadne", "done Chair accepts the proof.");
 		expect(host.sentMessages.at(-1)?.content).toContain("chair: Chair accepts the proof.");
+	});
+
+	test("a successful seal records a receipt on details, board, and replay", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		const at = host.now();
+		const data = sealDetails(await ok(host, "seal", { summary: "All required keys have path proof." }));
+		const reportPath = data.artifacts[0];
+		if (reportPath === undefined) throw new Error("seal wrote no report");
+		const receipt: SealReceiptView = {
+			verdict: "proven",
+			reportPath,
+			reportHash: createHash("sha256")
+				.update(readFileSync(join(host.getCwd(), reportPath)))
+				.digest("hex"),
+			at,
+		};
+		expect(data.receipt).toEqual(receipt);
+
+		const receiptEvent = host.branchEntries.at(-1)?.data as Record<string, unknown>;
+		expect(receiptEvent["type"]).toBe("receipt");
+		expect(receiptEvent["receipt"]).toEqual(receipt);
+
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.receipt).toEqual(receipt);
+
+		const entries = host.branchEntries.map(entry => ({ ...entry }));
+		const restarted = makeHost({ cwd: host.getCwd() });
+		restarted.seedBranch(entries);
+		restarted.setSessionId("session-2");
+		await restarted.fire("session_start", { agent: MAIN });
+		const replayed = details<BoardDetails>(await ok(restarted, "board", {}));
+		expect(replayed.receipt).toEqual(receipt);
+	});
+
+	test("repeated seals append receipts and the latest is current", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+
+		const firstAt = host.now();
+		const first = sealDetails(await ok(host, "seal", { summary: "First seal." }));
+		const firstPath = first.artifacts[0];
+		if (firstPath === undefined) throw new Error("first seal wrote no report");
+		const firstReceipt: SealReceiptView = {
+			verdict: "proven",
+			reportPath: firstPath,
+			reportHash: createHash("sha256")
+				.update(readFileSync(join(host.getCwd(), firstPath)))
+				.digest("hex"),
+			at: firstAt,
+		};
+		expect(first.receipt).toEqual(firstReceipt);
+
+		host.advance(1000);
+		const secondAt = host.now();
+		const second = sealDetails(await ok(host, "seal", { summary: "Second seal." }));
+		const secondPath = second.artifacts[0];
+		if (secondPath === undefined) throw new Error("second seal wrote no report");
+		const secondReceipt: SealReceiptView = {
+			verdict: "proven",
+			reportPath: secondPath,
+			reportHash: createHash("sha256")
+				.update(readFileSync(join(host.getCwd(), secondPath)))
+				.digest("hex"),
+			at: secondAt,
+		};
+		expect(secondReceipt.reportPath).not.toBe(firstReceipt.reportPath);
+		expect(second.receipt).toEqual(secondReceipt);
+		expect(second.verdict).toBe("proven");
+
+		const events = receiptEvents(host);
+		expect(events).toHaveLength(2);
+		expect(events[0]?.["receipt"]).toEqual(firstReceipt);
+		expect(events[1]?.["receipt"]).toEqual(secondReceipt);
+
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.receipt).toEqual(secondReceipt);
+		expect(board.coverage.counts["covered"]).toBe(1);
+
+		const entries = host.branchEntries.map(entry => ({ ...entry }));
+		const restarted = makeHost({ cwd: host.getCwd() });
+		restarted.seedBranch(entries);
+		restarted.setSessionId("session-2");
+		await restarted.fire("session_start", { agent: MAIN });
+		const replayed = details<BoardDetails>(await ok(restarted, "board", {}));
+		expect(replayed.receipt).toEqual(secondReceipt);
+	});
+
+	test("a failed report write returns the tool error and leaves no receipt", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		host.setWriteFailure("disk full");
+		const content = await failed(host, "seal", {});
+		expect(content).toContain("TOOL_ERROR");
+		expect(content).toContain("disk full");
+		expect(receiptEvents(host)).toHaveLength(0);
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.receipt).toBeNull();
+	});
+
+	test("a hash failure warns and leaves no receipt", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		host.setHashFailure("hash unavailable");
+		const data = sealDetails(await ok(host, "seal", {}));
+		expect(data.artifacts).toHaveLength(1);
+		expect(data.receipt).toBeNull();
+		expect(receiptEvents(host)).toHaveLength(0);
+		expect(
+			host.notifications.some(item => item.level === "warning" && item.text.includes("could not be hashed")),
+		).toBe(true);
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.receipt).toBeNull();
+	});
+
+	test("sealReport disabled writes no report and no receipt", async () => {
+		const host = makeHost({ config: { sealReport: false } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		const data = sealDetails(await ok(host, "seal", {}));
+		expect(data.verdict).toBe("proven");
+		expect(data.artifacts).toEqual([]);
+		expect(data.receipt).toBeNull();
+		expect(receiptEvents(host)).toHaveLength(0);
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.receipt).toBeNull();
 	});
 
 	test("evidence hints match the bare path value", async () => {

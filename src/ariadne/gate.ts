@@ -13,6 +13,7 @@ import type {
 	Branch,
 	CoverageKey,
 	Evidence,
+	SealVerdict,
 } from "./ledger";
 import type { AgentLiveness } from "./types";
 import {
@@ -32,7 +33,7 @@ export interface SealFinding {
 
 export interface SealDetails {
 	passed: boolean;
-	verdict: "proven" | "closed_with_gaps" | "incomplete";
+	verdict: SealVerdict;
 	generatedAt: number;
 	contractRev: number;
 	coverage: CoverageProjection;

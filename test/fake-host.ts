@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { AriadneConfig } from "../src/ariadne/config";
 import type {
@@ -67,6 +67,7 @@ export class FakeHost implements AriadneHost {
 	readonly sentUserMessages: string[] = [];
 	readonly sentMessages: AriadneMessage[] = [];
 	readonly kills: string[] = [];
+	readonly renames: { from: string; to: string }[] = [];
 	readonly confirmMessages: string[] = [];
 	readonly schema = fakeSchema;
 	readonly lspReadOnlyActions = new Set([
@@ -100,6 +101,9 @@ export class FakeHost implements AriadneHost {
 	#agents: AgentLiveness[] = [];
 	#intervals = new Set<{ callback: () => void; ms: number }>();
 	#killFailure: string | undefined;
+	#writeFailure: string | undefined;
+	#renameFailure: string | undefined;
+	#hashFailure: string | undefined;
 	#confirmResult = true;
 	cancelNextNewSession = false;
 
@@ -150,6 +154,7 @@ export class FakeHost implements AriadneHost {
 				return { exists: true, isFile: stats.isFile(), size: stats.size };
 			},
 			hash: async path => {
+				if (this.#hashFailure !== undefined) throw new Error(this.#hashFailure);
 				const digest = createHash("sha256");
 				const stream = createReadStream(this.#resolvePath(path));
 				const { promise, resolve: resolveStream, reject: rejectStream } = Promise.withResolvers<void>();
@@ -162,9 +167,18 @@ export class FakeHost implements AriadneHost {
 				return digest.digest("hex");
 			},
 			write: async (path, content) => {
+				if (this.#writeFailure !== undefined) throw new Error(this.#writeFailure);
 				const target = this.#resolvePath(path);
 				await mkdir(dirname(target), { recursive: true });
 				await writeFile(target, content, "utf8");
+			},
+			rename: async (from, to) => {
+				if (this.#renameFailure !== undefined) throw new Error(this.#renameFailure);
+				const source = this.#resolvePath(from);
+				const target = this.#resolvePath(to);
+				await mkdir(dirname(target), { recursive: true });
+				await rename(source, target);
+				this.renames.push({ from, to });
 			},
 		};
 	}
@@ -277,6 +291,21 @@ export class FakeHost implements AriadneHost {
 	/** Persistent: while set, every agents.kill call rejects with this message. */
 	setKillFailure(message: string | undefined): void {
 		this.#killFailure = message;
+	}
+
+	/** Persistent: while set, every fs.write call rejects with this message. */
+	setWriteFailure(message: string | undefined): void {
+		this.#writeFailure = message;
+	}
+
+	/** Persistent: while set, every fs.rename call rejects with this message. */
+	setRenameFailure(message: string | undefined): void {
+		this.#renameFailure = message;
+	}
+
+	/** Persistent: while set, every fs.hash call rejects with this message. */
+	setHashFailure(message: string | undefined): void {
+		this.#hashFailure = message;
 	}
 
 	newSession(): void {

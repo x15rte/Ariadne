@@ -7,6 +7,7 @@ import {
 } from "./brief";
 import type { Campaign } from "./campaign";
 import type { AriadneConfig, Tier } from "./config";
+import { writeArtifactAtomically } from "./artifacts";
 import { branchLiveness, isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
 import type { AriadneHost, ToolCallContext, ToolResult } from "./host";
@@ -30,6 +31,7 @@ import {
 	type Evidence,
 	type Fact,
 	type ReviewVerdict,
+	type SealReceipt,
 } from "./ledger";
 import { campaignUsage, formatUsage, formatUsageTotal, hasAttemptUsage } from "./usage";
 
@@ -423,6 +425,25 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 	return lines.join("\n");
 }
 
+async function writeBoardSnapshot(
+	host: AriadneHost,
+	campaign: Campaign,
+	state: AriadneState,
+	content?: string,
+): Promise<string | null> {
+	if (!campaign.config().boardSnapshot || state.campaignId === "") return null;
+	const root = campaign.config().artifactRoot.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+	const path = `${root}/${state.campaignId}/board.md`;
+	try {
+		await writeArtifactAtomically(host, path, content ?? renderBoard(state, host, "full"));
+		return path;
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		host.ui.notify(`Ariadne: board snapshot could not be written: ${message}`, "warning");
+		return null;
+	}
+}
+
 function renderRetro(state: AriadneState, config: AriadneConfig): string {
 	if (state.contract === undefined) return EMPTY_STATUS;
 	const lines = [`Retro · ${state.campaignId}`];
@@ -483,13 +504,31 @@ async function runSeal(
 		summaryAuthor: author,
 	});
 	const artifacts: string[] = [];
+	let receipt: SealReceipt | undefined;
 	if (campaign.config().sealReport) {
 		const stamp = new Date(result.details.generatedAt).toISOString().replace(/[:.]/g, "-");
 		const path = `${campaign.config().artifactRoot}/${state.campaignId}/report-${stamp}.md`;
 		await host.fs.write(path, result.report);
 		artifacts.push(path);
+		let reportHash: string | undefined;
+		try {
+			reportHash = await host.fs.hash(path);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			host.ui.notify(`Ariadne: report written but could not be hashed; no seal receipt: ${message}`, "warning");
+		}
+		if (reportHash !== undefined) {
+			receipt = { verdict: result.verdict, reportPath: path, reportHash, at: host.now() };
+			campaign.append({ type: "receipt", receipt });
+		}
 	}
-	const details = { ...result.details, artifacts, reportText: result.report };
+	const details = {
+		...result.details,
+		artifacts,
+		snapshotPath: await writeBoardSnapshot(host, campaign, state),
+		reportText: result.report,
+		receipt: receipt ?? null,
+	};
 	const verdictLine = `Seal: ${result.verdict}${result.passed ? " (passed)" : " (blocked)"} · ${result.details.coverage.counts.covered}/${result.details.coverage.counts.required} required covered`;
 	const blockers =
 		result.details.blockers.length === 0
@@ -864,6 +903,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					? compact(host, renderBoard(state, host, detail), campaign.config().boardCompactTokens)
 					: renderBoard(state, host, detail);
 			const coverage = projectCoverage(state, host.agents.list());
+			const snapshotPath = await writeBoardSnapshot(host, campaign, state, detail === "full" ? content : undefined);
 			return text(content, {
 				contract: state.contract ?? null,
 				campaignId: state.campaignId,
@@ -874,6 +914,8 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				counts: coverage.counts,
 				branches: branchList(state),
 				hints: state.hints,
+				receipt: state.lastReceipt ?? null,
+				snapshotPath,
 			});
 		},
 		async retro(_params, call) {

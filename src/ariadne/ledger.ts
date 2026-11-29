@@ -138,6 +138,15 @@ export interface RetiredKey {
 	at: number;
 }
 
+export type SealVerdict = "proven" | "closed_with_gaps" | "incomplete";
+
+export interface SealReceipt {
+	verdict: SealVerdict;
+	reportPath: string;
+	reportHash: string;
+	at: number;
+}
+
 export interface AriadneState {
 	v: 2;
 	campaignId: string;
@@ -154,6 +163,7 @@ export interface AriadneState {
 	overrides: Override[];
 	notes: Note[];
 	chairNote?: string;
+	lastReceipt?: SealReceipt;
 	seq: number;
 	createdAt: number;
 	updatedAt: number;
@@ -217,6 +227,11 @@ export interface NoteEventInput {
 	note: Note;
 }
 
+export interface ReceiptEventInput {
+	type: "receipt";
+	receipt: SealReceipt;
+}
+
 export type AriadneEventInput =
 	| ModeEventInput
 	| ContractEventInput
@@ -226,7 +241,8 @@ export type AriadneEventInput =
 	| VerifyEventInput
 	| HintEventInput
 	| OverrideEventInput
-	| NoteEventInput;
+	| NoteEventInput
+	| ReceiptEventInput;
 
 export type AriadneEvent =
 	| (ModeEventInput & EventEnvelope)
@@ -237,7 +253,8 @@ export type AriadneEvent =
 	| (VerifyEventInput & EventEnvelope)
 	| (HintEventInput & EventEnvelope)
 	| (OverrideEventInput & EventEnvelope)
-	| (NoteEventInput & EventEnvelope);
+	| (NoteEventInput & EventEnvelope)
+	| (ReceiptEventInput & EventEnvelope);
 
 export interface InitialStateInput {
 	campaignId: string;
@@ -330,6 +347,8 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 				notes: [...state.notes, event.note],
 				...(event.note.kind === "chair" ? { chairNote: event.note.text } : {}),
 			};
+		case "receipt":
+			return { ...next, lastReceipt: event.receipt };
 	}
 }
 
@@ -368,6 +387,7 @@ const EVENT_TYPES: Record<string, true> = {
 	hint: true,
 	override: true,
 	note: true,
+	receipt: true,
 };
 
 function isEvent(value: unknown): value is AriadneEvent {

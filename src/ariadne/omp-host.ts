@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Tokenizer } from "@oh-my-pi/pi-agent-core";
 
@@ -553,6 +553,9 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 				const target = resolve(currentCwd(), path);
 				await mkdir(dirname(target), { recursive: true });
 				await writeFile(target, content, "utf8");
+			},
+			async rename(from, to) {
+				await rename(resolve(currentCwd(), from), resolve(currentCwd(), to));
 			},
 		},
 		sendMessage(message) {

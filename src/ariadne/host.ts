@@ -114,6 +114,7 @@ export interface AriadneHostFs {
 	stat(path: string): StatLike;
 	hash(path: string): Promise<string>;
 	write(path: string, content: string): Promise<void>;
+	rename(from: string, to: string): Promise<void>;
 }
 
 export interface AriadneMessage {
