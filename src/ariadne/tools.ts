@@ -629,17 +629,39 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			if (outcome === "refuted" && evidence.length === 0) {
 				throw new AriadneError("REFUTE_NEEDS_EVIDENCE", "A refuted outcome needs evidence.");
 			}
+			const candidateIntents = parseCandidates(params["candidateIntents"], campaign.config().maxCandidateIntents);
+			const review = optionalText(params["review"], "review") as ReviewVerdict | undefined;
+			if (review !== undefined && review !== "thin" && review !== "solid") {
+				throw new AriadneError("REVIEW_INVALID", `Invalid review: ${review}`);
+			}
+			const nextAngle = optionalText(params["nextAngle"], "nextAngle");
+			const duplicate = branch.attempts.some(attempt => {
+				const sameEvidence =
+					attempt.evidence.length === evidence.length &&
+					attempt.evidence.every((item, index) => {
+						const other = evidence[index];
+						return other !== undefined && item.kind === other.kind && item.value === other.value;
+					});
+				return (
+					attempt.outcome === outcome &&
+					attempt.summary === summary &&
+					attempt.angle === branch.angle &&
+					attempt.review === review &&
+					attempt.nextAngle === nextAngle &&
+					sameEvidence &&
+					JSON.stringify(attempt.facts) === JSON.stringify(facts) &&
+					JSON.stringify(attempt.candidateIntents) === JSON.stringify(candidateIntents)
+				);
+			});
+			if (duplicate) {
+				throw new AriadneError("DUPLICATE_DELIVERY", `An identical result is already recorded for ${branch.id}.`);
+			}
 			const { maxAttemptsPerKey } = effectiveLimit(state, campaign.config());
 			const keyAttempts = attemptsForKey(state, branch.covers);
 			if (maxAttemptsPerKey !== undefined && keyAttempts.length >= maxAttemptsPerKey) {
 				throw new AriadneError("BUDGET_ATTEMPTS", `Attempt budget ${maxAttemptsPerKey} reached for ${branch.covers}.`);
 			}
 			const now = host.now();
-			const review = optionalText(params["review"], "review") as ReviewVerdict | undefined;
-			if (review !== undefined && review !== "thin" && review !== "solid") {
-				throw new AriadneError("REVIEW_INVALID", `Invalid review: ${review}`);
-			}
-			const nextAngle = optionalText(params["nextAngle"], "nextAngle");
 			if (outcome === "paused" && branch.spawn !== undefined) {
 				const worker = host.agents.list().find(item => item.id === branch.spawn?.agentId);
 				if (worker !== undefined && worker.status !== "aborted") {
@@ -656,7 +678,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				summary,
 				facts,
 				evidence,
-				candidateIntents: parseCandidates(params["candidateIntents"], campaign.config().maxCandidateIntents),
+				candidateIntents,
 				...(nextAngle === undefined ? {} : { nextAngle }),
 				...(branch.spawn?.model === undefined ? {} : { model: branch.spawn.model }),
 				...((branch.spawn?.tier ?? branch.tier) === undefined

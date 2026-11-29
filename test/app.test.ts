@@ -1286,6 +1286,64 @@ describe("remaining command and tool edges", () => {
 		})).toContain("AGENT_EXISTS");
 	});
 
+	test("duplicate deliveries and remaining invalid inputs are rejected", async () => {
+		const host = makeHost();
+		await enter(host);
+		expect(await failed(host, "contract", { covers: keys(["a"]) })).toContain("INVALID_INPUT");
+		await setContract(host);
+		expect(await failed(host, "open_branch", {
+			id: "bad id",
+			role: "explore",
+			scope: "Bad id",
+			covers: "a",
+			angle: "angle",
+		})).toContain("BRANCH_ID_INVALID");
+		await open(host, "b1", "a");
+		expect(await failed(host, "report", {
+			id: "b1",
+			outcome: "maybe",
+			summary: "bad outcome",
+		})).toContain("OUTCOME_INVALID");
+		expect(await failed(host, "report", {
+			id: "b1",
+			outcome: "progress",
+			summary: "bad review",
+			review: "meh",
+		})).toContain("REVIEW_INVALID");
+		await report(host, "b1", "progress", { summary: "same delivery" });
+		expect(await failed(host, "report", {
+			id: "b1",
+			outcome: "progress",
+			summary: "same delivery",
+		})).toContain("DUPLICATE_DELIVERY");
+		await report(host, "b1", "progress", { summary: "different delivery" });
+	});
+
+	test("a retired verified key is refused and numeric narrative is non-computed", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a", "b"]));
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		expect(await failed(host, "contract", {
+			goal: "Prove the campaign",
+			covers: keys(["b"]),
+			revise: true,
+			reason: "cannot retire proof",
+		})).toContain("RETIRE_VERIFIED");
+		await open(host, "b2", "b");
+		await write(host, "b.txt");
+		await report(host, "b2", "covered", { evidence: ["path:b.txt"] });
+		await ok(host, "verify", { id: "b2" });
+		const sealed = sealDetails(await ok(host, "seal", { summary: "999 invented findings" }));
+		expect(sealed.verdict).toBe("proven");
+		expect(sealed.coverage.counts["covered"]).toBe(2);
+		expect(sealed.reportText).toContain("Narrative only");
+		expect(sealed.reportText).toContain("999 invented findings");
+	});
+
 	test("tool errors for mode, contract, verification, and hint command", async () => {
 		const inactive = makeHost();
 		expect(await failed(inactive, "board", {})).toContain("MODE_NOT_ACTIVE");
