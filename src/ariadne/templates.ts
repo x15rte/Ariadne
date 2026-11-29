@@ -1,3 +1,4 @@
+import { artifactRootPath } from "./artifacts";
 import type { AriadneConfig } from "./config";
 import type { AriadneHost } from "./host";
 import {
@@ -15,9 +16,7 @@ const COVER_KEYS = ["id", "description", "required", "evidenceHint", "minAttempt
 const BUDGET_KEYS = ["maxBranches", "maxAttemptsPerKey", "maxWallClockMs"] as const;
 
 export function templatePathFor(artifactRoot: string, name: string): string {
-	const root = artifactRoot.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-	const prefix = root === "" ? "" : `${root}/`;
-	return `${prefix}templates/${name}.json`;
+	return artifactRootPath(artifactRoot, "templates", `${name}.json`);
 }
 
 function rejectUnknownKeys(value: Record<string, unknown>, allowed: readonly string[], field: string): void {

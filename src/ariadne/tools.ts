@@ -347,12 +347,13 @@ function renderBranches(state: AriadneState, host: AriadneHost): string[] {
 		const stale = isStale(branch, host.now(), host.getConfig().staleAfterMs) ? " stale" : "";
 		const disposition = branch.disposition === undefined ? "" : ` disposition=${branch.disposition}`;
 		const parent = branch.parentId === undefined ? "" : ` parent=${branch.parentId}`;
+		const isolation = branch.isolation === undefined ? "" : ` isolation=${branch.isolation}`;
 		const spawn =
 			branch.spawn === undefined
 				? " agent=none"
-				: ` agent=${branch.spawn.agentId}${branch.spawn.model === undefined ? "" : ` model=${branch.spawn.model}`} usage=${formatUsage(branch.spawn.usage, false)}`;
+				: ` agent=${branch.spawn.agentId}${branch.spawn.model === undefined ? "" : ` model=${branch.spawn.model}`} usage=${formatUsage(branch.spawn.usage, false)}${branch.spawn.patchPath === undefined ? "" : ` patch=${branch.spawn.patchPath}`}${branch.spawn.branchName === undefined ? "" : ` branch=${branch.spawn.branchName}`}`;
 		const draft = branch.draft === undefined ? "" : ` draft=${branch.draft.outcome}`;
-		return `- ${branch.id} ${branch.status}${stale} key=${branch.covers} angle=${branch.angle}${branch.wave === undefined ? "" : ` wave=${branch.wave}`} live=${liveness}${parent}${spawn}${draft}${disposition}`;
+		return `- ${branch.id} ${branch.status}${stale} key=${branch.covers} angle=${branch.angle}${branch.wave === undefined ? "" : ` wave=${branch.wave}`}${isolation} live=${liveness}${parent}${spawn}${draft}${disposition}`;
 	});
 }
 
@@ -797,6 +798,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				throw new AriadneError("UNKNOWN_PARENT", `Parent branch ${parentId} does not exist.`);
 			}
 			const now = host.now();
+			const isolation = campaign.config().isolationPreset;
 			const branch: Branch = {
 				id,
 				role,
@@ -806,6 +808,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				angle,
 				...(tier === undefined ? {} : { tier }),
 				contractRev: state.contract?.rev ?? 1,
+				...(isolation === undefined ? {} : { isolation }),
 				...(parentId === undefined ? {} : { parentId }),
 				status: "open",
 				createdAt: now,
@@ -827,6 +830,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				priorBranches: prior,
 				hints: state.hints,
 				artifactRoot: campaign.config().artifactRoot,
+				...(isolation === undefined ? {} : { isolationPreset: isolation }),
 				...(campaign.config().lessons
 					? { lessonsPath: lessonsPathFor(campaign.config().artifactRoot) }
 					: {}),
@@ -837,12 +841,19 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			});
 			const worker = tier === "fast" ? "sonic" : "task";
 			const schemaJson = JSON.stringify(REPORT_OUTPUT_SCHEMA);
+			const isolationCall = isolation === undefined ? "" : ", isolated: true";
 			return text(
-				`${brief}\n\n# Task call\nNext: task({ name: "${id}", agent: "${worker}", solutionSpace: ${JSON.stringify(scope)}, task: <the brief>, outputSchema: ${schemaJson} })`,
+				`${brief}\n\n# Task call\nNext: task({ name: "${id}", agent: "${worker}", solutionSpace: ${JSON.stringify(scope)}, task: <the brief>, outputSchema: ${schemaJson}${isolationCall} })`,
 				{
 					branch,
 					brief,
-					next: { name: id, agent: worker, solutionSpace: scope, outputSchema: REPORT_OUTPUT_SCHEMA },
+					next: {
+						name: id,
+						agent: worker,
+						solutionSpace: scope,
+						outputSchema: REPORT_OUTPUT_SCHEMA,
+						...(isolation === undefined ? {} : { isolated: true }),
+					},
 				},
 			);
 		},
@@ -893,9 +904,18 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				if (parent === spec.id.toLowerCase()) {
 					throw new AriadneError("PARENT_CYCLE", `Branch ${spec.id} cannot parent itself.`);
 				}
-				if (state.branches[spec.parentId] === undefined && !byLowerId.has(parent)) {
+				const parentSpec = byLowerId.get(parent);
+				if (parentSpec !== undefined) {
+					spec.parentId = parentSpec.id;
+					continue;
+				}
+				const existingParent = Object.values(state.branches).find(
+					branch => branch.id.toLowerCase() === parent,
+				);
+				if (existingParent === undefined) {
 					throw new AriadneError("UNKNOWN_PARENT", `Parent branch ${spec.parentId} does not exist.`);
 				}
+				spec.parentId = existingParent.id;
 			}
 			for (const spec of specs) {
 				const seen = new Set<string>([spec.id.toLowerCase()]);
@@ -913,6 +933,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			}
 			const wave = host.newId();
 			const now = host.now();
+			const isolation = campaign.config().isolationPreset;
 			const branches: Branch[] = specs.map(spec => ({
 				id: spec.id,
 				role: spec.role,
@@ -923,6 +944,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				...(spec.tier === undefined ? {} : { tier: spec.tier }),
 				contractRev: state.contract?.rev ?? 1,
 				wave,
+				...(isolation === undefined ? {} : { isolation }),
 				...(spec.parentId === undefined ? {} : { parentId: spec.parentId }),
 				status: "open",
 				createdAt: now,
@@ -949,6 +971,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 						priorBranches: prior,
 						hints: state.hints,
 						artifactRoot: campaign.config().artifactRoot,
+						...(isolation === undefined ? {} : { isolationPreset: isolation }),
 						...(campaign.config().lessons
 							? { lessonsPath: lessonsPathFor(campaign.config().artifactRoot) }
 							: {}),
@@ -965,11 +988,13 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				solutionSpace: branch.scope,
 				task: briefs[index]?.brief ?? "",
 				outputSchema: REPORT_OUTPUT_SCHEMA,
+				...(isolation === undefined ? {} : { isolated: true }),
 			}));
 			const schemaJson = JSON.stringify(REPORT_OUTPUT_SCHEMA);
+			const isolationCall = isolation === undefined ? "" : ", isolated: true";
 			const taskLines = tasks.map(
 				task =>
-					`  { name: "${task.name}", agent: "${task.agent}", solutionSpace: ${JSON.stringify(task.solutionSpace)}, task: <the ${task.name} brief>, outputSchema: ${schemaJson} }`,
+					`  { name: "${task.name}", agent: "${task.agent}", solutionSpace: ${JSON.stringify(task.solutionSpace)}, task: <the ${task.name} brief>, outputSchema: ${schemaJson}${isolationCall} }`,
 			);
 			const lines = [
 				`Wave ${wave}: ${branches.map(branch => `${branch.id} (${branch.covers})`).join(", ")}`,
@@ -1218,6 +1243,8 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				branches: branchList(state),
 				hints: state.hints,
 				steers: state.steers,
+				candidateRanking: rankCandidates(branchList(state)),
+				untrackedAgents: untrackedAgents(state, host.agents.list()),
 				receipt: state.lastReceipt ?? null,
 				snapshotPath,
 			});
@@ -1231,6 +1258,8 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				branches: branchList(state),
 				hints: state.hints,
 				steers: state.steers,
+				candidateRanking: rankCandidates(branchList(state)),
+				untrackedAgents: untrackedAgents(state, host.agents.list()),
 			});
 		},
 		async seal(params, call) {

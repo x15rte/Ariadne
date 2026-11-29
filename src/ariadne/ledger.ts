@@ -73,6 +73,8 @@ export interface Spawn {
 	model?: string;
 	tier?: Tier;
 	usage?: UsageRecord;
+	patchPath?: string;
+	branchName?: string;
 }
 
 export interface ReportDraft {
@@ -96,6 +98,7 @@ export interface Branch {
 	tier?: Tier;
 	contractRev: number;
 	wave?: string;
+	isolation?: string;
 	parentId?: string;
 	status: BranchStatus;
 	createdAt: number;
@@ -423,6 +426,51 @@ function isEvent(value: unknown): value is AriadneEvent {
 	const type = record["type"];
 	if (typeof type !== "string" || EVENT_TYPES[type] !== true) return false;
 	if (typeof record["sessionId"] !== "string" || typeof record["directorAgentId"] !== "string") return false;
+	if (type === "open" || type === "spawn" || type === "attempt" || type === "verify") {
+		const branch =
+			typeof record["branch"] === "object" && record["branch"] !== null
+				? (record["branch"] as Record<string, unknown>)
+				: undefined;
+		if (
+			branch === undefined ||
+			typeof branch["id"] !== "string" ||
+			typeof branch["status"] !== "string" ||
+			!Array.isArray(branch["attempts"]) ||
+			!Array.isArray(branch["evidence"])
+		) {
+			return false;
+		}
+	}
+	if (type === "receipt") {
+		const receipt =
+			typeof record["receipt"] === "object" && record["receipt"] !== null
+				? (record["receipt"] as Record<string, unknown>)
+				: undefined;
+		if (
+			receipt === undefined ||
+			typeof receipt["verdict"] !== "string" ||
+			typeof receipt["reportPath"] !== "string" ||
+			typeof receipt["reportHash"] !== "string" ||
+			typeof receipt["at"] !== "number"
+		) {
+			return false;
+		}
+	}
+	if (type === "steer") {
+		const steer =
+			typeof record["steer"] === "object" && record["steer"] !== null
+				? (record["steer"] as Record<string, unknown>)
+				: undefined;
+		if (
+			steer === undefined ||
+			typeof steer["branchId"] !== "string" ||
+			typeof steer["agentId"] !== "string" ||
+			typeof steer["text"] !== "string" ||
+			typeof steer["at"] !== "number"
+		) {
+			return false;
+		}
+	}
 	return true;
 }
 

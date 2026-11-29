@@ -3,6 +3,7 @@ import { renderDirectorPrompt } from "./brief";
 import type { Campaign } from "./campaign";
 import type { Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
+import { evaluateSeal } from "./gate";
 import type { AriadneHost, CommandContext, ToolCallContext } from "./host";
 import { isLive, type Branch, type ContractDraft, type Override } from "./ledger";
 import { closeBlockedBranch, reclaimStale } from "./reclaim";
@@ -48,6 +49,20 @@ function taskIsIsolated(input: Record<string, unknown>): boolean {
 	if (input["isolated"] === true) return true;
 	const tasks = input["tasks"];
 	return Array.isArray(tasks) && tasks.some(item => typeof item === "object" && item !== null && (item as Record<string, unknown>)["isolated"] === true);
+}
+
+function taskNames(input: Record<string, unknown>): string[] {
+	const names: string[] = [];
+	if (typeof input["name"] === "string" && input["name"].trim() !== "") names.push(input["name"]);
+	const tasks = input["tasks"];
+	if (Array.isArray(tasks)) {
+		for (const item of tasks) {
+			if (typeof item !== "object" || item === null) continue;
+			const name = (item as Record<string, unknown>)["name"];
+			if (typeof name === "string" && name.trim() !== "") names.push(name);
+		}
+	}
+	return names;
 }
 
 function actionName(toolName: string, input: Record<string, unknown>): string {
@@ -253,7 +268,18 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				host.ui.notify(`Ariadne: seal report could not be read: ${message}`, "warning");
 				return;
 			}
-			await writeExports("seal", report, { receipt, reportPath: receipt.reportPath });
+			const seal = evaluateSeal({
+				state,
+				config: campaign.config(),
+				agents: host.agents.list(),
+				now: host.now(),
+				summaryAuthor: "none",
+			});
+			await writeExports("seal", report, {
+				...seal.details,
+				receipt,
+				reportPath: receipt.reportPath,
+			});
 			return;
 		}
 		const result = await tools.execute(
@@ -300,6 +326,10 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		);
 		if (branch === undefined) {
 			host.ui.notify(`Ariadne: no branch ${requestedBranch}.`, "warning");
+			return;
+		}
+		if (!isLive(branch)) {
+			host.ui.notify(`Ariadne: branch ${branch.id} is ${branch.status}; it cannot be steered.`, "warning");
 			return;
 		}
 		const agentId = branch.spawn?.agentId;
@@ -555,12 +585,30 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				return { block: true, reason: "OBSERVER_BLOCKED: observer autonomy cannot steer or kill workers." };
 			}
 		}
-		// Ad-hoc isolation stays blocked; only the configured host preset may be requested.
-		if (toolName === "task" && taskIsIsolated(input) && config.isolationPreset === undefined) {
-			return {
-				block: true,
-				reason: "ISOLATED_TASK_BLOCKED: Ariadne workers must share the session workspace.",
-			};
+		// Ad-hoc isolation stays blocked; only a branch opened under the configured preset may request it.
+		if (toolName === "task" && taskIsIsolated(input)) {
+			const names = taskNames(input);
+			const branches = Object.values(state.branches);
+			const allowed =
+				config.isolationPreset !== undefined &&
+				names.length > 0 &&
+				names.every(name => {
+					const branch = branches.find(
+						item => item.id.toLowerCase() === name.toLowerCase(),
+					);
+					return (
+						branch !== undefined &&
+						isLive(branch) &&
+						branch.isolation === config.isolationPreset
+					);
+				});
+			if (!allowed) {
+				return {
+					block: true,
+					reason:
+						"ISOLATED_TASK_BLOCKED: isolated tasks require a live branch opened under the configured isolation preset.",
+				};
+			}
 		}
 		if (toolName === "contract" && state.autonomy === "chair") {
 			const approved = await host.ui.confirm("Ariadne: approve this contract?");
@@ -641,6 +689,8 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 					...(model === undefined ? {} : { model }),
 					...(tier === undefined ? {} : { tier }),
 					...(usage === undefined ? {} : { usage }),
+					...(settled.patchPath === undefined ? {} : { patchPath: settled.patchPath }),
+					...(settled.branchName === undefined ? {} : { branchName: settled.branchName }),
 				},
 			};
 			campaign.append({ type: "spawn", branch: next });

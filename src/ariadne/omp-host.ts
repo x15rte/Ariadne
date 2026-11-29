@@ -3,7 +3,6 @@ import { createReadStream, statSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Tokenizer } from "@oh-my-pi/pi-agent-core";
-import { executeSend } from "@oh-my-pi/pi-coding-agent/irc/messaging";
 
 import { sanitizeConfig, type AriadneConfig } from "./config";
 import type {
@@ -138,6 +137,8 @@ interface OmpToolInfo {
 interface OmpAgentSessionHandle {
 	dispose?(): Promise<void>;
 	abort?(): Promise<void>;
+	prompt?(text: string): Promise<boolean>;
+	steer?(text: string): Promise<void>;
 }
 
 interface OmpAgentRef {
@@ -151,7 +152,6 @@ interface OmpAgentRef {
 
 interface OmpAgentRegistry {
 	list(): OmpAgentRef[];
-	listVisibleTo(id: string): OmpAgentRef[];
 	get(id: string): OmpAgentRef | undefined;
 	isRunning(ref: OmpAgentRef): boolean;
 }
@@ -608,17 +608,22 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 			return pi.sendUserMessage(text);
 		},
 		async sendToAgent(agentId, text) {
-			const registry = pi.pi.AgentRegistry.global();
-			const senderId =
-				lastContext?.agent.kind === "main"
-					? lastContext.agent.id
-					: registry.list().find((ref) => ref.kind === "main")?.id;
-			if (senderId === undefined) {
-				return { ok: false, message: "No main agent is available." };
+			const session = pi.pi.AgentRegistry.global().get(agentId)?.session;
+			if (session === undefined || session === null) {
+				return { ok: false, message: `${agentId} has no live session.` };
 			}
-			const result = await executeSend({ registry, senderId }, { to: agentId, message: text });
-			const message = result.content.map((part) => part.text).join("\n");
-			return { ok: result.isError !== true, message };
+			if (typeof session.steer === "function") {
+				await session.steer(text);
+				return { ok: true, message: `Queued for ${agentId}.` };
+			}
+			if (typeof session.prompt === "function") {
+				const accepted = await session.prompt(text);
+				return {
+					ok: accepted,
+					message: accepted ? `Delivered to ${agentId}.` : `${agentId} did not accept the message.`,
+				};
+			}
+			return { ok: false, message: `${agentId} cannot receive messages.` };
 		},
 	};
 

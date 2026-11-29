@@ -124,6 +124,7 @@ export interface BriefInput {
 	hints: readonly Hint[];
 	artifactRoot: string;
 	lessonsPath?: string;
+	isolationPreset?: string;
 	briefMaxTokens?: number;
 	countTokens?: (text: string) => number;
 }
@@ -286,7 +287,9 @@ export function renderBrief(input: BriefInput): string {
 		[
 			"# Boundaries",
 			"You own this branch. Use every omp tool except the Ariadne ledger tools; the director owns the ledger. Nested delegation is allowed; return candidate intents.",
-			"Do not use isolated: true.",
+			input.isolationPreset === undefined
+				? "Do not use isolated: true."
+				: `Isolation is applied by the task call (${input.isolationPreset}); do not change it.`,
 		].join("\n"),
 		[
 			"# Done",

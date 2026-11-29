@@ -160,7 +160,15 @@ interface BoardDetails {
 			tier?: string;
 			usage?: UsageView;
 		}[];
-		spawn?: { agentId: string; model?: string; tier?: string; usage?: UsageView };
+		spawn?: {
+			agentId: string;
+			model?: string;
+			tier?: string;
+			usage?: UsageView;
+			patchPath?: string;
+			branchName?: string;
+		};
+		isolation?: string;
 	}[];
 }
 
@@ -186,7 +194,7 @@ interface DraftBoardDetails extends BoardDetails {
 
 interface WaveDetails {
 	wave: string;
-	branches: { id: string; wave?: string; covers: string; angle: string }[];
+	branches: { id: string; wave?: string; covers: string; angle: string; parentId?: string }[];
 	briefs: { id: string; brief: string }[];
 	next: {
 		tasks: {
@@ -590,6 +598,8 @@ describe("export", () => {
 			contract: { goal: string } | null;
 			branches: { id: string }[];
 			hints: unknown[];
+			candidateRanking: { text: string; count: number }[];
+			untrackedAgents: unknown[];
 		};
 		expect(markdown).toContain("Retro ·");
 		expect(markdown).toContain("angle-b1");
@@ -597,6 +607,8 @@ describe("export", () => {
 		expect(json.contract?.goal).toBe("Prove the campaign");
 		expect(json.branches.map(branch => branch.id)).toEqual(["b1"]);
 		expect(json.hints).toEqual([]);
+		expect(json.candidateRanking[0]?.text).toBe("candidate intent");
+		expect(json.untrackedAgents).toEqual([]);
 		expect(json).toEqual(JSON.parse(JSON.stringify(expected)));
 		expect(readdirSync(directory).filter(name => name.endsWith(".html"))).toEqual([]);
 		expect(host.entries).toEqual(entriesBefore);
@@ -631,12 +643,18 @@ describe("export", () => {
 		const json = JSON.parse(readFileSync(join(host.getCwd(), jsonPath), "utf8")) as {
 			receipt: SealReceiptView;
 			reportPath: string;
+			verdict: string;
+			coverage: { counts: Record<string, number> };
+			warnings: { code: string }[];
 		};
 		expect(markdown).toBe(reportText);
 		expect(markdown).toBe(sealed.reportText);
 		expect(markdown).toContain("# Seal: proven");
 		expect(json.receipt).toEqual(receipt);
 		expect(json.reportPath).toBe(receipt.reportPath);
+		expect(json.verdict).toBe("proven");
+		expect(json.coverage.counts["covered"]).toBe(1);
+		expect(Array.isArray(json.warnings)).toBe(true);
 		expect(readdirSync(directory).filter(name => name.endsWith(".html"))).toEqual([]);
 		expect(host.entries).toEqual(entriesBefore);
 		expect(receiptEvents(host)).toHaveLength(receiptCountBefore);
@@ -828,6 +846,31 @@ describe("multi-key wave", () => {
 		const after = details<WaveBoardDetails>(await ok(host, "board", {}));
 		expect(after.branches.find(branch => branch.id === "w1")?.spawn?.agentId).toBe("w1");
 		expect(after.branches.find(branch => branch.id === "w2")?.spawn?.agentId).toBe("w2-2");
+	});
+
+	test("wave parent ids are canonicalized case-insensitively", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a", "b"]));
+		const opened = details<WaveDetails>(
+			await ok(host, "open_wave", {
+				branches: [
+					{ id: "w1", role: "explore", scope: "Map a", covers: "a", angle: "angle-w1" },
+					{
+						id: "w2",
+						role: "verify",
+						scope: "Prove b",
+						covers: "b",
+						angle: "angle-w2",
+						parentId: "W1",
+					},
+				],
+			}),
+		);
+		expect(opened.branches.find(branch => branch.id === "w2")?.parentId).toBe("w1");
+		const full = await ok(host, "board", { detail: "full" });
+		expect(full.content).toContain("- w1 (a, open)");
+		expect(full.content).toContain("  - w2 (b, open)");
 	});
 
 	test("duplicate keys, angles, and ids reject the whole wave atomically", async () => {
@@ -2567,7 +2610,54 @@ describe("policy guard and autonomy", () => {
 	test("a configured isolation preset allows an isolated task", async () => {
 		const host = makeHost({ config: { isolationPreset: "worktree" } });
 		await enter(host);
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "task", input: { isolated: true } }))?.block).not.toBe(true);
+		await setContract(host);
+		const opened = await open(host, "b1", "a");
+		expect(opened.content).toContain("isolated: true");
+		expect(opened.content).toContain("Isolation is applied by the task call (worktree)");
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.branches.find(item => item.id === "b1")?.isolation).toBe("worktree");
+		expect(
+			(await host.fire("tool_call", {
+				agent: MAIN,
+				toolName: "task",
+				input: { name: "b1", isolated: true },
+			}))?.block,
+		).not.toBe(true);
+		expect(
+			(await host.fire("tool_call", {
+				agent: MAIN,
+				toolName: "task",
+				input: { isolated: true },
+			}))?.reason,
+		).toContain("ISOLATED_TASK_BLOCKED");
+		expect(
+			(await host.fire("tool_call", {
+				agent: MAIN,
+				toolName: "task",
+				input: { name: "other", isolated: true },
+			}))?.reason,
+		).toContain("ISOLATED_TASK_BLOCKED");
+
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-2",
+						status: "completed",
+						patchPath: "b1.patch",
+						branchName: "ariadne/b1",
+					},
+				],
+			},
+			isError: false,
+		});
+		const artifacts = details<BoardDetails>(await ok(host, "board", {}));
+		const spawn = artifacts.branches.find(item => item.id === "b1")?.spawn;
+		expect(spawn?.patchPath).toBe("b1.patch");
+		expect(spawn?.branchName).toBe("ariadne/b1");
 	});
 
 	test("an absent or empty isolation preset still blocks an isolated task", async () => {
@@ -2695,6 +2785,24 @@ describe("steer command", () => {
 		expect(host.branchEntries.length).toBe(entriesBefore);
 		expect(host.notifications.at(-1)?.level).toBe("warning");
 		expect(host.notifications.at(-1)?.text).toContain("worker offline");
+	});
+
+	test("tell refuses a terminal branch without delivering or recording a Steer", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await linkWorker(host, "b1", "b1-worker");
+		await report(host, "b1", "blocked");
+		const entriesBefore = host.branchEntries.length;
+
+		await host.runCommand("ariadne", "tell b1 Check the parser.");
+
+		expect(host.deliveries).toEqual([]);
+		expect(steerEvents(host)).toEqual([]);
+		expect(host.branchEntries.length).toBe(entriesBefore);
+		expect(host.notifications.at(-1)?.level).toBe("warning");
+		expect(host.notifications.at(-1)?.text).toContain("cannot be steered");
 	});
 
 	test("observer autonomy cannot tell a worker", async () => {
@@ -4024,7 +4132,8 @@ describe("replay and session lifecycle", () => {
 			},
 		]);
 		await malformed.fire("session_start", { agent: MAIN });
-		expect(codes(sealDetails(await ok(malformed, "seal", {})).blockers)).toContain("CORRUPTION");
+		expect(malformed.notifications.some(item => item.text.includes("malformed"))).toBe(true);
+		expect((await ok(malformed, "seal", {})).isError).not.toBe(true);
 
 		const unknown = makeHost({ cwd: host.getCwd() });
 		unknown.seedBranch([

@@ -1,8 +1,12 @@
 import type { AriadneHost } from "./host";
 
-export function artifactDirectory(artifactRoot: string, campaignId: string, ...segments: string[]): string {
+export function artifactRootPath(artifactRoot: string, ...segments: string[]): string {
 	const root = artifactRoot.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-	return [root, campaignId, ...segments].join("/");
+	return [root, ...segments].filter(segment => segment !== "").join("/");
+}
+
+export function artifactDirectory(artifactRoot: string, campaignId: string, ...segments: string[]): string {
+	return artifactRootPath(artifactRoot, campaignId, ...segments);
 }
 
 export async function writeArtifactAtomically(host: AriadneHost, path: string, content: string): Promise<void> {

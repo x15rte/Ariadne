@@ -4,6 +4,8 @@ export interface SettledTaskResult {
 	agentId: string;
 	usage?: UsageRecord;
 	structuredOutput?: unknown;
+	patchPath?: string;
+	branchName?: string;
 }
 
 function objectValue(value: unknown): Record<string, unknown> | undefined {
@@ -46,9 +48,13 @@ export function normalizeSettledTaskResult(record: Record<string, unknown>): Set
 		...(model === undefined ? {} : { model }),
 		...(cost === undefined ? {} : { cost }),
 	};
+	const patchPath = textValue(record["patchPath"]);
+	const branchName = textValue(record["branchName"]);
 	return {
 		agentId,
 		...(Object.keys(usage).length === 0 ? {} : { usage }),
 		structuredOutput: record["structuredOutput"],
+		...(patchPath === undefined ? {} : { patchPath }),
+		...(branchName === undefined ? {} : { branchName }),
 	};
 }
