@@ -4,6 +4,7 @@ import type { Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
 import type { AriadneHost, CommandContext, ToolCallContext } from "./host";
 import { isLive, type Attempt, type Branch, type Override } from "./ledger";
+import { reclaimStale } from "./reclaim";
 import { normalizeSettledTaskResult } from "./task-result";
 import { hasReportDraftSource, parseReportDraft } from "./report-draft";
 import { attachUsageToLastAttempt, hasAttemptUsage } from "./usage";
@@ -17,6 +18,7 @@ const BLOCKED_TOOLS: Record<string, true> = {
 	ast_edit: true,
 };
 const AUTONOMIES: Record<Autonomy, true> = { chair: true, autopilot: true, observer: true };
+const RECLAIM_INTERVAL_MS = 1000;
 
 function formatAge(milliseconds: number): string {
 	const seconds = Math.max(0, Math.floor(milliseconds / 1000));
@@ -87,6 +89,41 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	}
 
 	campaign.subscribe(syncUi);
+
+	let stopReclaimTimer: (() => void) | undefined;
+	let reclaimBusy = false;
+
+	function cancelReclaimTimer(): void {
+		stopReclaimTimer?.();
+		stopReclaimTimer = undefined;
+		reclaimBusy = false;
+	}
+
+	function syncReclaimTimer(): void {
+		const enabled = config.autoReclaim && config.staleAfterMs !== undefined && campaign.state().mode;
+		if (!enabled) {
+			cancelReclaimTimer();
+			return;
+		}
+		if (stopReclaimTimer !== undefined) return;
+		const tick = (): void => {
+			if (reclaimBusy) return;
+			reclaimBusy = true;
+			void reclaimStale(host, campaign)
+				.catch(error => {
+					host.ui.notify(
+						`Ariadne: reclaim failed: ${error instanceof Error ? error.message : String(error)}`,
+						"warning",
+					);
+				})
+				.finally(() => {
+					reclaimBusy = false;
+				});
+		};
+		stopReclaimTimer = host.setInterval(tick, RECLAIM_INTERVAL_MS);
+	}
+
+	campaign.subscribe(syncReclaimTimer);
 
 	async function activateTools(): Promise<void> {
 		const current = host.getActiveTools();
@@ -508,6 +545,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	});
 	host.on("session_shutdown", event => {
 		if (event.agent.kind !== "main") return;
+		cancelReclaimTimer();
 		host.ui.setStatus("ariadne", undefined);
 		host.ui.setWidget("ariadne", undefined);
 	});

@@ -98,6 +98,8 @@ export class FakeHost implements AriadneHost {
 	#now = 1_700_000_000_000;
 	#nextId = 1;
 	#agents: AgentLiveness[] = [];
+	#intervals = new Set<{ callback: () => void; ms: number }>();
+	#killFailure: string | undefined;
 	#confirmResult = true;
 	cancelNextNewSession = false;
 
@@ -134,6 +136,7 @@ export class FakeHost implements AriadneHost {
 		this.agents = {
 			list: () => [...this.#agents],
 			kill: async id => {
+				if (this.#killFailure !== undefined) throw new Error(this.#killFailure);
 				this.kills.push(id);
 				const agent = this.#agents.find(item => item.id === id);
 				if (agent !== undefined) agent.status = "aborted";
@@ -232,6 +235,24 @@ export class FakeHost implements AriadneHost {
 		return this.#now;
 	}
 
+	setInterval(callback: () => void, ms: number): () => void {
+		const entry = { callback, ms };
+		this.#intervals.add(entry);
+		return () => {
+			this.#intervals.delete(entry);
+		};
+	}
+
+	intervalCount(): number {
+		return this.#intervals.size;
+	}
+
+	async tick(): Promise<void> {
+		for (const entry of [...this.#intervals]) {
+			await (entry.callback as () => unknown)();
+		}
+	}
+
 	advance(ms: number): void {
 		this.#now += ms;
 	}
@@ -251,6 +272,11 @@ export class FakeHost implements AriadneHost {
 	/** Persistent: the given result is returned by every subsequent ui.confirm call. */
 	setConfirm(result: boolean): void {
 		this.#confirmResult = result;
+	}
+
+	/** Persistent: while set, every agents.kill call rejects with this message. */
+	setKillFailure(message: string | undefined): void {
+		this.#killFailure = message;
 	}
 
 	newSession(): void {

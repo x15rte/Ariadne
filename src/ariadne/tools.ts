@@ -10,6 +10,7 @@ import type { AriadneConfig, Tier } from "./config";
 import { branchLiveness, isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
 import type { AriadneHost, ToolCallContext, ToolResult } from "./host";
+import { reclaimStale } from "./reclaim";
 import {
 	AriadneError,
 	effectiveBudget,
@@ -466,6 +467,7 @@ async function runSeal(
 	campaign: Campaign,
 	params: Record<string, unknown>,
 ): Promise<ToolResult> {
+	await reclaimStale(host, campaign);
 	const state = campaign.state();
 	requireMode(state);
 	const directorSummary = optionalText(params["summary"], "summary");
@@ -852,6 +854,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 		},
 		async board(params, call) {
 			requireDirector(call);
+			await reclaimStale(host, campaign);
 			const state = campaign.state();
 			requireMode(state);
 			const detailParam = optionalText(params["detail"], "detail");

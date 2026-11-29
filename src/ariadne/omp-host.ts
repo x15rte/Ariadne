@@ -74,6 +74,7 @@ interface OmpExtensionContext {
 	readonly sessionManager: OmpSessionManager;
 	readonly sessionModes?: OmpSessionModes;
 	readonly model?: OmpModel;
+	setInterval(callback: () => void, ms: number): unknown;
 }
 
 interface OmpCommandContext extends OmpExtensionContext {
@@ -488,6 +489,14 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		lspReadOnlyActions: pi.pi.LSP_READONLY_ACTIONS ?? new Set<string>(),
 		now() {
 			return Date.now();
+		},
+		setInterval(callback, ms) {
+			const ctx = lastContext;
+			if (ctx === undefined) return () => {};
+			const timer = ctx.setInterval(callback, ms) as NodeJS.Timeout;
+			return () => {
+				clearInterval(timer);
+			};
 		},
 		newId() {
 			return randomUUID();

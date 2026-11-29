@@ -132,6 +132,13 @@ interface BoardDetails {
 		id: string;
 		status: string;
 		disposition?: string;
+		attempts: {
+			outcome: string;
+			summary: string;
+			model?: string;
+			tier?: string;
+			usage?: UsageView;
+		}[];
 		spawn?: { agentId: string; model?: string; tier?: string; usage?: UsageView };
 	}[];
 }
@@ -1379,6 +1386,162 @@ describe("lease and liveness", () => {
 		const sealed = sealDetails(await ok(host, "seal", {}));
 		expect(codes(sealed.blockers)).not.toContain("ORPHANED_BRANCH");
 		expect(codes(sealed.blockers)).toContain("UNCOVERED_KEY");
+	});
+});
+
+describe("lease auto-reclaim", () => {
+	test("board reclaims a stale running worker", async () => {
+		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: { results: [{ id: "b1", status: "running" }] },
+			isError: false,
+		});
+		host.advance(200);
+
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		const branch = board.branches.find(item => item.id === "b1");
+		expect(host.kills).toEqual(["b1"]);
+		expect(branch?.status).toBe("blocked");
+		expect(branch?.disposition).toContain("lease expired");
+		expect(branch?.attempts.at(-1)).toMatchObject({
+			outcome: "blocked",
+			summary: "auto-reclaimed: lease expired",
+		});
+	});
+
+	test("a stale idle worker is closed without a kill", async () => {
+		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "idle", parentId: "Main" }]);
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: { results: [{ id: "b1", status: "running" }] },
+			isError: false,
+		});
+		host.advance(200);
+
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		const branch = board.branches.find(item => item.id === "b1");
+		expect(host.kills).toEqual([]);
+		expect(branch?.status).toBe("blocked");
+		expect(branch?.disposition).toContain("lease expired");
+		expect(branch?.attempts.at(-1)).toMatchObject({
+			outcome: "blocked",
+			summary: "auto-reclaimed: lease expired",
+		});
+	});
+
+	test("autoReclaim off leaves a stale running branch active", async () => {
+		const host = makeHost({ config: { staleAfterMs: 100 } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: { results: [{ id: "b1", status: "running" }] },
+			isError: false,
+		});
+		host.advance(200);
+
+		const rendered = await ok(host, "board", {});
+		expect(rendered.content).toContain("stale");
+		const board = details<BoardDetails>(rendered);
+		const branch = board.branches.find(item => item.id === "b1");
+		expect(host.kills).toEqual([]);
+		expect(branch?.status).toBe("active");
+		expect(branch?.attempts).toEqual([]);
+	});
+
+	test("a failed kill warns and leaves the branch active", async () => {
+		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: { results: [{ id: "b1", status: "running" }] },
+			isError: false,
+		});
+		host.setKillFailure("worker refuses to stop");
+		host.advance(200);
+
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		const branch = board.branches.find(item => item.id === "b1");
+		expect(host.kills).toEqual([]);
+		expect(branch?.status).toBe("active");
+		expect(branch?.attempts).toEqual([]);
+		const warning = host.notifications.find(
+			item => item.level === "warning" && item.text.includes("could not reclaim b1"),
+		);
+		expect(warning?.text).toContain("worker refuses to stop");
+	});
+
+	test("seal reclaims a stale worker and replay preserves the attempt", async () => {
+		const config: Partial<AriadneConfig> = { staleAfterMs: 100, autoReclaim: true };
+		const host = makeHost({ config });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a", { tier: "fast" });
+		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [{ id: "b1", status: "running", resolvedModel: "p/m", tokens: 7 }],
+			},
+			isError: false,
+		});
+		host.advance(200);
+
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		expect(host.kills).toEqual(["b1"]);
+		expect(codes(sealed.blockers)).not.toContain("ORPHANED_BRANCH");
+		const reclaimed = details<BoardDetails>(await ok(host, "board", {}));
+		const attempt = reclaimed.branches.find(item => item.id === "b1")?.attempts.at(-1);
+		expect(attempt).toMatchObject({
+			outcome: "blocked",
+			summary: "auto-reclaimed: lease expired",
+			model: "p/m",
+			tier: "fast",
+			usage: { tokens: 7, model: "p/m" },
+		});
+
+		const entries = host.branchEntries.map(entry => ({ ...entry }));
+		const restarted = makeHost({ cwd: host.getCwd(), config });
+		restarted.seedBranch(entries);
+		restarted.setSessionId("session-2");
+		await restarted.fire("session_start", { agent: MAIN });
+
+		const board = details<BoardDetails>(await ok(restarted, "board", {}));
+		const branch = board.branches.find(item => item.id === "b1");
+		expect(restarted.kills).toEqual([]);
+		expect(branch?.status).toBe("blocked");
+		expect(branch?.disposition).toBe("auto-reclaimed: lease expired");
+		expect(branch?.attempts.at(-1)).toMatchObject({
+			outcome: "blocked",
+			summary: "auto-reclaimed: lease expired",
+			model: "p/m",
+			tier: "fast",
+			usage: { tokens: 7, model: "p/m" },
+		});
 	});
 });
 

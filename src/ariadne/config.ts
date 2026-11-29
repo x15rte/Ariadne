@@ -10,6 +10,7 @@ export interface AriadneConfig {
 	maxWallClockMs?: number;
 	maxCandidateIntents?: number;
 	staleAfterMs?: number;
+	autoReclaim: boolean;
 	boardCompactTokens: number;
 	retroRecentAttempts: number;
 	evidenceMaxBytes?: number;
@@ -22,6 +23,7 @@ export interface AriadneConfig {
 
 export const DEFAULT_CONFIG: AriadneConfig = {
 	autonomy: "chair",
+	autoReclaim: false,
 	boardCompactTokens: 2000,
 	retroRecentAttempts: 10,
 	artifactRoot: ".omp/ariadne",
@@ -61,6 +63,7 @@ export function sanitizeConfig(raw: unknown): Partial<AriadneConfig> {
 	if (typeof artifactRoot === "string" && artifactRoot.trim() !== "") result.artifactRoot = artifactRoot;
 	if (typeof input["sealReport"] === "boolean") result.sealReport = input["sealReport"];
 	if (typeof input["compactionDigest"] === "boolean") result.compactionDigest = input["compactionDigest"];
+	if (typeof input["autoReclaim"] === "boolean") result.autoReclaim = input["autoReclaim"];
 	return result;
 }
 

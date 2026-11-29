@@ -145,6 +145,7 @@ export interface AriadneHost {
 	countTokens(text: string): number;
 	lspReadOnlyActions: ReadonlySet<string>;
 	now(): number;
+	setInterval(callback: () => void, ms: number): () => void;
 	newId(): string;
 	schema: AriadneSchemaBuilder;
 	sessionModes: { getState(): { vibe: { status: "inactive" | "active" } } } | undefined;
