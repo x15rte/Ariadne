@@ -21,6 +21,8 @@ export interface AriadneConfig {
 	compactionDigest: boolean;
 	lessons: boolean;
 	defaultTier?: Tier;
+	/** Named host worker-isolation preset for task dispatch; not a sandbox. */
+	isolationPreset?: string;
 }
 
 export const DEFAULT_CONFIG: AriadneConfig = {
@@ -65,6 +67,10 @@ export function sanitizeConfig(raw: unknown): Partial<AriadneConfig> {
 	}
 	const artifactRoot = input["artifactRoot"];
 	if (typeof artifactRoot === "string" && artifactRoot.trim() !== "") result.artifactRoot = artifactRoot;
+	const isolationPreset = input["isolationPreset"];
+	if (typeof isolationPreset === "string" && isolationPreset.trim() !== "") {
+		result.isolationPreset = isolationPreset.trim();
+	}
 	if (typeof input["sealReport"] === "boolean") result.sealReport = input["sealReport"];
 	if (typeof input["boardSnapshot"] === "boolean") result.boardSnapshot = input["boardSnapshot"];
 	if (typeof input["compactionDigest"] === "boolean") result.compactionDigest = input["compactionDigest"];

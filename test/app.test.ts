@@ -290,6 +290,22 @@ describe("mode shell and prompt", () => {
 		expect(revive).toBeUndefined();
 	});
 
+	test("the director prompt names the configured isolation preset without a security claim", async () => {
+		const host = makeHost({ config: { isolationPreset: "worktree" } });
+		await enter(host);
+		const main = await host.fire("before_agent_start", {
+			agent: MAIN,
+			reason: "prompt",
+			systemPrompt: ["base"],
+		});
+		const prompt = main?.systemPrompt?.[1] ?? "";
+		expect(prompt).toContain('"worktree" isolation preset');
+		expect(prompt).toContain("not a security boundary");
+		for (const claim of ["sandbox", "container"]) {
+			expect(prompt.toLowerCase()).not.toContain(claim);
+		}
+	});
+
 	test("every tool rejects a non-director without journaling", async () => {
 		const host = makeHost();
 		await enter(host);
@@ -2227,6 +2243,32 @@ describe("policy guard and autonomy", () => {
 			.map(entry => entry.data as Record<string, unknown>)
 			.filter(event => event["type"] === "override");
 		expect(overrides.some(event => (event["override"] as { consumedAt?: number }).consumedAt !== undefined)).toBe(true);
+	});
+
+	test("a configured isolation preset allows an isolated task", async () => {
+		const host = makeHost({ config: { isolationPreset: "worktree" } });
+		await enter(host);
+		expect((await host.fire("tool_call", { agent: MAIN, toolName: "task", input: { isolated: true } }))?.block).not.toBe(true);
+	});
+
+	test("an absent or empty isolation preset still blocks an isolated task", async () => {
+		const configs: Partial<AriadneConfig>[] = [{}, { isolationPreset: "" }, { isolationPreset: "   " }];
+		for (const config of configs) {
+			const host = makeHost({ config });
+			await enter(host);
+			const result = await host.fire("tool_call", { agent: MAIN, toolName: "task", input: { isolated: true } });
+			expect(result?.block).toBe(true);
+			expect(result?.reason).toContain("ISOLATED_TASK_BLOCKED");
+		}
+	});
+
+	test("observer autonomy blocks an isolated task even with a configured preset", async () => {
+		const host = makeHost({ config: { isolationPreset: "worktree" } });
+		await enter(host);
+		await host.runCommand("ariadne", "autonomy observer");
+		const result = await host.fire("tool_call", { agent: MAIN, toolName: "task", input: { isolated: true } });
+		expect(result?.block).toBe(true);
+		expect(result?.reason).toContain("OBSERVER_BLOCKED");
 	});
 
 	test("chair confirms, autopilot skips, and observer blocks writes and dispatch", async () => {

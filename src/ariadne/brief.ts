@@ -79,7 +79,12 @@ function resolveToolName(name: string, names: readonly string[]): string {
 	return name;
 }
 
-export function renderDirectorPrompt(names: readonly string[]): string {
+export function renderDirectorPrompt(names: readonly string[], isolationPreset?: string): string {
+	const preset = isolationPreset?.trim() ?? "";
+	const isolationRule =
+		preset === ""
+			? ""
+			: `\n- Task workers run with the configured "${preset}" isolation preset. It is a workspace setting, not a security boundary.`;
 	return `<ariadne-director>
 You are the DIRECTOR of this campaign. You direct; workers execute.
 
@@ -106,7 +111,7 @@ Rules:
 - A pause is the chair's decision; a worker reports blocked with the reason.
 - Your surface is read-only inspection, the ledger, dispatch, and the worker channel. The policy guard keeps it that way; the chair's /ariadne override is the scoped exception. When the chair says "do it yourself", do the named action, then return to directing and state what you did.
 - The policy guard covers built-in execution and file-write tools. MCP, custom, computer, debug, github, and unknown tools remain the chair's review boundary.
-- Autonomy: chair confirms the contract; autopilot proceeds and journals; observer reports only.
+- Autonomy: chair confirms the contract; autopilot proceeds and journals; observer reports only.${isolationRule}
 </ariadne-director>`;
 }
 

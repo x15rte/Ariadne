@@ -456,7 +456,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	host.on("before_agent_start", event => {
 		if (event.agent.kind !== "main" || event.reason !== "prompt") return undefined;
 		if (!campaign.state().mode) return undefined;
-		return { systemPrompt: [...event.systemPrompt, renderDirectorPrompt(tools.names)] };
+		return { systemPrompt: [...event.systemPrompt, renderDirectorPrompt(tools.names, config.isolationPreset)] };
 	});
 
 	host.on("tool_call", async event => {
@@ -473,7 +473,8 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				return { block: true, reason: "OBSERVER_BLOCKED: observer autonomy cannot steer or kill workers." };
 			}
 		}
-		if (toolName === "task" && taskIsIsolated(input)) {
+		// Ad-hoc isolation stays blocked; only the configured host preset may be requested.
+		if (toolName === "task" && taskIsIsolated(input) && config.isolationPreset === undefined) {
 			return {
 				block: true,
 				reason: "ISOLATED_TASK_BLOCKED: Ariadne workers must share the session workspace.",
