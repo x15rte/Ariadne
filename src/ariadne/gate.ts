@@ -21,6 +21,7 @@ import {
 	isLive,
 	isVerified,
 } from "./ledger";
+import { campaignUsage, formatUsage, formatUsageTotal, type UsageTotal } from "./usage";
 
 export interface SealFinding {
 	code: string;
@@ -37,6 +38,7 @@ export interface SealDetails {
 	coverage: CoverageProjection;
 	counts: Record<string, number>;
 	attemptsByKey: Record<string, { attempts: number; independentAttempts: number }>;
+	usage: UsageTotal;
 	blockers: SealFinding[];
 	warnings: SealFinding[];
 	retiredKeys: string[];
@@ -184,6 +186,21 @@ function renderReport(
 			);
 		}
 	}
+
+	lines.push("", "## Usage", "");
+	const usageRows = branches.flatMap(branch =>
+		branch.attempts.map(attempt => ({ branch, attempt })),
+	);
+	if (usageRows.length === 0) {
+		lines.push("None.");
+	} else {
+		for (const { branch, attempt } of usageRows) {
+			lines.push(
+				`- ${branch.id} · ${attempt.angle} · ${attempt.outcome} · usage=${formatUsage(attempt.usage)}`,
+			);
+		}
+	}
+	lines.push(`Campaign usage: ${formatUsageTotal(campaignUsage(branches))}`);
 
 	const failures: { branch: Branch; attempt: Attempt }[] = [];
 	for (const branch of branches) {
@@ -684,6 +701,7 @@ export function evaluateSeal(input: SealInput): SealResult {
 		coverage,
 		counts,
 		attemptsByKey,
+		usage: campaignUsage(branches),
 		blockers,
 		warnings,
 		retiredKeys: [...state.retiredKeys],

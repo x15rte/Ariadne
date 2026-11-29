@@ -4,6 +4,7 @@ import type { Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
 import type { AriadneHost, CommandContext, ToolCallContext } from "./host";
 import { isLive, type Attempt, type Branch, type Override } from "./ledger";
+import { normalizeSettledTaskResult } from "./task-result";
 import type { RegisteredTools } from "./tools";
 
 const BLOCKED_TOOLS: Record<string, true> = {
@@ -397,10 +398,12 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				typeof task === "object" && task !== null && typeof (task as Record<string, unknown>)["name"] === "string"
 					? ((task as Record<string, unknown>)["name"] as string)
 					: undefined;
-			const actual = record["id"];
-			if (requested === undefined || typeof actual !== "string") continue;
 			const status = record["status"];
+			if (requested === undefined) continue;
 			if (status === "failed" || status === "aborted" || record["aborted"] === true) continue;
+			const settled = normalizeSettledTaskResult(record);
+			if (settled === undefined) continue;
+			const actual = settled.agentId;
 			const current = campaign.state();
 			const branch = Object.values(current.branches).find(
 				itemBranch =>
@@ -410,12 +413,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 					actual.toLowerCase().endsWith(`.${itemBranch.id.toLowerCase()}`),
 			);
 			if (branch === undefined || branch.spawn !== undefined || branch.status !== "open") continue;
-			const model =
-				typeof record["resolvedModel"] === "string"
-					? record["resolvedModel"]
-					: typeof record["resolvedModelIdentity"] === "string"
-						? record["resolvedModelIdentity"]
-						: undefined;
+			const model = settled.usage?.model;
 			const tier = branch.tier;
 			const now = host.now();
 			const next: Branch = {
@@ -428,6 +426,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 					agentId: actual,
 					...(model === undefined ? {} : { model }),
 					...(tier === undefined ? {} : { tier }),
+					...(settled.usage === undefined ? {} : { usage: settled.usage }),
 				},
 			};
 			campaign.append({ type: "spawn", branch: next });

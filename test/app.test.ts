@@ -114,13 +114,26 @@ function details<T>(result: ToolResult): T {
 	return result.details as T;
 }
 
+interface UsageView {
+	tokens?: number;
+	requests?: number;
+	durationMs?: number;
+	model?: string;
+	cost?: number;
+}
+
 interface BoardDetails {
 	campaignId: string;
 	sessionId: string;
 	mode: boolean;
 	autonomy: string;
 	coverage: { counts: Record<string, number>; cells: { key: { id: string }; state: string; marker?: string; unverifiedCover?: string }[] };
-	branches: { id: string; status: string; disposition?: string; spawn?: { agentId: string; model?: string; tier?: string } }[];
+	branches: {
+		id: string;
+		status: string;
+		disposition?: string;
+		spawn?: { agentId: string; model?: string; tier?: string; usage?: UsageView };
+	}[];
 }
 
 interface SealDetails {
@@ -132,6 +145,7 @@ interface SealDetails {
 	reportText: string;
 	summaryAuthor: string;
 	coverage: { counts: Record<string, number> };
+	usage?: UsageView;
 }
 
 function sealDetails(result: ToolResult): SealDetails {
@@ -658,6 +672,170 @@ describe("spawn observer", () => {
 		});
 		board = details<BoardDetails>(await ok(host, "board", {}));
 		expect(board.branches.find(item => item.id === "b2")?.spawn?.agentId).toBe("b2-running");
+	});
+});
+
+describe("usage record", () => {
+	test("a complete task result carries usage onto the spawn and attempt and the board, retro, and seal show it", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-2",
+						status: "completed",
+						resolvedModel: "p/m",
+						tokens: 1200,
+						requests: 4,
+						durationMs: 5000,
+						usage: { cost: { total: 0.12 } },
+					},
+				],
+			},
+			isError: false,
+		});
+		const usage = {
+			tokens: 1200,
+			requests: 4,
+			durationMs: 5000,
+			model: "p/m",
+			cost: 0.12,
+		};
+		const rendered = "usage=tokens=1200 requests=4 durationMs=5000 model=p/m cost=$0.12";
+		const reported = await report(host, "b1", "progress");
+		expect(details<{ attempt: { usage?: UsageView } }>(reported).attempt.usage).toEqual(usage);
+
+		const compact = await ok(host, "board", {});
+		expect(compact.content).toContain(rendered);
+		const spawn = details<BoardDetails>(compact).branches.find(item => item.id === "b1")?.spawn;
+		expect(spawn?.usage).toEqual(usage);
+
+		const full = await ok(host, "board", { detail: "full" });
+		const attemptLine = full.content.split("\n").find(line => line.includes("- b1 angle-b1 progress"));
+		expect(attemptLine).toContain(rendered);
+		expect(full.content).toContain("Campaign usage: tokens=1200 requests=4 durationMs=5000 cost=$0.12");
+
+		const retro = await ok(host, "retro", {});
+		const retroLine = retro.content.split("\n").find(line => line.includes("- b1 · angle-b1 · progress"));
+		expect(retroLine).toContain(rendered);
+		expect(retro.content).toContain("Campaign usage: tokens=1200 requests=4 durationMs=5000 cost=$0.12");
+
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		expect(sealed.reportText).toContain(
+			`- b1 · angle-b1 · progress · ${rendered}`,
+		);
+		expect(sealed.reportText).toContain("Campaign usage: tokens=1200 requests=4 durationMs=5000 cost=$0.12");
+	});
+
+	test("a partial task result records only known fields and never zero defaults", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [{ id: "b1-2", status: "completed", resolvedModelIdentity: "q/n", tokens: 7 }],
+			},
+			isError: false,
+		});
+		const reported = await report(host, "b1", "progress");
+		expect(details<{ attempt: { usage?: UsageView } }>(reported).attempt.usage).toEqual({
+			tokens: 7,
+			model: "q/n",
+		});
+
+		const rendered = "usage=tokens=7 model=q/n";
+		const compact = await ok(host, "board", {});
+		const branchLine = compact.content.split("\n").find(line => line.includes("agent=b1-2"));
+		expect(branchLine).toContain(rendered);
+
+		const full = await ok(host, "board", { detail: "full" });
+		const attemptLine = full.content.split("\n").find(line => line.includes("- b1 angle-b1 progress"));
+		expect(attemptLine?.endsWith(rendered)).toBe(true);
+		const boardTotal = full.content.split("\n").find(line => line.startsWith("Campaign usage:"));
+		expect(boardTotal).toBe("Campaign usage: tokens=7");
+
+		const retro = await ok(host, "retro", {});
+		const retroLine = retro.content.split("\n").find(line => line.includes("- b1 · angle-b1 · progress"));
+		expect(retroLine?.endsWith(rendered)).toBe(true);
+
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		expect(sealed.reportText).toContain(`- b1 · angle-b1 · progress · ${rendered}`);
+		const sealTotal = sealed.reportText.split("\n").find(line => line.startsWith("Campaign usage:"));
+		expect(sealTotal).toBe("Campaign usage: tokens=7");
+		expect(sealed.reportText).not.toContain("requests=0");
+		expect(sealed.reportText).not.toContain("durationMs=0");
+		expect(sealed.reportText).not.toContain("cost=$0");
+
+		const spawn = details<BoardDetails>(compact).branches.find(item => item.id === "b1")?.spawn;
+		expect(spawn?.usage).toEqual({ tokens: 7, model: "q/n" });
+	});
+
+	test("usage survives replay and the campaign total counts one record per spawn", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-2",
+						status: "completed",
+						resolvedModel: "p/m",
+						tokens: 1200,
+						requests: 4,
+						durationMs: 5000,
+						usage: { cost: { total: 0.12 } },
+					},
+				],
+			},
+			isError: false,
+		});
+		await report(host, "b1", "progress");
+		const entries = host.branchEntries.map(entry => ({ ...entry }));
+
+		const restarted = makeHost({ cwd: host.getCwd() });
+		restarted.seedBranch(entries);
+		restarted.setSessionId("session-2");
+		await restarted.fire("session_start", { agent: MAIN });
+
+		const usage = {
+			tokens: 1200,
+			requests: 4,
+			durationMs: 5000,
+			model: "p/m",
+			cost: 0.12,
+		};
+		const rendered = "usage=tokens=1200 requests=4 durationMs=5000 model=p/m cost=$0.12";
+		const expectedTotal = "Campaign usage: tokens=1200 requests=4 durationMs=5000 cost=$0.12";
+
+		const board = await ok(restarted, "board", { detail: "full" });
+		const boardLines = board.content.split("\n");
+		expect(boardLines.find(line => line.includes("- b1 angle-b1 progress"))).toContain(rendered);
+		expect(boardLines.find(line => line.startsWith("Campaign usage:"))).toBe(expectedTotal);
+		const branch = details<BoardDetails>(board).branches.find(item => item.id === "b1");
+		expect(branch?.spawn?.usage).toEqual(usage);
+
+		const retro = await ok(restarted, "retro", {});
+		expect(retro.content.split("\n").find(line => line.startsWith("Campaign usage:"))).toBe(expectedTotal);
+
+		const sealed = sealDetails(await ok(restarted, "seal", {}));
+		expect(sealed.reportText).toContain(`- b1 · angle-b1 · progress · ${rendered}`);
+		expect(sealed.reportText.split("\n").find(line => line.startsWith("Campaign usage:"))).toBe(expectedTotal);
+		expect(sealed.usage).toEqual({ tokens: 1200, requests: 4, durationMs: 5000, cost: 0.12 });
 	});
 });
 

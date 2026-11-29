@@ -44,6 +44,14 @@ export interface Fact {
 	evidence: Evidence[];
 }
 
+export interface UsageRecord {
+	tokens?: number;
+	requests?: number;
+	durationMs?: number;
+	model?: string;
+	cost?: number;
+}
+
 export interface Attempt {
 	at: number;
 	angle: string;
@@ -56,6 +64,7 @@ export interface Attempt {
 	model?: string;
 	tier?: Tier;
 	review?: ReviewVerdict;
+	usage?: UsageRecord;
 }
 
 export interface Spawn {
@@ -63,6 +72,7 @@ export interface Spawn {
 	agentId: string;
 	model?: string;
 	tier?: Tier;
+	usage?: UsageRecord;
 }
 
 export interface Branch {
