@@ -221,10 +221,17 @@ function attemptsForKey(state: AriadneState, keyId: string): Attempt[] {
 		.flatMap(branch => branch.attempts);
 }
 
-function compact(text: string, tokens: number): string {
-	const maxChars = Math.max(1, tokens) * 4;
-	if (text.length <= maxChars) return text;
-	return `${text.slice(0, Math.max(0, maxChars - 30))}\n… compacted; use detail: full`;
+function compact(host: AriadneHost, text: string, tokens: number): string {
+	if (host.countTokens(text) <= tokens) return text;
+	const notice = "\n… compacted; use detail: full";
+	let low = 0;
+	let high = text.length;
+	while (low < high) {
+		const middle = Math.ceil((low + high) / 2);
+		if (host.countTokens(text.slice(0, middle) + notice) <= tokens) low = middle;
+		else high = middle - 1;
+	}
+	return text.slice(0, low) + notice;
 }
 
 function renderCoverage(state: AriadneState, host: AriadneHost): string[] {
@@ -793,7 +800,10 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			requireMode(state);
 			const detailParam = optionalText(params["detail"], "detail");
 			const detail = detailParam === "full" ? "full" : "compact";
-			const content = detail === "compact" ? compact(renderBoard(state, host, detail), campaign.config().boardCompactTokens) : renderBoard(state, host, detail);
+			const content =
+				detail === "compact"
+					? compact(host, renderBoard(state, host, detail), campaign.config().boardCompactTokens)
+					: renderBoard(state, host, detail);
 			const coverage = projectCoverage(state, host.agents.list());
 			return text(content, {
 				contract: state.contract ?? null,

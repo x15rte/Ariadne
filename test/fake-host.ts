@@ -213,6 +213,10 @@ export class FakeHost implements AriadneHost {
 		return this.config;
 	}
 
+	countTokens(text: string): number {
+		return Math.ceil(text.length / 4);
+	}
+
 	now(): number {
 		return this.#now;
 	}

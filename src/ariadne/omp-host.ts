@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import * as natives from "@oh-my-pi/pi-natives";
 
 import { sanitizeConfig, type AriadneConfig } from "./config";
 import type {
@@ -62,12 +63,17 @@ interface OmpUI {
 	confirm(title: string, message: string): Promise<boolean>;
 }
 
+interface OmpModel {
+	tokenizer?: string;
+}
+
 interface OmpExtensionContext {
 	readonly agent: OmpAgentIdentity;
 	readonly ui: OmpUI;
 	readonly cwd: string;
 	readonly sessionManager: OmpSessionManager;
 	readonly sessionModes?: OmpSessionModes;
+	readonly model?: OmpModel;
 }
 
 interface OmpCommandContext extends OmpExtensionContext {
@@ -230,6 +236,24 @@ function toAgent(agent: OmpAgentIdentity): AgentIdentity {
 		depth: agent.depth,
 		...(agent.parentId === undefined ? {} : { parentId: agent.parentId }),
 	};
+}
+
+const ENCODING_BY_TOKENIZER: Record<string, natives.Encoding> = {
+	"claude-v3": natives.Encoding.ClaudeV3,
+	"claude-v47": natives.Encoding.ClaudeV47,
+	"claude-v5": natives.Encoding.ClaudeV5,
+	"claude-v5-sonnet": natives.Encoding.ClaudeV5Sonnet,
+	qwen3: natives.Encoding.Qwen3,
+	"deepseek-v3": natives.Encoding.DeepSeekV3,
+	"kimi-k2": natives.Encoding.KimiK2,
+	glm5: natives.Encoding.Glm5,
+	o200k: natives.Encoding.O200kBase,
+	cl100k: natives.Encoding.Cl100kBase,
+};
+
+function encodingFor(model: OmpModel | undefined): natives.Encoding {
+	const tokenizer = model?.tokenizer;
+	return tokenizer === undefined ? natives.Encoding.O200kBase : (ENCODING_BY_TOKENIZER[tokenizer] ?? natives.Encoding.O200kBase);
 }
 
 function toSessionEntryLike(entry: OmpSessionEntry): SessionEntryLike {
@@ -466,6 +490,9 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 			} catch {
 				return {};
 			}
+		},
+		countTokens(text) {
+			return natives.countTokens(text, encodingFor(lastContext?.model));
 		},
 		now() {
 			return Date.now();

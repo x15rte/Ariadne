@@ -142,6 +142,7 @@ export interface AriadneHost {
 	getAgentIdentity(): AgentIdentity;
 	getCwd(): string;
 	getConfig(): Partial<AriadneConfig>;
+	countTokens(text: string): number;
 	now(): number;
 	newId(): string;
 	schema: AriadneSchemaBuilder;
