@@ -412,21 +412,37 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 					actual.toLowerCase().startsWith(`${itemBranch.id.toLowerCase()}-`) ||
 					actual.toLowerCase().endsWith(`.${itemBranch.id.toLowerCase()}`),
 			);
-			if (branch === undefined || branch.spawn !== undefined || branch.status !== "open") continue;
-			const model = settled.usage?.model;
+			if (
+				branch === undefined ||
+				branch.spawn !== undefined ||
+				(branch.status !== "open" && branch.status !== "active")
+			) {
+				continue;
+			}
+			const usage = settled.usage;
+			const model = usage?.model;
 			const tier = branch.tier;
 			const now = host.now();
+			const attempts =
+				usage !== undefined &&
+				branch.attempts.length > 0 &&
+				!branch.attempts.some(item => item.usage !== undefined)
+					? branch.attempts.map((attempt, index) =>
+							index === branch.attempts.length - 1 ? { ...attempt, usage } : attempt,
+						)
+					: branch.attempts;
 			const next: Branch = {
 				...branch,
 				status: "active",
 				updatedAt: now,
 				leaseUntil: config.staleAfterMs === undefined ? 0 : now + config.staleAfterMs,
+				attempts,
 				spawn: {
 					at: now,
 					agentId: actual,
 					...(model === undefined ? {} : { model }),
 					...(tier === undefined ? {} : { tier }),
-					...(settled.usage === undefined ? {} : { usage: settled.usage }),
+					...(usage === undefined ? {} : { usage }),
 				},
 			};
 			campaign.append({ type: "spawn", branch: next });

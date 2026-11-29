@@ -200,7 +200,7 @@ function renderReport(
 			);
 		}
 	}
-	lines.push(`Campaign usage: ${formatUsageTotal(campaignUsage(branches))}`);
+	lines.push(`Campaign usage: ${formatUsageTotal(details.usage)}`);
 
 	const failures: { branch: Branch; attempt: Attempt }[] = [];
 	for (const branch of branches) {

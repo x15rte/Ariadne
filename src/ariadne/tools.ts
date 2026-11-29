@@ -261,7 +261,7 @@ function renderBranches(state: AriadneState, host: AriadneHost): string[] {
 		const spawn =
 			branch.spawn === undefined
 				? " agent=none"
-				: ` agent=${branch.spawn.agentId}${branch.spawn.model === undefined ? "" : ` model=${branch.spawn.model}`} usage=${formatUsage(branch.spawn.usage)}`;
+				: ` agent=${branch.spawn.agentId}${branch.spawn.model === undefined ? "" : ` model=${branch.spawn.model}`} usage=${formatUsage(branch.spawn.usage, false)}`;
 		return `- ${branch.id} ${branch.status}${stale} key=${branch.covers} angle=${branch.angle} live=${liveness}${parent}${spawn}${disposition}`;
 	});
 }
@@ -374,6 +374,18 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 		lines.push(`Frontier: ${frontier.length === 0 ? "none" : frontier.join(", ")}`);
 		const attention = [...new Set(renderAttention(state, host))];
 		lines.push(`Attention: ${attention.length === 0 ? "none" : attention.join(", ")}`);
+		if (detail === "compact") {
+			const usageRows = branchList(state).flatMap(branch =>
+				branch.attempts
+					.filter(attempt => attempt.usage !== undefined)
+					.map(attempt => `- ${branch.id} ${attempt.angle}: usage=${formatUsage(attempt.usage)}`),
+			);
+			if (usageRows.length > 0) {
+				lines.push("Attempt usage:");
+				lines.push(...usageRows);
+			}
+			lines.push(`Campaign usage: ${formatUsageTotal(campaignUsage(branchList(state)))}`);
+		}
 		if (detail === "full") {
 			lines.push("Branch tree:");
 			const tree = renderBranchTree(state);
@@ -387,7 +399,7 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 			const attempts = branchList(state).flatMap(branch =>
 				branch.attempts.map(
 					attempt =>
-						`- ${branch.id} ${attempt.angle} ${attempt.outcome} review=${attempt.review ?? "none"} model=${attempt.model ?? "none"} tier=${attempt.tier ?? "none"} usage=${formatUsage(attempt.usage)}`,
+						`- ${branch.id} ${attempt.angle} ${attempt.outcome} review=${attempt.review ?? "none"} model=${attempt.model ?? "none"} tier=${attempt.tier ?? "none"} usage=${formatUsage(attempt.usage, false)}`,
 				),
 			);
 			lines.push(...(attempts.length === 0 ? ["- none"] : attempts));
@@ -421,7 +433,7 @@ function renderRetro(state: AriadneState, config: AriadneConfig): string {
 		for (const { branch, attempt } of keyRows) {
 			const evidence = attempt.evidence.map(item => `${item.kind}:${item.value}`).join(", ");
 			lines.push(
-				`- ${branch.id} · ${attempt.angle} · ${attempt.outcome} · ${attempt.model ?? "model?"}/${attempt.tier ?? "tier?"} · review=${attempt.review ?? "none"} · next=${attempt.nextAngle ?? "none"} · disposition=${branch.disposition ?? "none"} · usage=${formatUsage(attempt.usage)}`,
+				`- ${branch.id} · ${attempt.angle} · ${attempt.outcome} · ${attempt.model ?? "model?"}/${attempt.tier ?? "tier?"} · review=${attempt.review ?? "none"} · next=${attempt.nextAngle ?? "none"} · disposition=${branch.disposition ?? "none"} · usage=${formatUsage(attempt.usage, false)}`,
 			);
 			if (evidence !== "") lines.push(`  evidence: ${evidence}`);
 			for (const intent of attempt.candidateIntents) lines.push(`  candidate: ${intent}`);
@@ -682,6 +694,11 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					);
 				}
 			}
+			const attemptUsage =
+				branch.spawn?.usage !== undefined &&
+				!branch.attempts.some(item => item.usage !== undefined)
+					? { usage: branch.spawn.usage }
+					: {};
 			const attempt: Attempt = {
 				at: now,
 				angle: branch.angle,
@@ -695,7 +712,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				...((branch.spawn?.tier ?? branch.tier) === undefined
 					? {}
 					: { tier: (branch.spawn?.tier ?? branch.tier) as Tier }),
-				...(branch.spawn?.usage === undefined ? {} : { usage: branch.spawn.usage }),
+				...attemptUsage,
 				...(review === undefined ? {} : { review }),
 			};
 			const terminal = outcome !== "progress";

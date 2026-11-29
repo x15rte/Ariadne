@@ -707,7 +707,8 @@ describe("usage record", () => {
 			model: "p/m",
 			cost: 0.12,
 		};
-		const rendered = "usage=tokens=1200 requests=4 durationMs=5000 model=p/m cost=$0.12";
+		const rendered = "usage=tokens=1200 requests=4 durationMs=5000 cost=$0.12";
+		const sealRendered = "usage=tokens=1200 requests=4 durationMs=5000 model=p/m cost=$0.12";
 		const reported = await report(host, "b1", "progress");
 		expect(details<{ attempt: { usage?: UsageView } }>(reported).attempt.usage).toEqual(usage);
 
@@ -728,7 +729,7 @@ describe("usage record", () => {
 
 		const sealed = sealDetails(await ok(host, "seal", {}));
 		expect(sealed.reportText).toContain(
-			`- b1 · angle-b1 · progress · ${rendered}`,
+			`- b1 · angle-b1 · progress · ${sealRendered}`,
 		);
 		expect(sealed.reportText).toContain("Campaign usage: tokens=1200 requests=4 durationMs=5000 cost=$0.12");
 	});
@@ -753,7 +754,8 @@ describe("usage record", () => {
 			model: "q/n",
 		});
 
-		const rendered = "usage=tokens=7 model=q/n";
+		const rendered = "usage=tokens=7";
+		const sealRendered = "usage=tokens=7 model=q/n";
 		const compact = await ok(host, "board", {});
 		const branchLine = compact.content.split("\n").find(line => line.includes("agent=b1-2"));
 		expect(branchLine).toContain(rendered);
@@ -769,7 +771,7 @@ describe("usage record", () => {
 		expect(retroLine?.endsWith(rendered)).toBe(true);
 
 		const sealed = sealDetails(await ok(host, "seal", {}));
-		expect(sealed.reportText).toContain(`- b1 · angle-b1 · progress · ${rendered}`);
+		expect(sealed.reportText).toContain(`- b1 · angle-b1 · progress · ${sealRendered}`);
 		const sealTotal = sealed.reportText.split("\n").find(line => line.startsWith("Campaign usage:"));
 		expect(sealTotal).toBe("Campaign usage: tokens=7");
 		expect(sealed.reportText).not.toContain("requests=0");
@@ -778,6 +780,65 @@ describe("usage record", () => {
 
 		const spawn = details<BoardDetails>(compact).branches.find(item => item.id === "b1")?.spawn;
 		expect(spawn?.usage).toEqual({ tokens: 7, model: "q/n" });
+	});
+
+	test("usage attaches to one attempt when an attempt predates settlement", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await report(host, "b1", "progress");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-2",
+						status: "completed",
+						tokens: 1200,
+						requests: 4,
+						durationMs: 5000,
+						usage: { cost: { total: 0.12 } },
+					},
+				],
+			},
+			isError: false,
+		});
+
+		const full = await ok(host, "board", { detail: "full" });
+		const attemptLines = full.content.split("\n").filter(line => line.startsWith("- b1 angle-b1 "));
+		expect(attemptLines[0]).toContain("usage=tokens=1200 requests=4 durationMs=5000 cost=$0.12");
+		expect(full.content).toContain("Campaign usage: tokens=1200 requests=4 durationMs=5000 cost=$0.12");
+
+		const blocked = await report(host, "b1", "blocked");
+		expect(details<{ attempt: { usage?: UsageView } }>(blocked).attempt.usage).toBeUndefined();
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		expect(sealed.reportText).toContain("Campaign usage: tokens=1200 requests=4 durationMs=5000 cost=$0.12");
+		expect(sealed.reportText).not.toContain("tokens=2400");
+	});
+
+	test("campaign usage rounds money at the display boundary", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host, keys(["a", "b"]));
+		await open(host, "b1", "a");
+		await open(host, "b2", "b");
+		for (const [id, total] of [["b1", 0.1], ["b2", 0.2]] as const) {
+			await host.fire("tool_result", {
+				agent: MAIN,
+				toolName: "task",
+				input: { name: id },
+				details: {
+					results: [{ id, status: "completed", usage: { cost: { total } } }],
+				},
+				isError: false,
+			});
+		}
+		const full = await ok(host, "board", { detail: "full" });
+		expect(full.content).toContain("Campaign usage: cost=$0.3");
+		expect(full.content).not.toContain("0.30000000000000004");
 	});
 
 	test("usage survives replay and the campaign total counts one record per spawn", async () => {
@@ -819,7 +880,8 @@ describe("usage record", () => {
 			model: "p/m",
 			cost: 0.12,
 		};
-		const rendered = "usage=tokens=1200 requests=4 durationMs=5000 model=p/m cost=$0.12";
+		const rendered = "usage=tokens=1200 requests=4 durationMs=5000 cost=$0.12";
+		const sealRendered = "usage=tokens=1200 requests=4 durationMs=5000 model=p/m cost=$0.12";
 		const expectedTotal = "Campaign usage: tokens=1200 requests=4 durationMs=5000 cost=$0.12";
 
 		const board = await ok(restarted, "board", { detail: "full" });
@@ -833,7 +895,7 @@ describe("usage record", () => {
 		expect(retro.content.split("\n").find(line => line.startsWith("Campaign usage:"))).toBe(expectedTotal);
 
 		const sealed = sealDetails(await ok(restarted, "seal", {}));
-		expect(sealed.reportText).toContain(`- b1 · angle-b1 · progress · ${rendered}`);
+		expect(sealed.reportText).toContain(`- b1 · angle-b1 · progress · ${sealRendered}`);
 		expect(sealed.reportText.split("\n").find(line => line.startsWith("Campaign usage:"))).toBe(expectedTotal);
 		expect(sealed.usage).toEqual({ tokens: 1200, requests: 4, durationMs: 5000, cost: 0.12 });
 	});
