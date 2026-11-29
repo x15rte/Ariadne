@@ -117,6 +117,14 @@ export interface Hint {
 	author: "human";
 }
 
+export interface Steer {
+	at: number;
+	branchId: string;
+	agentId: string;
+	text: string;
+	author: "human";
+}
+
 export interface Override {
 	id: string;
 	action: string;
@@ -161,6 +169,7 @@ export interface AriadneState {
 	retired: RetiredKey[];
 	branches: Record<string, Branch>;
 	hints: Hint[];
+	steers: Steer[];
 	overrides: Override[];
 	notes: Note[];
 	chairNote?: string;
@@ -218,6 +227,11 @@ export interface HintEventInput {
 	hint: Hint;
 }
 
+export interface SteerEventInput {
+	type: "steer";
+	steer: Steer;
+}
+
 export interface OverrideEventInput {
 	type: "override";
 	override: Override;
@@ -241,6 +255,7 @@ export type AriadneEventInput =
 	| AttemptEventInput
 	| VerifyEventInput
 	| HintEventInput
+	| SteerEventInput
 	| OverrideEventInput
 	| NoteEventInput
 	| ReceiptEventInput;
@@ -253,6 +268,7 @@ export type AriadneEvent =
 	| (AttemptEventInput & EventEnvelope)
 	| (VerifyEventInput & EventEnvelope)
 	| (HintEventInput & EventEnvelope)
+	| (SteerEventInput & EventEnvelope)
 	| (OverrideEventInput & EventEnvelope)
 	| (NoteEventInput & EventEnvelope)
 	| (ReceiptEventInput & EventEnvelope);
@@ -287,6 +303,7 @@ export function initialState(input: InitialStateInput): AriadneState {
 		retired: [],
 		branches: {},
 		hints: [],
+		steers: [],
 		overrides: [],
 		notes: [],
 		seq: 0,
@@ -334,6 +351,8 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 			return { ...next, branches: { ...state.branches, [event.branch.id]: event.branch } };
 		case "hint":
 			return { ...next, hints: [...state.hints, event.hint] };
+		case "steer":
+			return { ...next, steers: [...state.steers, event.steer] };
 		case "override": {
 			const index = state.overrides.findIndex(item => item.id === event.override.id);
 			const overrides =
@@ -386,6 +405,7 @@ const EVENT_TYPES: Record<string, true> = {
 	attempt: true,
 	verify: true,
 	hint: true,
+	steer: true,
 	override: true,
 	note: true,
 	receipt: true,

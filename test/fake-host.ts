@@ -66,6 +66,7 @@ export class FakeHost implements AriadneHost {
 	readonly widgets = new Map<string, string[]>();
 	readonly sentUserMessages: string[] = [];
 	readonly sentMessages: AriadneMessage[] = [];
+	readonly deliveries: { agentId: string; text: string }[] = [];
 	readonly kills: string[] = [];
 	readonly renames: { from: string; to: string }[] = [];
 	readonly removals: string[] = [];
@@ -103,6 +104,7 @@ export class FakeHost implements AriadneHost {
 	#agents: AgentLiveness[] = [];
 	#intervals = new Set<{ callback: () => void; ms: number }>();
 	#killFailure: string | undefined;
+	#sendFailure: string | undefined;
 	#writeFailure: string | undefined;
 	#readFailure: string | undefined;
 	#renameFailure: string | undefined;
@@ -315,6 +317,11 @@ export class FakeHost implements AriadneHost {
 		this.#killFailure = message;
 	}
 
+	/** Persistent: while set, every sendToAgent call fails with this message. */
+	setSendFailure(message: string | undefined): void {
+		this.#sendFailure = message;
+	}
+
 	/** Persistent: while set, every fs.write call rejects with this message. */
 	setWriteFailure(message: string | undefined): void {
 		this.#writeFailure = message;
@@ -383,6 +390,12 @@ export class FakeHost implements AriadneHost {
 
 	async sendUserMessage(text: string): Promise<void> {
 		this.sentUserMessages.push(text);
+	}
+
+	async sendToAgent(agentId: string, text: string): Promise<{ ok: boolean; message: string }> {
+		if (this.#sendFailure !== undefined) return { ok: false, message: this.#sendFailure };
+		this.deliveries.push({ agentId, text });
+		return { ok: true, message: `Delivered to ${agentId}.` };
 	}
 
 	#resolvePath(path: string): string {

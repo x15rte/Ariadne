@@ -160,4 +160,5 @@ export interface AriadneHost {
 
 	sendMessage(message: AriadneMessage): void;
 	sendUserMessage(text: string): Promise<void>;
+	sendToAgent(agentId: string, text: string): Promise<{ ok: boolean; message: string }>;
 }

@@ -3,6 +3,7 @@ import { createReadStream, statSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Tokenizer } from "@oh-my-pi/pi-agent-core";
+import { executeSend } from "@oh-my-pi/pi-coding-agent/irc/messaging";
 
 import { sanitizeConfig, type AriadneConfig } from "./config";
 import type {
@@ -150,6 +151,7 @@ interface OmpAgentRef {
 
 interface OmpAgentRegistry {
 	list(): OmpAgentRef[];
+	listVisibleTo(id: string): OmpAgentRef[];
 	get(id: string): OmpAgentRef | undefined;
 	isRunning(ref: OmpAgentRef): boolean;
 }
@@ -604,6 +606,19 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		},
 		sendUserMessage(text) {
 			return pi.sendUserMessage(text);
+		},
+		async sendToAgent(agentId, text) {
+			const registry = pi.pi.AgentRegistry.global();
+			const senderId =
+				lastContext?.agent.kind === "main"
+					? lastContext.agent.id
+					: registry.list().find((ref) => ref.kind === "main")?.id;
+			if (senderId === undefined) {
+				return { ok: false, message: "No main agent is available." };
+			}
+			const result = await executeSend({ registry, senderId }, { to: agentId, message: text });
+			const message = result.content.map((part) => part.text).join("\n");
+			return { ok: result.isError !== true, message };
 		},
 	};
 

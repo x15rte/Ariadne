@@ -484,6 +484,13 @@ function renderDrafts(state: AriadneState): string[] {
 	});
 }
 
+function renderSteers(state: AriadneState): string[] {
+	return state.steers.map(
+		steer =>
+			`- ${steer.branchId} · agent=${steer.agentId} · ${new Date(steer.at).toISOString()} · ${steer.text}`,
+	);
+}
+
 function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" | "full"): string {
 	const coverage = projectCoverage(state, host.agents.list());
 	const lines: string[] = [];
@@ -535,6 +542,8 @@ function renderBoard(state: AriadneState, host: AriadneHost, detail: "compact" |
 			lines.push(...(drafts.length === 0 ? ["- none"] : drafts));
 			lines.push("Hints:");
 			lines.push(...(state.hints.length === 0 ? ["- none"] : state.hints.map(hint => `- ${hint.text}`)));
+			lines.push("Steers:");
+			lines.push(...(state.steers.length === 0 ? ["- none"] : renderSteers(state)));
 			lines.push("Attempts:");
 			const attempts = branchList(state).flatMap(branch =>
 				branch.attempts.map(
@@ -619,6 +628,10 @@ function renderRetro(
 	if (state.hints.length > 0) {
 		lines.push("## Hints");
 		for (const hint of state.hints) lines.push(`- ${hint.text}`);
+	}
+	if (state.steers.length > 0) {
+		lines.push("## Steers");
+		lines.push(...renderSteers(state));
 	}
 	lines.push("## Candidate ranking");
 	lines.push(...renderCandidateRanking(state));
@@ -1204,6 +1217,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				counts: coverage.counts,
 				branches: branchList(state),
 				hints: state.hints,
+				steers: state.steers,
 				receipt: state.lastReceipt ?? null,
 				snapshotPath,
 			});
@@ -1216,6 +1230,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				contract: state.contract ?? null,
 				branches: branchList(state),
 				hints: state.hints,
+				steers: state.steers,
 			});
 		},
 		async seal(params, call) {

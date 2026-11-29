@@ -103,6 +103,16 @@ async function write(host: FakeHost, name: string, content = "proof"): Promise<v
 	await host.fs.write(name, content);
 }
 
+async function linkWorker(host: FakeHost, branchId: string, agentId = branchId): Promise<void> {
+	await host.fire("tool_result", {
+		agent: MAIN,
+		toolName: "task",
+		input: { name: branchId },
+		details: { results: [{ id: agentId, status: "completed" }] },
+		isError: false,
+	});
+}
+
 async function report(
 	host: FakeHost,
 	id: string,
@@ -240,6 +250,15 @@ function receiptEvents(host: FakeHost): Record<string, unknown>[] {
 		if (typeof data !== "object" || data === null || Array.isArray(data)) return [];
 		const record = data as Record<string, unknown>;
 		return record["type"] === "receipt" ? [record] : [];
+	});
+}
+
+function steerEvents(host: FakeHost): unknown[] {
+	return host.branchEntries.flatMap(entry => {
+		const data = entry.data;
+		if (typeof data !== "object" || data === null || Array.isArray(data)) return [];
+		const record = data as Record<string, unknown>;
+		return record["type"] === "steer" ? [record["steer"]] : [];
 	});
 }
 
@@ -2597,6 +2616,135 @@ describe("policy guard and autonomy", () => {
 		expect((await ok(host, "board", {})).isError).not.toBe(true);
 		expect((await ok(host, "retro", {})).isError).not.toBe(true);
 		expect((await ok(host, "seal", {})).isError).not.toBe(true);
+	});
+});
+
+describe("steer command", () => {
+	test("tell delivers to the branch worker, records a Steer, and shows it on the board and retro", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await linkWorker(host, "b1", "b1-worker");
+		host.advance(5000);
+		const at = host.now();
+
+		await host.runCommand("ariadne", "tell b1 Check the parser.");
+
+		expect(host.deliveries).toEqual([{ agentId: "b1-worker", text: "Check the parser." }]);
+		expect(steerEvents(host)).toEqual([
+			{ at, branchId: "b1", agentId: "b1-worker", text: "Check the parser.", author: "human" },
+		]);
+		expect(host.notifications.at(-1)?.level).toBe("info");
+		expect(host.notifications.at(-1)?.text).toContain("b1-worker");
+
+		const line = `- b1 · agent=b1-worker · ${new Date(at).toISOString()} · Check the parser.`;
+		const board = await ok(host, "board", { detail: "full" });
+		expect(board.content).toContain("Steers:");
+		expect(board.content).toContain(line);
+		const retro = await ok(host, "retro", {});
+		expect(retro.content).toContain("## Steers");
+		expect(retro.content).toContain(line);
+	});
+
+	test("tell refuses a missing branch without delivering or recording a Steer", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		const entriesBefore = host.branchEntries.length;
+
+		await host.runCommand("ariadne", "tell absent Check the parser.");
+
+		expect(host.deliveries).toEqual([]);
+		expect(steerEvents(host)).toEqual([]);
+		expect(host.branchEntries.length).toBe(entriesBefore);
+		expect(host.notifications.at(-1)?.level).toBe("warning");
+		expect(host.notifications.at(-1)?.text).toContain("absent");
+	});
+
+	test("tell refuses a branch without a worker without delivering or recording a Steer", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		const entriesBefore = host.branchEntries.length;
+
+		await host.runCommand("ariadne", "tell b1 Check the parser.");
+
+		expect(host.deliveries).toEqual([]);
+		expect(steerEvents(host)).toEqual([]);
+		expect(host.branchEntries.length).toBe(entriesBefore);
+		expect(host.notifications.at(-1)?.level).toBe("warning");
+		expect(host.notifications.at(-1)?.text).toContain("b1");
+		expect(host.notifications.at(-1)?.text).toContain("no worker");
+	});
+
+	test("tell reports a failed delivery and records no Steer", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await linkWorker(host, "b1", "b1-worker");
+		host.setSendFailure("worker offline");
+		const entriesBefore = host.branchEntries.length;
+
+		await host.runCommand("ariadne", "tell b1 Check the parser.");
+
+		expect(host.deliveries).toEqual([]);
+		expect(steerEvents(host)).toEqual([]);
+		expect(host.branchEntries.length).toBe(entriesBefore);
+		expect(host.notifications.at(-1)?.level).toBe("warning");
+		expect(host.notifications.at(-1)?.text).toContain("worker offline");
+	});
+
+	test("observer autonomy cannot tell a worker", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await linkWorker(host, "b1", "b1-worker");
+		await host.runCommand("ariadne", "autonomy observer");
+		const entriesBefore = host.branchEntries.length;
+
+		await host.runCommand("ariadne", "tell b1 Check the parser.");
+
+		expect(host.deliveries).toEqual([]);
+		expect(steerEvents(host)).toEqual([]);
+		expect(host.branchEntries.length).toBe(entriesBefore);
+		expect(host.notifications.at(-1)?.level).toBe("warning");
+		expect(host.notifications.at(-1)?.text).toContain("OBSERVER_BLOCKED");
+	});
+
+	test("a Steer replays with the campaign and later tells append after it", async () => {
+		const host = makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await linkWorker(host, "b1", "b1-worker");
+		host.advance(5000);
+		const at = host.now();
+		await host.runCommand("ariadne", "tell b1 Check the parser.");
+		const entries = host.branchEntries.map(entry => ({ ...entry }));
+
+		const restarted = makeHost({ cwd: host.getCwd() });
+		restarted.seedBranch(entries);
+		restarted.setSessionId("session-2");
+		await restarted.fire("session_start", { agent: MAIN });
+
+		const line = `- b1 · agent=b1-worker · ${new Date(at).toISOString()} · Check the parser.`;
+		expect(steerEvents(restarted)).toEqual([
+			{ at, branchId: "b1", agentId: "b1-worker", text: "Check the parser.", author: "human" },
+		]);
+		expect(restarted.deliveries).toEqual([]);
+		expect((await ok(restarted, "board", { detail: "full" })).content).toContain(line);
+		expect((await ok(restarted, "retro", {})).content).toContain(line);
+
+		restarted.advance(1000);
+		await restarted.runCommand("ariadne", "tell b1 Second message.");
+
+		expect(restarted.deliveries).toEqual([{ agentId: "b1-worker", text: "Second message." }]);
+		expect(steerEvents(restarted)).toHaveLength(2);
+		expect((await ok(restarted, "board", { detail: "full" })).content).toContain(line);
 	});
 });
 

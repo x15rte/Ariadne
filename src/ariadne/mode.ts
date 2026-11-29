@@ -22,6 +22,7 @@ const BLOCKED_TOOLS: Record<string, true> = {
 const AUTONOMIES: Record<Autonomy, true> = { chair: true, autopilot: true, observer: true };
 const RECLAIM_INTERVAL_MS = 1000;
 const EXPORT_USAGE = "Usage: /ariadne export <board|retro|seal>";
+const TELL_USAGE = "Usage: /ariadne tell <branch> <text>";
 type ExportSource = "board" | "retro" | "seal";
 
 function formatAge(milliseconds: number): string {
@@ -276,6 +277,62 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		host.ui.notify(result.content, result.isError ? "error" : "info");
 	}
 
+	async function runTell(argumentsText: string): Promise<void> {
+		const trimmed = argumentsText.trim();
+		const split = trimmed.search(/\s/);
+		const requestedBranch = split === -1 ? trimmed : trimmed.slice(0, split);
+		const text = split === -1 ? "" : trimmed.slice(split + 1).trim();
+		if (requestedBranch === "" || text === "") {
+			host.ui.notify(TELL_USAGE, "warning");
+			return;
+		}
+		const state = campaign.state();
+		if (!state.mode) {
+			host.ui.notify("Ariadne is not active.", "warning");
+			return;
+		}
+		if (state.autonomy === "observer") {
+			host.ui.notify("OBSERVER_BLOCKED: observer autonomy cannot steer workers.", "warning");
+			return;
+		}
+		const branch = Object.values(state.branches).find(
+			item => item.id.toLowerCase() === requestedBranch.toLowerCase(),
+		);
+		if (branch === undefined) {
+			host.ui.notify(`Ariadne: no branch ${requestedBranch}.`, "warning");
+			return;
+		}
+		const agentId = branch.spawn?.agentId;
+		if (agentId === undefined) {
+			host.ui.notify(`Ariadne: branch ${branch.id} has no worker.`, "warning");
+			return;
+		}
+		let delivered: { ok: boolean; message: string };
+		try {
+			delivered = await host.sendToAgent(agentId, text);
+		} catch (error) {
+			delivered = {
+				ok: false,
+				message: error instanceof Error ? error.message : String(error),
+			};
+		}
+		if (!delivered.ok) {
+			host.ui.notify(`Ariadne: tell ${branch.id} failed: ${delivered.message}`, "warning");
+			return;
+		}
+		campaign.append({
+			type: "steer",
+			steer: {
+				at: host.now(),
+				branchId: branch.id,
+				agentId,
+				text,
+				author: "human",
+			},
+		});
+		host.ui.notify(`Ariadne: told ${agentId} on ${branch.id}.`, "info");
+	}
+
 	async function runAutonomy(value: string, directive?: string): Promise<void> {
 		const autonomy = value as Autonomy;
 		if (AUTONOMIES[autonomy] !== true) {
@@ -455,6 +512,10 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		}
 		if (trimmed.startsWith("hint ")) {
 			await runHint(trimmed.slice("hint ".length));
+			return;
+		}
+		if (trimmed === "tell" || trimmed.startsWith("tell ")) {
+			await runTell(trimmed.slice("tell".length));
 			return;
 		}
 		if (trimmed.startsWith("autonomy ")) {
