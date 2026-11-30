@@ -9,7 +9,13 @@ prompt guidance without changing omp's built-in tools or runtime.
 - omp
 - Bun (development)
 
-## Run
+## Install
+
+```sh
+omp plugin install github:x15rte/Ariadne
+```
+
+## Run from source
 
 ```sh
 omp -e src/ariadne.ts
