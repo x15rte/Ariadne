@@ -73,6 +73,7 @@ export function createCampaign(host: AriadneHost, config: AriadneConfig): Campai
 				directorAgentId: identity.kind === "main" ? identity.id : "",
 				autonomy: config.autonomy,
 				now: host.now(),
+				agents: host.agents.list(),
 			});
 			return replace(result.state);
 		},

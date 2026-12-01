@@ -7,7 +7,7 @@ import type {
 import type { AgentLiveness } from "./types";
 import { isLive, isVerified } from "./ledger";
 
-export type LivenessState = "none" | "active" | "orphaned" | "quiet";
+export type LivenessState = "none" | "running" | "orphaned" | "quiet";
 
 export interface CoverageCell {
 	key: CoverageKey;
@@ -27,7 +27,10 @@ export interface CoverageCounts {
 	required: number;
 	live: number;
 	frontier: number;
-	activeBranches: number;
+	/** Owned branches: open, running, or checkpointed. */
+	owned: number;
+	/** Owned branches with a running worker. */
+	running: number;
 	orphaned: number;
 	quiet: number;
 }
@@ -42,11 +45,12 @@ export function branchLiveness(
 	agents: readonly AgentLiveness[],
 ): LivenessState {
 	if (!isLive(branch)) return "none";
-	if (branch.spawn === undefined) return branch.status === "open" ? "none" : "orphaned";
+	if (branch.status === "open" || branch.status === "checkpointed") return "none";
+	if (branch.spawn === undefined) return "orphaned";
 	const agent = agents.find(item => item.id === branch.spawn?.agentId);
 	if (agent === undefined || agent.status === "aborted") return "orphaned";
 	if (agent.status === "running" && agent.running === false) return "orphaned";
-	if (agent.status === "running") return "active";
+	if (agent.status === "running") return "running";
 	if (agent.status === "idle" || agent.status === "parked") return "quiet";
 	return "none";
 }
@@ -66,6 +70,11 @@ export function independentAttemptCount(attempts: readonly Attempt[]): number {
 	const seen = new Set<string>();
 	for (const attempt of attempts) seen.add(attempt.angle.trim().toLowerCase());
 	return seen.size;
+}
+
+/** Delivered outcomes only: a progress checkpoint is not an attempt. */
+export function deliveredAttempts(attempts: readonly Attempt[]): Attempt[] {
+	return attempts.filter(attempt => attempt.outcome !== "progress" && attempt.outcome !== "paused");
 }
 
 export function duplicateAngles(attempts: readonly Attempt[]): string[] {
@@ -139,12 +148,13 @@ export function projectCoverage(state: AriadneState, agents: readonly AgentLiven
 	}
 
 	const liveBranches = Object.values(state.branches).filter(isLive);
-	let activeBranches = 0;
+	const owned = liveBranches.length;
+	let running = 0;
 	let orphaned = 0;
 	let quiet = 0;
 	for (const branch of liveBranches) {
 		const liveness = branchLiveness(branch, agents);
-		if (liveness === "active" || liveness === "none") activeBranches += 1;
+		if (liveness === "running") running += 1;
 		if (liveness === "orphaned") orphaned += 1;
 		if (liveness === "quiet") quiet += 1;
 	}
@@ -155,7 +165,8 @@ export function projectCoverage(state: AriadneState, agents: readonly AgentLiven
 			required: keys.filter(key => key.required).length,
 			live,
 			frontier,
-			activeBranches,
+			owned,
+			running,
 			orphaned,
 			quiet,
 		},

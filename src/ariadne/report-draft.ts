@@ -56,12 +56,17 @@ function stripEvidenceSuffix(line: string): string {
 }
 
 function evidenceLocator(line: string): string | undefined {
-	const locator = stripEvidenceSuffix(line);
+	const trimmed = line.trim();
+	const locator = stripEvidenceSuffix(trimmed);
 	if (locator.startsWith("path:")) {
 		return locator.slice("path:".length).trim() === "" ? undefined : locator;
 	}
 	if (locator.startsWith("cmd:") || locator.startsWith("command:")) {
-		return locator.slice(locator.indexOf(":") + 1).trim() === "" ? undefined : locator;
+		if (locator.slice(locator.indexOf(":") + 1).trim() === "") return undefined;
+		const separator = trimmed.indexOf("=>");
+		if (separator === -1) return locator;
+		const assertion = trimmed.slice(separator + 2).trim();
+		return assertion.startsWith("{") ? trimmed : locator;
 	}
 	return undefined;
 }

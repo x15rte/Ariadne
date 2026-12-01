@@ -4,11 +4,12 @@ import type { Campaign } from "./campaign";
 import type { Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
-import type { AriadneHost, CommandContext, ToolCallContext } from "./host";
-import { isLive, type Branch, type ContractDraft, type Override } from "./ledger";
-import { closeBlockedBranch, reclaimStale } from "./reclaim";
+import type { AgentLiveness, AriadneHost, CommandContext, ToolCallContext } from "./host";
+import { isLive, newClaim, renewClaim, type Branch, type ContractDraft, type Override } from "./ledger";
+import { reclaimStale } from "./reclaim";
 import { normalizeSettledTaskResult } from "./task-result";
 import { hasReportDraftSource, parseReportDraft } from "./report-draft";
+import { createPatrol } from "./patrol";
 import { loadTemplate } from "./templates";
 import { attachUsageToLastAttempt } from "./usage";
 import type { RegisteredTools } from "./tools";
@@ -19,6 +20,26 @@ const BLOCKED_TOOLS: Record<string, true> = {
 	eval: true,
 	browser: true,
 	ast_edit: true,
+};
+const OBSERVER_BLOCKED_TOOLS: Record<string, true> = {
+	contract: true,
+	open_attempt: true,
+	open_branch: true,
+	open_wave: true,
+	add_intents: true,
+	resume: true,
+	cancel: true,
+	correct: true,
+	attach: true,
+	adopt: true,
+	task: true,
+};
+const READ_SAFE_TOOLS: Record<string, true> = {
+	read: true,
+	grep: true,
+	glob: true,
+	find: true,
+	web_search: true,
 };
 const AUTONOMIES: Record<Autonomy, true> = { chair: true, autopilot: true, observer: true };
 const RECLAIM_INTERVAL_MS = 1000;
@@ -33,6 +54,25 @@ function formatAge(milliseconds: number): string {
 	if (minutes < 60) return `${minutes}m`;
 	const hours = Math.floor(minutes / 60);
 	return `${hours}h`;
+}
+
+function formatBranchActivity(
+	branch: Branch,
+	agents: readonly AgentLiveness[],
+	now: number,
+): string {
+	if (!isLive(branch) || branch.spawn === undefined) return "";
+	const agent = agents.find(item => item.id === branch.spawn?.agentId);
+	if (agent === undefined) return "";
+	const segments: string[] = [];
+	if (agent.lastActivity !== undefined) {
+		segments.push(`last=${formatAge(now - agent.lastActivity)}`);
+	}
+	const work = agent.activity?.replace(/\s+/g, " ").trim();
+	if (work !== undefined && work !== "") {
+		segments.push(`activity=${work.length > 80 ? `${work.slice(0, 77)}...` : work}`);
+	}
+	return segments.length === 0 ? "" : ` · ${segments.join(" · ")}`;
 }
 
 function writeTarget(input: Record<string, unknown>): string {
@@ -78,7 +118,7 @@ function matchTaskBranch(
 	requested: string | undefined,
 	actual: string,
 ): Branch | undefined {
-	const live = branches.filter(branch => branch.status === "open" || branch.status === "active");
+	const live = branches.filter(isLive);
 	const requestedId = requested?.toLowerCase();
 	const actualId = actual.toLowerCase();
 	const exact = live.find(
@@ -97,6 +137,19 @@ function matchTaskBranch(
 export function registerMode(host: AriadneHost, campaign: Campaign, tools: RegisteredTools): void {
 	const config = campaign.config();
 	const mainCall = (): ToolCallContext => ({ agent: host.getAgentIdentity() });
+	const patrol = createPatrol(host, campaign);
+
+	function syncPatrol(): void {
+		const state = campaign.state();
+		const active =
+			state.mode &&
+			state.contract !== undefined &&
+			host.getAgentIdentity().kind === "main";
+		if (active) patrol.start();
+		else patrol.stop();
+	}
+
+	campaign.subscribe(syncPatrol);
 
 	function syncUi(): void {
 		const state = campaign.state();
@@ -107,25 +160,36 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		}
 		const agents = host.agents.list();
 		const coverage = projectCoverage(state, agents);
+		const now = host.now();
+		const ordered = Object.values(state.branches).sort(
+			(a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
+		);
+		const liveActivity =
+			ordered.map(branch => formatBranchActivity(branch, agents, now)).find(text => text !== "") ?? "";
+		const attention =
+			state.notes.some(note => note.text.includes("CHAIR_ATTENTION")) ||
+			state.chairNote?.includes("CHAIR_ATTENTION") === true
+				? " · CHAIR_ATTENTION"
+				: "";
 		host.ui.setStatus(
 			"ariadne",
-			`ARIADNE · ${coverage.counts.covered}/${coverage.counts.required} covered · ${coverage.counts.activeBranches} active · ${coverage.counts.orphaned} orphaned · ${coverage.counts.quiet} quiet`,
+			`ARIADNE · ${coverage.counts.covered}/${coverage.counts.required} covered · owned ${coverage.counts.owned} · running ${coverage.counts.running} · ${coverage.counts.orphaned} orphaned · ${coverage.counts.quiet} quiet${liveActivity}${attention}`,
 		);
-		const branches = Object.values(state.branches)
-			.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
-			.slice(0, 10);
+		const branches = ordered.slice(0, 10);
 		if (branches.length === 0) {
 			host.ui.setWidget("ariadne", ["No branches."]);
 			return;
 		}
-		const now = host.now();
 		host.ui.setWidget(
 			"ariadne",
-			branches.map(branch => {
-				const last = branch.attempts[branch.attempts.length - 1];
-				const stale = isStale(branch, now, config.staleAfterMs) ? " stale" : "";
-				return `${branch.id} · ${branch.status}${stale} · ${branch.covers} · ${formatAge(now - branch.updatedAt)} · review=${last?.review ?? "none"}`;
-			}),
+			[
+				`${coverage.counts.covered}/${coverage.counts.required} covered · owned ${coverage.counts.owned} · running ${coverage.counts.running}`,
+				...branches.map(branch => {
+					const last = branch.attempts[branch.attempts.length - 1];
+					const stale = isStale(branch, now, config.staleAfterMs) ? " stale" : "";
+					return `${branch.id} · ${branch.status}${stale} · ${branch.covers} · ${formatAge(now - branch.updatedAt)} · review=${last?.review ?? "none"}${formatBranchActivity(branch, agents, now)}`;
+				}),
+			],
 		);
 	}
 
@@ -411,21 +475,15 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		}
 		let stopped = 0;
 		for (const branch of Object.values(state.branches).filter(isLive)) {
-			if (branch.spawn !== undefined) {
-				try {
-					await host.agents.kill(branch.spawn.agentId);
-				} catch (error) {
-					host.ui.notify(
-						`Could not kill ${branch.spawn.agentId}: ${error instanceof Error ? error.message : String(error)}`,
-						"warning",
-					);
-				}
+			const result = await tools.execute(
+				"cancel",
+				{ id: branch.id, reason: "stopped by chair" },
+				mainCall(),
+			);
+			if (result.isError) {
+				host.ui.notify(result.content, "warning");
+				continue;
 			}
-			const now = host.now();
-			campaign.append({
-				type: "attempt",
-				branch: closeBlockedBranch(branch, now, "stopped by chair"),
-			});
 			stopped += 1;
 		}
 		host.ui.notify(`Ariadne stopped ${stopped} live branch(es).`, "info");
@@ -578,7 +636,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		const path = writeTarget(input);
 		const observer = state.autonomy === "observer";
 		if (observer) {
-			if (toolName === "contract" || toolName === "open_branch" || toolName === "open_wave" || toolName === "task") {
+			if (OBSERVER_BLOCKED_TOOLS[toolName] === true) {
 				return { block: true, reason: "OBSERVER_BLOCKED: observer autonomy reports only." };
 			}
 			if (toolName === "write" && (path.startsWith("agent://") || /^proc:\/\/[^/]+\/kill\/?$/.test(path))) {
@@ -615,16 +673,30 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			if (!approved) return { block: true, reason: "CHAIR_DENIED: the chair declined the contract." };
 		}
 		const lspAction = typeof input["action"] === "string" ? input["action"] : "";
+		const approval = host.getToolApproval(toolName);
+		const writeApproved = approval === "write" || approval === "exec";
+		const allowlisted =
+			approval === undefined && config.readOnlyTools?.includes(toolName) === true;
+		const readAllowed =
+			!writeApproved &&
+			(toolName === "task" ||
+				READ_SAFE_TOOLS[toolName] === true ||
+				approval === "read" ||
+				allowlisted);
 		const blocked =
 			BLOCKED_TOOLS[toolName] === true ||
 			(toolName === "lsp" && !host.lspReadOnlyActions.has(lspAction)) ||
-			(toolName === "write" && !isAllowedWrite(path));
+			(toolName === "write" && !isAllowedWrite(path)) ||
+			(toolName !== "lsp" && toolName !== "write" && !readAllowed);
 		if (blocked) {
 			if (consumeOverride(toolName, input)) return undefined;
-			return {
-				block: true,
-				reason: `POLICY_BLOCKED: ${actionName(toolName, input)} is reserved for workers; the chair can use /ariadne override <action>.`,
-			};
+			const label = actionName(toolName, input);
+			const reason = writeApproved
+				? `POLICY_BLOCKED: ${label} has ${approval} approval and is reserved for workers; the chair can use /ariadne override <action>.`
+				: BLOCKED_TOOLS[toolName] === true || toolName === "lsp" || toolName === "write"
+					? `POLICY_BLOCKED: ${label} is reserved for workers; the chair can use /ariadne override <action>.`
+					: `POLICY_BLOCKED: ${label} has no read approval; add it to readOnlyTools or use /ariadne override <action>.`;
+			return { block: true, reason };
 		}
 		return undefined;
 	});
@@ -676,11 +748,16 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				);
 			}
 			const attempts = usage === undefined ? branch.attempts : attachUsageToLastAttempt(branch, usage);
+			const claim =
+				branch.claim === undefined
+					? newClaim(host.newId(), now, config.staleAfterMs, actual)
+					: renewClaim(branch.claim, now, config.staleAfterMs, actual);
 			const next: Branch = {
 				...branch,
-				status: "active",
+				status: "running",
 				updatedAt: now,
-				leaseUntil: config.staleAfterMs === undefined ? 0 : now + config.staleAfterMs,
+				leaseUntil: claim.expiresAt,
+				claim,
 				attempts,
 				...(draft === undefined ? {} : { draft }),
 				spawn: {
@@ -743,6 +820,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	});
 	host.on("session_shutdown", event => {
 		if (event.agent.kind !== "main") return;
+		patrol.stop();
 		cancelReclaimTimer();
 		host.ui.setStatus("ariadne", undefined);
 		host.ui.setWidget("ariadne", undefined);

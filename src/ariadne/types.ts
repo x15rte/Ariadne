@@ -13,6 +13,10 @@ export interface AgentLiveness {
 	status: "running" | "idle" | "parked" | "aborted";
 	running?: boolean;
 	parentId?: string;
+	/** Latest work item or tool the agent reported, when the host exposes it. */
+	activity?: string;
+	/** Host timestamp in milliseconds of the latest reported activity. */
+	lastActivity?: number;
 }
 
 export interface SessionEntryLike {

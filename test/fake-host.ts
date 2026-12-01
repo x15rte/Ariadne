@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { createReadStream, statSync } from "node:fs";
+import { createReadStream, readdirSync, statSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import type { AriadneConfig } from "../src/ariadne/config";
 import type {
 	AgentIdentity,
@@ -18,6 +18,7 @@ import type {
 	AriadneSchemaBuilder,
 	AriadneTool,
 	CommandContext,
+	SendUserMessageOptions,
 	SessionEntryLike,
 	ToolResult,
 } from "../src/ariadne/host";
@@ -65,6 +66,7 @@ export class FakeHost implements AriadneHost {
 	readonly status = new Map<string, string>();
 	readonly widgets = new Map<string, string[]>();
 	readonly sentUserMessages: string[] = [];
+	readonly sentUserMessageAttributions: ("agent" | "user")[] = [];
 	readonly sentMessages: AriadneMessage[] = [];
 	readonly deliveries: { agentId: string; text: string }[] = [];
 	readonly kills: string[] = [];
@@ -111,6 +113,7 @@ export class FakeHost implements AriadneHost {
 	#hashFailure: string | undefined;
 	#confirmResult = true;
 	#overlayAvailable = true;
+	#directorBusy = false;
 	cancelNextNewSession = false;
 
 	constructor(options?: FakeHostOptions);
@@ -161,8 +164,36 @@ export class FakeHost implements AriadneHost {
 		this.fs = {
 			stat: path => {
 				const stats = statSync(this.#resolvePath(path), { throwIfNoEntry: false });
-				if (stats === undefined) return { exists: false, isFile: false, size: 0 };
-				return { exists: true, isFile: stats.isFile(), size: stats.size };
+				if (stats === undefined) {
+					return { exists: false, isFile: false, isDirectory: false, size: 0, mtimeMs: 0 };
+				}
+				return {
+					exists: true,
+					isFile: stats.isFile(),
+					isDirectory: stats.isDirectory(),
+					size: stats.size,
+					mtimeMs: stats.mtimeMs,
+				};
+			},
+			list: path => {
+				const root = this.#resolvePath(path);
+				const info = statSync(root, { throwIfNoEntry: false });
+				if (info === undefined || !info.isDirectory()) return [];
+				const found: string[] = [];
+				const walk = (directory: string): void => {
+					const entries = readdirSync(directory, { withFileTypes: true });
+					for (const entry of entries) {
+						const absolute = resolve(directory, entry.name);
+						if (entry.isDirectory()) {
+							found.push(relative(this.#cwd, absolute).replaceAll("\\", "/"));
+							walk(absolute);
+						} else if (entry.isFile()) {
+							found.push(relative(this.#cwd, absolute).replaceAll("\\", "/"));
+						}
+					}
+				};
+				walk(root);
+				return found.sort((a, b) => a.localeCompare(b));
 			},
 			hash: async path => {
 				if (this.#hashFailure !== undefined) throw new Error(this.#hashFailure);
@@ -213,6 +244,10 @@ export class FakeHost implements AriadneHost {
 
 	getAllTools(): string[] {
 		return [...this.#allTools];
+	}
+
+	getToolApproval(name: string): "read" | "write" | "exec" | undefined {
+		return this.tools.get(name)?.approval;
 	}
 
 	getActiveTools(): string[] {
@@ -266,6 +301,15 @@ export class FakeHost implements AriadneHost {
 
 	now(): number {
 		return this.#now;
+	}
+
+	isIdle(): boolean {
+		return !this.#directorBusy;
+	}
+
+	/** Persistent: marks the main director busy or idle, as omp would while a turn runs. */
+	setDirectorBusy(busy: boolean): void {
+		this.#directorBusy = busy;
 	}
 
 	setInterval(callback: () => void, ms: number): () => void {
@@ -388,8 +432,9 @@ export class FakeHost implements AriadneHost {
 		this.sentMessages.push(message);
 	}
 
-	async sendUserMessage(text: string): Promise<void> {
+	async sendUserMessage(text: string, options?: SendUserMessageOptions): Promise<void> {
 		this.sentUserMessages.push(text);
+		this.sentUserMessageAttributions.push(options?.attribution ?? "user");
 	}
 
 	async sendToAgent(agentId: string, text: string): Promise<{ ok: boolean; message: string }> {

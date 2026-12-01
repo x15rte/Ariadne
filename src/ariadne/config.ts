@@ -25,6 +25,13 @@ export interface AriadneConfig {
 	defaultTier?: Tier;
 	/** Named host worker-isolation preset for task dispatch; not a sandbox. */
 	isolationPreset?: string;
+	/** Extra tool names the director may call without approval metadata. */
+	readOnlyTools?: string[];
+	maxParallelPerKey: number;
+	patrolIntervalMs: number;
+	crosscheckWindowMs?: number;
+	effortMs?: number;
+	checkpointEveryMs?: number;
 }
 
 export const DEFAULT_CONFIG: AriadneConfig = {
@@ -38,6 +45,8 @@ export const DEFAULT_CONFIG: AriadneConfig = {
 	boardSnapshot: false,
 	compactionDigest: true,
 	lessons: false,
+	maxParallelPerKey: 2,
+	patrolIntervalMs: 600000,
 };
 
 const POSITIVE_INT_FIELDS = [
@@ -53,6 +62,9 @@ const POSITIVE_INT_FIELDS = [
 	"evidenceMaxBytes",
 	"evidenceTtlMs",
 	"briefMaxTokens",
+	"crosscheckWindowMs",
+	"effortMs",
+	"checkpointEveryMs",
 ] as const;
 
 export function sanitizeConfig(raw: unknown): Partial<AriadneConfig> {
@@ -69,11 +81,30 @@ export function sanitizeConfig(raw: unknown): Partial<AriadneConfig> {
 		const value = input[field];
 		if (typeof value === "number" && Number.isInteger(value) && value > 0) result[field] = value;
 	}
+	const maxParallelPerKey = input["maxParallelPerKey"];
+	if (typeof maxParallelPerKey === "number" && Number.isInteger(maxParallelPerKey) && maxParallelPerKey >= 0) {
+		result.maxParallelPerKey = maxParallelPerKey;
+	}
+	const patrolIntervalMs = input["patrolIntervalMs"];
+	if (typeof patrolIntervalMs === "number" && Number.isInteger(patrolIntervalMs) && patrolIntervalMs >= 0) {
+		result.patrolIntervalMs = patrolIntervalMs === 0 ? 0 : Math.max(60000, patrolIntervalMs);
+	}
 	const artifactRoot = input["artifactRoot"];
 	if (typeof artifactRoot === "string" && artifactRoot.trim() !== "") result.artifactRoot = artifactRoot;
 	const isolationPreset = input["isolationPreset"];
 	if (typeof isolationPreset === "string" && isolationPreset.trim() !== "") {
 		result.isolationPreset = isolationPreset.trim();
+	}
+	const readOnlyTools = input["readOnlyTools"];
+	if (Array.isArray(readOnlyTools)) {
+		result.readOnlyTools = [
+			...new Set(
+				readOnlyTools
+					.filter((name): name is string => typeof name === "string")
+					.map(name => name.trim())
+					.filter(name => name !== ""),
+			),
+		];
 	}
 	if (typeof input["sealReport"] === "boolean") result.sealReport = input["sealReport"];
 	if (typeof input["boardSnapshot"] === "boolean") result.boardSnapshot = input["boardSnapshot"];

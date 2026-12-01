@@ -1,13 +1,36 @@
 import type { AriadneConfig, Autonomy, Tier } from "./config";
-import type { SessionEntryLike } from "./types";
+import type { AgentLiveness, SessionEntryLike } from "./types";
 
 export const EVENT_CUSTOM_TYPE = "dev.ariadne.event";
-export const EVENT_VERSION = 2;
+export const EVENT_VERSION = 3;
 
 export type BranchRole = "recon" | "explore" | "verify" | "report" | "custom";
-export type BranchStatus = "open" | "active" | "covered" | "refuted" | "blocked" | "exhausted" | "paused";
-export type AttemptOutcome = "progress" | "covered" | "refuted" | "blocked" | "exhausted" | "paused";
+export type BranchStatus =
+	| "open"
+	| "running"
+	| "checkpointed"
+	| "covered"
+	| "refuted"
+	| "blocked"
+	| "exhausted"
+	| "paused"
+	| "canceled"
+	| "crosscheck";
+export type AttemptOutcome =
+	| "progress"
+	| "covered"
+	| "refuted"
+	| "blocked"
+	| "exhausted"
+	| "paused"
+	| "canceled"
+	| "crosscheck";
 export type ReviewVerdict = "thin" | "solid";
+
+export type IntentStatus = "open" | "claimed" | "waiting" | "resolved" | "retired";
+export type IntentProvenance = "fact" | "hint" | "director";
+export type ObservationStatus = "open" | "promoted" | "retired";
+export type CrosscheckAgreement = "agree" | "conflict" | "unknown";
 
 export interface CoverageKey {
 	id: string;
@@ -32,16 +55,35 @@ export interface Contract {
 	at: number;
 }
 
+export interface EvidenceAssertion {
+	exitCode?: number;
+	stdout?: string;
+	stderr?: string;
+}
+
+export interface EvidenceCheck {
+	expect: EvidenceAssertion;
+	observed: EvidenceAssertion;
+}
+
 export interface Evidence {
-	kind: "path" | "command";
+	kind: "path" | "command" | "manifest";
 	value: string;
 	sha256?: string;
 	note?: string;
+	check?: EvidenceCheck;
+}
+
+/** The recorded activity a Fact was produced by; a Fact without it is context, not proof. */
+export interface FactProvenance {
+	branchId: string;
+	attemptAt: number;
 }
 
 export interface Fact {
 	text: string;
 	evidence: Evidence[];
+	provenance?: FactProvenance;
 }
 
 export interface UsageRecord {
@@ -111,6 +153,79 @@ export interface Branch {
 	disposition?: string;
 	verified: boolean;
 	pausedReason?: string;
+	intentId?: string;
+	claim?: Claim;
+	checkpoint?: Checkpoint;
+	crosscheck?: Crosscheck;
+	effortMs?: number;
+	checkpointEveryMs?: number;
+	cancelReason?: string;
+}
+
+export interface Intent {
+	id: string;
+	key?: string;
+	scope: string;
+	angle: string;
+	provenance: IntentProvenance;
+	parentId?: string;
+	status: IntentStatus;
+	reason?: string;
+	revisit?: string;
+	createdAt: number;
+	updatedAt: number;
+	branchId?: string;
+}
+
+export interface ObservedItem {
+	id: string;
+	text: string;
+	branchId: string;
+	attemptAt: number;
+	status: ObservationStatus;
+	intentId?: string;
+	reason?: string;
+}
+
+export interface Claim {
+	token: string;
+	ownerAgentId?: string;
+	acquiredAt: number;
+	renewedAt: number;
+	expiresAt: number;
+	lostAt?: number;
+	reason?: string;
+}
+
+export interface Checkpoint {
+	at: number;
+	stage: string;
+	stageChangedAt: number;
+	evidence: Evidence[];
+	facts: Fact[];
+	nextStep: string;
+}
+
+export interface Crosscheck {
+	at: number;
+	siblingBranchId?: string;
+	agreement: CrosscheckAgreement;
+	evidence: Evidence[];
+	note?: string;
+}
+
+export interface Cancel {
+	at: number;
+	reason: string;
+	agentId?: string;
+}
+
+export interface Resume {
+	at: number;
+	intentId: string;
+	fromBranchId: string;
+	toBranchId: string;
+	checkpointPath?: string;
 }
 
 export interface Hint {
@@ -160,7 +275,7 @@ export interface SealReceipt {
 }
 
 export interface AriadneState {
-	v: 2;
+	v: 3;
 	campaignId: string;
 	sessionId: string;
 	directorAgentId: string;
@@ -171,6 +286,8 @@ export interface AriadneState {
 	retiredKeys: string[];
 	retired: RetiredKey[];
 	branches: Record<string, Branch>;
+	intents: Record<string, Intent>;
+	observations: ObservedItem[];
 	hints: Hint[];
 	steers: Steer[];
 	overrides: Override[];
@@ -185,7 +302,7 @@ export interface AriadneState {
 }
 
 export interface EventEnvelope {
-	v: 2;
+	v: 3;
 	campaignId: string;
 	seq: number;
 	at: number;
@@ -208,6 +325,7 @@ export interface ContractEventInput {
 export interface OpenEventInput {
 	type: "open";
 	branch: Branch;
+	intent?: Intent;
 }
 
 export interface SpawnEventInput {
@@ -218,6 +336,12 @@ export interface SpawnEventInput {
 export interface AttemptEventInput {
 	type: "attempt";
 	branch: Branch;
+	intent?: Intent;
+}
+
+export interface ObservationEventInput {
+	type: "observation";
+	observations: ObservedItem[];
 }
 
 export interface VerifyEventInput {
@@ -250,18 +374,65 @@ export interface ReceiptEventInput {
 	receipt: SealReceipt;
 }
 
+export interface IntentEventInput {
+	type: "intent";
+	intent: Intent;
+}
+
+export interface ClaimEventInput {
+	type: "claim";
+	intent?: Intent;
+	branch: Branch;
+	claim: Claim;
+}
+
+export interface CheckpointEventInput {
+	type: "checkpoint";
+	intent?: Intent;
+	branch: Branch;
+	checkpoint: Checkpoint;
+}
+
+export interface CrosscheckEventInput {
+	type: "crosscheck";
+	intent?: Intent;
+	branch: Branch;
+	crosscheck: Crosscheck;
+}
+
+export interface CancelEventInput {
+	type: "cancel";
+	intent?: Intent;
+	branch: Branch;
+	cancel: Cancel;
+}
+
+export interface ResumeEventInput {
+	type: "resume";
+	intent: Intent;
+	branch: Branch;
+	resume: Resume;
+}
+
 export type AriadneEventInput =
 	| ModeEventInput
 	| ContractEventInput
 	| OpenEventInput
 	| SpawnEventInput
 	| AttemptEventInput
+	| ObservationEventInput
 	| VerifyEventInput
 	| HintEventInput
 	| SteerEventInput
 	| OverrideEventInput
 	| NoteEventInput
-	| ReceiptEventInput;
+	| ReceiptEventInput
+	| IntentEventInput
+	| ClaimEventInput
+	| CheckpointEventInput
+	| CrosscheckEventInput
+	| CancelEventInput
+	| ResumeEventInput;
 
 export type AriadneEvent =
 	| (ModeEventInput & EventEnvelope)
@@ -269,12 +440,19 @@ export type AriadneEvent =
 	| (OpenEventInput & EventEnvelope)
 	| (SpawnEventInput & EventEnvelope)
 	| (AttemptEventInput & EventEnvelope)
+	| (ObservationEventInput & EventEnvelope)
 	| (VerifyEventInput & EventEnvelope)
 	| (HintEventInput & EventEnvelope)
 	| (SteerEventInput & EventEnvelope)
 	| (OverrideEventInput & EventEnvelope)
 	| (NoteEventInput & EventEnvelope)
-	| (ReceiptEventInput & EventEnvelope);
+	| (ReceiptEventInput & EventEnvelope)
+	| (IntentEventInput & EventEnvelope)
+	| (ClaimEventInput & EventEnvelope)
+	| (CheckpointEventInput & EventEnvelope)
+	| (CrosscheckEventInput & EventEnvelope)
+	| (CancelEventInput & EventEnvelope)
+	| (ResumeEventInput & EventEnvelope);
 
 export interface InitialStateInput {
 	campaignId: string;
@@ -305,6 +483,8 @@ export function initialState(input: InitialStateInput): AriadneState {
 		retiredKeys: [],
 		retired: [],
 		branches: {},
+		intents: {},
+		observations: [],
 		hints: [],
 		steers: [],
 		overrides: [],
@@ -327,6 +507,31 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 		updatedAt: event.at,
 	};
 
+	function upsertIntent(intent: Intent | undefined): Record<string, Intent> {
+		if (intent === undefined) return state.intents;
+		return { ...state.intents, [intent.id]: intent };
+	}
+
+	function upsertBranch(intent: Intent | undefined, branch: Branch): AriadneState {
+		return {
+			...next,
+			intents: upsertIntent(intent),
+			branches: { ...state.branches, [branch.id]: branch },
+		};
+	}
+
+	function upsertObservations(items: readonly ObservedItem[]): ObservedItem[] {
+		let merged = state.observations;
+		for (const item of items) {
+			const index = merged.findIndex(existing => existing.id === item.id);
+			merged =
+				index === -1
+					? [...merged, item]
+					: merged.map((existing, position) => (position === index ? item : existing));
+		}
+		return merged;
+	}
+
 	switch (event.type) {
 		case "mode":
 			return { ...next, mode: event.mode, autonomy: event.autonomy };
@@ -348,10 +553,55 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 			};
 		}
 		case "open":
+			return upsertBranch(event.intent, event.branch);
+		case "attempt": {
+			const intents: Record<string, Intent> = {
+				...state.intents,
+				...(event.intent === undefined ? {} : { [event.intent.id]: event.intent }),
+			};
+			const branch = event.branch;
+			if (!isLive(branch) && branch.intentId !== undefined) {
+				const intent = intents[branch.intentId];
+				if (intent !== undefined && (intent.status === "claimed" || intent.status === "open")) {
+					intents[branch.intentId] = {
+						...intent,
+						status: "resolved",
+						updatedAt: event.at,
+						branchId: branch.id,
+					};
+				}
+			}
+			return { ...next, intents, branches: { ...state.branches, [branch.id]: branch } };
+		}
 		case "spawn":
-		case "attempt":
 		case "verify":
 			return { ...next, branches: { ...state.branches, [event.branch.id]: event.branch } };
+		case "observation":
+			return { ...next, observations: upsertObservations(event.observations) };
+		case "intent":
+			return { ...next, intents: upsertIntent(event.intent) };
+		case "claim":
+			return upsertBranch(event.intent, { ...event.branch, claim: event.claim });
+		case "checkpoint":
+			return upsertBranch(event.intent, { ...event.branch, checkpoint: event.checkpoint });
+		case "crosscheck":
+			return upsertBranch(event.intent, { ...event.branch, crosscheck: event.crosscheck });
+		case "cancel": {
+			const branch: Branch = {
+				...event.branch,
+				status: "canceled",
+				leaseUntil: 0,
+				cancelReason: event.cancel.reason,
+			};
+			delete branch.claim;
+			return upsertBranch(event.intent, branch);
+		}
+		case "resume":
+			return upsertBranch(event.intent, {
+				...event.branch,
+				intentId: event.branch.intentId ?? event.resume.intentId,
+				parentId: event.branch.parentId ?? event.resume.fromBranchId,
+			});
 		case "hint":
 			return { ...next, hints: [...state.hints, event.hint] };
 		case "steer":
@@ -376,7 +626,11 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 }
 
 export function isLive(branch: Branch): boolean {
-	return branch.status === "open" || branch.status === "active";
+	return (
+		branch.status === "open" ||
+		branch.status === "running" ||
+		branch.status === "checkpointed"
+	);
 }
 
 export function isTerminal(branch: Branch): boolean {
@@ -387,11 +641,55 @@ export function isVerified(branch: Branch): boolean {
 	return branch.status === "covered" && branch.verified;
 }
 
+/** A claim's lease ends after staleAfterMs; 0 means it never expires on its own. */
+export function claimExpiry(now: number, staleAfterMs: number | undefined): number {
+	return staleAfterMs === undefined ? 0 : now + staleAfterMs;
+}
+
+export function newClaim(
+	token: string,
+	now: number,
+	staleAfterMs: number | undefined,
+	ownerAgentId?: string,
+): Claim {
+	return {
+		token,
+		...(ownerAgentId === undefined ? {} : { ownerAgentId }),
+		acquiredAt: now,
+		renewedAt: now,
+		expiresAt: claimExpiry(now, staleAfterMs),
+	};
+}
+
+export function renewClaim(
+	claim: Claim,
+	now: number,
+	staleAfterMs: number | undefined,
+	ownerAgentId?: string,
+): Claim {
+	const { lostAt: _lostAt, reason: _reason, ...rest } = claim;
+	return {
+		...rest,
+		...(ownerAgentId === undefined ? {} : { ownerAgentId }),
+		renewedAt: now,
+		expiresAt: claimExpiry(now, staleAfterMs),
+	};
+}
+
+export function isClaimExpired(claim: Claim, now: number): boolean {
+	return claim.expiresAt > 0 && now > claim.expiresAt;
+}
+
+export function lostClaim(claim: Claim, now: number, reason: string): Claim {
+	return { ...claim, expiresAt: 0, lostAt: now, reason };
+}
+
 export interface ReplayOptions {
 	sessionId: string;
 	directorAgentId: string;
 	autonomy: Autonomy;
 	now: number;
+	agents?: readonly AgentLiveness[];
 }
 
 export interface ReplayResult {
@@ -400,7 +698,7 @@ export interface ReplayResult {
 	corruption?: string;
 }
 
-const READABLE_VERSIONS: Record<number, true> = { 1: true, [EVENT_VERSION]: true };
+const READABLE_VERSIONS: Record<number, true> = { 1: true, 2: true, [EVENT_VERSION]: true };
 
 const EVENT_TYPES: Record<string, true> = {
 	mode: true,
@@ -408,13 +706,203 @@ const EVENT_TYPES: Record<string, true> = {
 	open: true,
 	spawn: true,
 	attempt: true,
+	observation: true,
 	verify: true,
 	hint: true,
 	steer: true,
 	override: true,
 	note: true,
 	receipt: true,
+	intent: true,
+	claim: true,
+	checkpoint: true,
+	crosscheck: true,
+	cancel: true,
+	resume: true,
 };
+
+function objectRecord(value: unknown): Record<string, unknown> | undefined {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+	return value as Record<string, unknown>;
+}
+
+function isBranchRecord(value: unknown): boolean {
+	const branch = objectRecord(value);
+	return (
+		branch !== undefined &&
+		typeof branch["id"] === "string" &&
+		typeof branch["status"] === "string" &&
+		Array.isArray(branch["attempts"]) &&
+		Array.isArray(branch["evidence"])
+	);
+}
+
+function isIntentRecord(value: unknown): boolean {
+	const intent = objectRecord(value);
+	if (intent === undefined) return false;
+	if (
+		typeof intent["id"] !== "string" ||
+		typeof intent["scope"] !== "string" ||
+		typeof intent["provenance"] !== "string" ||
+		typeof intent["status"] !== "string" ||
+		typeof intent["createdAt"] !== "number" ||
+		typeof intent["updatedAt"] !== "number"
+	) {
+		return false;
+	}
+	if (intent["key"] !== undefined && typeof intent["key"] !== "string") return false;
+	if (intent["angle"] !== undefined && typeof intent["angle"] !== "string") return false;
+	if (intent["branchId"] !== undefined && typeof intent["branchId"] !== "string") return false;
+	return true;
+}
+
+function isObservationRecord(value: unknown): boolean {
+	const item = objectRecord(value);
+	if (item === undefined) return false;
+	return (
+		typeof item["id"] === "string" &&
+		typeof item["text"] === "string" &&
+		typeof item["branchId"] === "string" &&
+		typeof item["attemptAt"] === "number" &&
+		typeof item["status"] === "string"
+	);
+}
+
+function isClaimRecord(value: unknown): boolean {
+	const claim = objectRecord(value);
+	return (
+		claim !== undefined &&
+		typeof claim["token"] === "string" &&
+		typeof claim["acquiredAt"] === "number" &&
+		typeof claim["renewedAt"] === "number" &&
+		typeof claim["expiresAt"] === "number"
+	);
+}
+
+function isCheckpointRecord(value: unknown): boolean {
+	const checkpoint = objectRecord(value);
+	return (
+		checkpoint !== undefined &&
+		typeof checkpoint["at"] === "number" &&
+		typeof checkpoint["stage"] === "string" &&
+		typeof checkpoint["stageChangedAt"] === "number" &&
+		Array.isArray(checkpoint["evidence"]) &&
+		Array.isArray(checkpoint["facts"]) &&
+		typeof checkpoint["nextStep"] === "string"
+	);
+}
+
+function isCrosscheckRecord(value: unknown): boolean {
+	const crosscheck = objectRecord(value);
+	if (crosscheck === undefined || typeof crosscheck["at"] !== "number" || !Array.isArray(crosscheck["evidence"])) {
+		return false;
+	}
+	const agreement = crosscheck["agreement"];
+	return agreement === "agree" || agreement === "conflict" || agreement === "unknown";
+}
+
+function isCancelRecord(value: unknown): boolean {
+	const cancel = objectRecord(value);
+	return cancel !== undefined && typeof cancel["at"] === "number" && typeof cancel["reason"] === "string";
+}
+
+function isResumeRecord(value: unknown): boolean {
+	const resume = objectRecord(value);
+	return (
+		resume !== undefined &&
+		typeof resume["at"] === "number" &&
+		typeof resume["intentId"] === "string" &&
+		typeof resume["fromBranchId"] === "string" &&
+		typeof resume["toBranchId"] === "string"
+	);
+}
+
+const BRANCH_EVENT_TYPES: Record<string, true> = {
+	open: true,
+	spawn: true,
+	attempt: true,
+	verify: true,
+	claim: true,
+	checkpoint: true,
+	crosscheck: true,
+	cancel: true,
+	resume: true,
+};
+
+function eventBranchId(event: AriadneEvent): string | undefined {
+	switch (event.type) {
+		case "open":
+		case "spawn":
+		case "attempt":
+		case "verify":
+		case "claim":
+		case "checkpoint":
+		case "crosscheck":
+		case "cancel":
+		case "resume":
+			return event.branch.id;
+		default:
+			return undefined;
+	}
+}
+
+/** A v1/v2 Branch record may still carry the retired `active` status. */
+interface LegacyBranch extends Omit<Branch, "status"> {
+	status: BranchStatus | "active";
+}
+
+function legacyActiveStatus(
+	branch: Omit<Branch, "status">,
+	agents: readonly AgentLiveness[] | undefined,
+): BranchStatus {
+	const last = branch.attempts.at(-1);
+	if (last !== undefined && (last.outcome === "progress" || last.outcome === "paused")) return "checkpointed";
+	if (agents !== undefined) {
+		const agentId = branch.spawn?.agentId;
+		if (agentId !== undefined) {
+			const agent = agents.find(item => item.id === agentId);
+			if (agent !== undefined && agent.status === "running" && agent.running !== false) return "running";
+		}
+	}
+	return "checkpointed";
+}
+
+function syntheticIntent(branch: Branch): Intent {
+	return {
+		id: `legacy-${branch.id}`,
+		key: branch.covers,
+		scope: branch.scope,
+		angle: branch.angle,
+		provenance: "director",
+		status: isLive(branch) ? "claimed" : "resolved",
+		createdAt: branch.createdAt,
+		updatedAt: branch.updatedAt,
+		branchId: branch.id,
+	};
+}
+
+function migrateLegacyState(
+	state: AriadneState,
+	branchIds: ReadonlySet<string>,
+	agents: readonly AgentLiveness[] | undefined,
+): AriadneState {
+	let branches = state.branches;
+	let intents = state.intents;
+	for (const id of branchIds) {
+		const existing = branches[id];
+		if (existing === undefined) continue;
+		const legacy: LegacyBranch = existing;
+		const status = legacy.status === "active" ? legacyActiveStatus(legacy, agents) : legacy.status;
+		const migrated: Branch = { ...existing, status };
+		if (migrated.intentId === undefined) {
+			const intent = syntheticIntent(migrated);
+			migrated.intentId = intent.id;
+			intents = { ...intents, [intent.id]: intent };
+		}
+		branches = { ...branches, [id]: migrated };
+	}
+	return { ...state, branches, intents };
+}
 
 function isEvent(value: unknown): value is AriadneEvent {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
@@ -426,21 +914,21 @@ function isEvent(value: unknown): value is AriadneEvent {
 	const type = record["type"];
 	if (typeof type !== "string" || EVENT_TYPES[type] !== true) return false;
 	if (typeof record["sessionId"] !== "string" || typeof record["directorAgentId"] !== "string") return false;
-	if (type === "open" || type === "spawn" || type === "attempt" || type === "verify") {
-		const branch =
-			typeof record["branch"] === "object" && record["branch"] !== null
-				? (record["branch"] as Record<string, unknown>)
-				: undefined;
-		if (
-			branch === undefined ||
-			typeof branch["id"] !== "string" ||
-			typeof branch["status"] !== "string" ||
-			!Array.isArray(branch["attempts"]) ||
-			!Array.isArray(branch["evidence"])
-		) {
-			return false;
+	if (BRANCH_EVENT_TYPES[type] === true && !isBranchRecord(record["branch"])) return false;
+	if ((type === "intent" || type === "resume") && !isIntentRecord(record["intent"])) return false;
+	if (record["intent"] !== undefined && !isIntentRecord(record["intent"])) return false;
+	if (type === "claim" && !isClaimRecord(record["claim"])) return false;
+	if (type === "observation") {
+		const items = record["observations"];
+		if (!Array.isArray(items)) return false;
+		for (const item of items) {
+			if (!isObservationRecord(item)) return false;
 		}
 	}
+	if (type === "checkpoint" && !isCheckpointRecord(record["checkpoint"])) return false;
+	if (type === "crosscheck" && !isCrosscheckRecord(record["crosscheck"])) return false;
+	if (type === "cancel" && !isCancelRecord(record["cancel"])) return false;
+	if (type === "resume" && !isResumeRecord(record["resume"])) return false;
 	if (type === "receipt") {
 		const receipt =
 			typeof record["receipt"] === "object" && record["receipt"] !== null
@@ -477,6 +965,7 @@ function isEvent(value: unknown): value is AriadneEvent {
 export function replayEvents(entries: readonly SessionEntryLike[], options: ReplayOptions): ReplayResult {
 	const warnings: string[] = [];
 	const valid: AriadneEvent[] = [];
+	const legacyEvents: AriadneEvent[] = [];
 	for (const entry of entries) {
 		if (entry.customType !== EVENT_CUSTOM_TYPE) continue;
 		const data = entry.data;
@@ -500,6 +989,9 @@ export function replayEvents(entries: readonly SessionEntryLike[], options: Repl
 			warnings.push("Skipped a malformed Ariadne event.");
 			continue;
 		}
+		if (version !== EVENT_VERSION) {
+			legacyEvents.push(candidate);
+		}
 		valid.push(candidate);
 	}
 
@@ -518,6 +1010,12 @@ export function replayEvents(entries: readonly SessionEntryLike[], options: Repl
 
 	const campaignId = valid[valid.length - 1]?.campaignId ?? "";
 	const campaignEvents = valid.filter(event => event.campaignId === campaignId);
+	const legacyBranchIds = new Set<string>();
+	for (const event of legacyEvents) {
+		if (event.campaignId !== campaignId) continue;
+		const branchId = eventBranchId(event);
+		if (branchId !== undefined) legacyBranchIds.add(branchId);
+	}
 	const ordered = campaignEvents
 		.map((event, index) => ({ event, index }))
 		.sort((a, b) => a.event.seq - b.event.seq || a.index - b.index);
@@ -530,6 +1028,7 @@ export function replayEvents(entries: readonly SessionEntryLike[], options: Repl
 		if (previous !== undefined) {
 			if (JSON.stringify(previous) !== JSON.stringify(event)) {
 				corruption = `Conflicting events at seq ${event.seq}.`;
+				warnings.push(corruption);
 			}
 			continue;
 		}
@@ -550,6 +1049,9 @@ export function replayEvents(entries: readonly SessionEntryLike[], options: Repl
 		} catch {
 			corruption = `Malformed event at seq ${event.seq}.`;
 		}
+	}
+	if (legacyBranchIds.size > 0) {
+		state = migrateLegacyState(state, legacyBranchIds, options.agents);
 	}
 	state = {
 		...state,
@@ -624,10 +1126,6 @@ function validateConstraints(constraints: unknown): string[] {
 	);
 }
 
-function sameStrings(a: readonly string[], b: readonly string[]): boolean {
-	return a.length === b.length && a.every((value, index) => value === b[index]);
-}
-
 function budgetDecrease(oldBudget: Budget | undefined, nextBudget: Budget | undefined): boolean {
 	for (const field of ["maxBranches", "maxAttemptsPerKey", "maxWallClockMs"] as const) {
 		const oldValue = oldBudget?.[field];
@@ -694,7 +1192,7 @@ export function validateContract(
 	}
 
 	const retiredIds = new Set(state.retiredKeys);
-	let structural = false;
+	let destructive = false;
 	const oldById = new Map(state.contract.covers.map(key => [key.id, key]));
 	for (const key of covers) {
 		if (retiredIds.has(key.id)) throw new AriadneError("KEY_RETIRED", `Coverage key ${key.id} is retired.`);
@@ -703,7 +1201,7 @@ export function validateContract(
 		if (old.description !== key.description) {
 			throw new AriadneError("KEY_DESCRIPTION_IMMUTABLE", `Key ${key.id} keeps its id and description.`);
 		}
-		if (old.required !== key.required) structural = true;
+		if (old.required !== key.required) destructive = true;
 	}
 	const retired: RetiredKey[] = [];
 	for (const old of state.contract.covers) {
@@ -722,17 +1220,20 @@ export function validateContract(
 			reason: draft.reason === undefined || draft.reason.trim() === "" ? "removed" : draft.reason.trim(),
 			at: now,
 		});
-		structural = true;
+		destructive = true;
 	}
 	if (!covers.some(key => key.required)) throw new AriadneError("NO_REQUIRED", "At least one key must be required.");
 
 	const constraints =
 		draft.constraints === undefined ? state.contract.constraints : validateConstraints(draft.constraints);
-	if (!sameStrings(constraints, state.contract.constraints)) structural = true;
+	if (state.contract.constraints.some(item => !constraints.includes(item))) destructive = true;
 	const nextBudget = draft.budget === undefined ? state.contract.budget : budget;
-	if (budgetDecrease(state.contract.budget, nextBudget)) structural = true;
-	if (structural && (hasRunningWorker || Object.values(state.branches).some(isLive))) {
-		throw new AriadneError("LIVE_WORK", "Structural contract changes require no live branch or running worker.");
+	if (budgetDecrease(state.contract.budget, nextBudget)) destructive = true;
+	if (destructive && (hasRunningWorker || Object.values(state.branches).some(isLive))) {
+		throw new AriadneError(
+			"LIVE_WORK",
+			"A destructive contract revision requires no live branch or running worker; add work additively.",
+		);
 	}
 
 	return {

@@ -6,7 +6,34 @@ export type { AgentIdentity, AgentLiveness, SessionEntryLike } from "./types";
 export interface StatLike {
 	exists: boolean;
 	isFile: boolean;
+	isDirectory: boolean;
 	size: number;
+	mtimeMs: number;
+}
+
+export interface SendUserMessageOptions {
+	attribution?: "agent" | "user";
+}
+
+export interface SubagentProgressEvent {
+	agent: AgentIdentity;
+	branchId?: string;
+	stage?: string;
+	text?: string;
+	at?: number;
+}
+
+export type SubagentLifecycleStatus =
+	| "started"
+	| "running"
+	| "idle"
+	| "parked"
+	| "completed"
+	| "failed"
+	| "aborted";
+
+export interface SubagentLifecycleEvent extends SubagentProgressEvent {
+	status: SubagentLifecycleStatus;
 }
 
 export interface CommandContext {
@@ -69,6 +96,8 @@ export interface AriadneHostEventMap {
 		isError: boolean;
 		toolCallId?: string;
 	};
+	subagent_progress: SubagentProgressEvent;
+	subagent_lifecycle: SubagentLifecycleEvent;
 	mode_changed: { state: { vibe: { status: "inactive" | "active" } } };
 	session_clear: { agent: AgentIdentity };
 	session_compacting: { agent: AgentIdentity };
@@ -86,6 +115,8 @@ export interface AriadneHostResultMap {
 	before_agent_start: { systemPrompt?: string[] } | void;
 	tool_call: { block?: boolean; reason?: string } | void;
 	tool_result: void;
+	subagent_progress: void;
+	subagent_lifecycle: void;
 	mode_changed: void;
 	session_clear: void;
 	session_compacting: { context?: string[] } | void;
@@ -113,6 +144,8 @@ export interface AriadneHostAgents {
 
 export interface AriadneHostFs {
 	stat(path: string): StatLike;
+	/** Recursively lists directories and regular files beneath path, cwd-relative and sorted. */
+	list(path: string): string[];
 	hash(path: string): Promise<string>;
 	read(path: string): Promise<string>;
 	write(path: string, content: string): Promise<void>;
@@ -134,6 +167,8 @@ export interface AriadneHost {
 	): void;
 	registerTool(tool: AriadneTool): void;
 	getAllTools(): string[];
+	/** Returns the declared approval of a tool known to the host; host built-ins may be unknown. */
+	getToolApproval(name: string): "read" | "write" | "exec" | undefined;
 	getActiveTools(): string[];
 	setActiveTools(names: string[]): Promise<void>;
 
@@ -159,6 +194,7 @@ export interface AriadneHost {
 	fs: AriadneHostFs;
 
 	sendMessage(message: AriadneMessage): void;
-	sendUserMessage(text: string): Promise<void>;
+	isIdle(): boolean;
+	sendUserMessage(text: string, options?: SendUserMessageOptions): Promise<void>;
 	sendToAgent(agentId: string, text: string): Promise<{ ok: boolean; message: string }>;
 }

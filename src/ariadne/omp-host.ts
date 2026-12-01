@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, statSync } from "node:fs";
+import { createReadStream, readdirSync, statSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { Tokenizer } from "@oh-my-pi/pi-agent-core";
 
 import { sanitizeConfig, type AriadneConfig } from "./config";
@@ -148,6 +148,8 @@ interface OmpAgentRef {
 	status: "running" | "idle" | "parked" | "aborted";
 	parentId?: string;
 	session: OmpAgentSessionHandle | null;
+	activity?: string;
+	lastActivity?: number;
 }
 
 interface OmpAgentRegistry {
@@ -198,6 +200,19 @@ interface OmpSessionCompactingEvent {
 	sessionId: string;
 }
 
+interface OmpSubagentEvent {
+	agent?: OmpAgentIdentity;
+	agentId?: string;
+	branchId?: string;
+	stage?: string;
+	text?: string;
+	at?: number;
+}
+
+interface OmpSubagentLifecycleEvent extends OmpSubagentEvent {
+	status: "started" | "running" | "idle" | "parked" | "completed" | "failed" | "aborted";
+}
+
 interface OmpEventMap {
 	session_start: unknown;
 	session_switch: OmpSessionSwitchEvent;
@@ -209,6 +224,8 @@ interface OmpEventMap {
 	before_agent_start: OmpBeforeAgentStartEvent;
 	tool_call: OmpToolCallEvent;
 	tool_result: OmpToolResultEvent;
+	subagent_progress: OmpSubagentEvent;
+	subagent_lifecycle: OmpSubagentLifecycleEvent;
 	mode_changed: OmpModeChangedEvent;
 }
 
@@ -223,6 +240,8 @@ interface OmpEventResultMap {
 	before_agent_start: { systemPrompt?: string[] } | undefined;
 	tool_call: { block?: boolean; reason?: string } | undefined;
 	tool_result: void;
+	subagent_progress: void;
+	subagent_lifecycle: void;
 	mode_changed: void;
 }
 
@@ -247,7 +266,7 @@ export interface OmpExtensionApi {
 	on<E extends keyof OmpEventMap>(event: E, handler: OmpExtensionHandler<E>): void;
 	appendEntry(customType: string, data?: unknown): void;
 	sendMessage(message: { customType: string; content: string; display?: boolean }): void;
-	sendUserMessage(text: string): Promise<void>;
+	sendUserMessage(text: string, options?: { attribution?: "agent" | "user" }): Promise<void>;
 }
 
 function toAgent(agent: OmpAgentIdentity): AgentIdentity {
@@ -273,8 +292,39 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 	let lastContext: OmpExtensionContext | undefined;
 	let tokenizer: Tokenizer | undefined;
 	let tokenizerModel: OmpModel | undefined;
+	const approvals = new Map<string, "read" | "write" | "exec">();
 
 	const currentCwd = (): string => lastContext?.cwd ?? process.cwd();
+
+	const subagentIdentity = (event: OmpSubagentEvent, ctx: OmpExtensionContext): AgentIdentity => {
+		if (event.agent !== undefined) return toAgent(event.agent);
+		if (event.agentId !== undefined) {
+			const ref = pi.pi.AgentRegistry.global().get(event.agentId);
+			if (ref !== undefined) {
+				return {
+					kind: ref.kind === "advisor" ? "sub" : ref.kind,
+					id: ref.id,
+					name: ref.displayName,
+					depth: 1,
+					...(ref.parentId === undefined ? {} : { parentId: ref.parentId }),
+				};
+			}
+			return { kind: "sub", id: event.agentId, name: event.agentId, depth: 1 };
+		}
+		return toAgent(ctx.agent);
+	};
+
+	const subagentFields = (event: OmpSubagentEvent): {
+		branchId?: string;
+		stage?: string;
+		text?: string;
+		at?: number;
+	} => ({
+		...(event.branchId === undefined ? {} : { branchId: event.branchId }),
+		...(event.stage === undefined ? {} : { stage: event.stage }),
+		...(event.text === undefined ? {} : { text: event.text }),
+		...(event.at === undefined ? {} : { at: event.at }),
+	});
 
 	const schema: AriadneSchemaBuilder = {
 		object: (shape) => pi.zod.object(shape),
@@ -333,13 +383,15 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 			});
 		},
 		registerTool(tool) {
+			const approval = tool.approval ?? "read";
+			approvals.set(tool.name, approval);
 			pi.registerTool({
 				name: tool.name,
 				label: tool.name,
 				description: tool.description,
 				parameters: tool.parameters,
 				defaultInactive: tool.defaultInactive ?? true,
-				approval: tool.approval ?? "read",
+				approval,
 				execute: async (toolCallId, params, signal, _onUpdate, ctx) => {
 					lastContext = ctx;
 					const result = await tool.execute(params as Record<string, unknown>, {
@@ -357,6 +409,9 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		},
 		getAllTools() {
 			return pi.getAllTools().map((tool) => tool.name);
+		},
+		getToolApproval(name) {
+			return approvals.get(name);
 		},
 		getActiveTools() {
 			return pi.getActiveTools();
@@ -473,6 +528,29 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 					});
 					return;
 				}
+				case "subagent_progress": {
+					const fn = handler as unknown as AriadneEventHandler<"subagent_progress">;
+					pi.on("subagent_progress", async (ompEvent, ctx) => {
+						lastContext = ctx;
+						await fn({
+							agent: subagentIdentity(ompEvent, ctx),
+							...subagentFields(ompEvent),
+						});
+					});
+					return;
+				}
+				case "subagent_lifecycle": {
+					const fn = handler as unknown as AriadneEventHandler<"subagent_lifecycle">;
+					pi.on("subagent_lifecycle", async (ompEvent, ctx) => {
+						lastContext = ctx;
+						await fn({
+							agent: subagentIdentity(ompEvent, ctx),
+							status: ompEvent.status,
+							...subagentFields(ompEvent),
+						});
+					});
+					return;
+				}
 				case "mode_changed": {
 					const fn = handler as unknown as AriadneEventHandler<"mode_changed">;
 					pi.on("mode_changed", async (ompEvent, ctx) => {
@@ -531,6 +609,11 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 				clearInterval(timer);
 			};
 		},
+		isIdle() {
+			const registry = pi.pi.AgentRegistry.global();
+			const main = registry.list().find((ref) => ref.kind === "main");
+			return main === undefined || !registry.isRunning(main);
+		},
 		newId() {
 			return randomUUID();
 		},
@@ -549,6 +632,8 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 					status: ref.status,
 					running: registry.isRunning(ref),
 					...(ref.parentId === undefined ? {} : { parentId: ref.parentId }),
+					...(ref.activity === undefined ? {} : { activity: ref.activity }),
+					...(ref.lastActivity === undefined ? {} : { lastActivity: ref.lastActivity }),
 				}));
 			},
 			async kill(id) {
@@ -566,8 +651,37 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		fs: {
 			stat(path) {
 				const info = statSync(resolve(currentCwd(), path), { throwIfNoEntry: false });
-				if (info === undefined) return { exists: false, isFile: false, size: 0 };
-				return { exists: true, isFile: info.isFile(), size: info.size };
+				if (info === undefined) {
+					return { exists: false, isFile: false, isDirectory: false, size: 0, mtimeMs: 0 };
+				}
+				return {
+					exists: true,
+					isFile: info.isFile(),
+					isDirectory: info.isDirectory(),
+					size: info.size,
+					mtimeMs: info.mtimeMs,
+				};
+			},
+			list(path) {
+				const cwd = currentCwd();
+				const root = resolve(cwd, path);
+				const info = statSync(root, { throwIfNoEntry: false });
+				if (info === undefined || !info.isDirectory()) return [];
+				const found: string[] = [];
+				const walk = (directory: string): void => {
+					const entries = readdirSync(directory, { withFileTypes: true });
+					for (const entry of entries) {
+						const absolute = resolve(directory, entry.name);
+						if (entry.isDirectory()) {
+							found.push(relative(cwd, absolute).replaceAll("\\", "/"));
+							walk(absolute);
+						} else if (entry.isFile()) {
+							found.push(relative(cwd, absolute).replaceAll("\\", "/"));
+						}
+					}
+				};
+				walk(root);
+				return found.sort((a, b) => a.localeCompare(b));
 			},
 			async hash(path) {
 				const digest = createHash("sha256");
@@ -604,8 +718,8 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 				display: message.display ?? true,
 			});
 		},
-		sendUserMessage(text) {
-			return pi.sendUserMessage(text);
+		sendUserMessage(text, options) {
+			return pi.sendUserMessage(text, options);
 		},
 		async sendToAgent(agentId, text) {
 			const session = pi.pi.AgentRegistry.global().get(agentId)?.session;

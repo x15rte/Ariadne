@@ -12,6 +12,8 @@ const MAIN: AgentIdentity = { kind: "main", id: "Main", name: "main", depth: 0 }
 const SUB: AgentIdentity = { kind: "sub", id: "worker-1", name: "task", depth: 1, parentId: "Main" };
 const TOOL_NAMES = [
 	"contract",
+	"add_intents",
+	"open_attempt",
 	"open_branch",
 	"open_wave",
 	"report",
@@ -20,6 +22,12 @@ const TOOL_NAMES = [
 	"board",
 	"retro",
 	"seal",
+	"attach",
+	"adopt",
+	"cancel",
+	"correct",
+	"resume",
+	"suggest",
 ];
 
 const dirs: string[] = [];
@@ -153,6 +161,7 @@ interface BoardDetails {
 		id: string;
 		status: string;
 		disposition?: string;
+		claim?: { token: string; lostAt?: number; reason?: string };
 		attempts: {
 			outcome: string;
 			summary: string;
@@ -194,7 +203,7 @@ interface DraftBoardDetails extends BoardDetails {
 
 interface WaveDetails {
 	wave: string;
-	branches: { id: string; wave?: string; covers: string; angle: string; parentId?: string }[];
+	branches: { id: string; wave?: string; covers: string; angle: string; parentId?: string; intentId?: string }[];
 	briefs: { id: string; brief: string }[];
 	next: {
 		tasks: {
@@ -276,7 +285,9 @@ describe("mode shell and prompt", () => {
 		await enter(host);
 
 		expect(host.getActiveTools().sort()).toEqual(["bash", "read", ...TOOL_NAMES].sort());
-		expect(statusOf(host)).toBe("ARIADNE · 0/0 covered · 0 active · 0 orphaned · 0 quiet");
+		expect(statusOf(host)).toBe(
+			"ARIADNE · 0/0 covered · owned 0 · running 0 · 0 orphaned · 0 quiet",
+		);
 		expect(host.widgets.get("ariadne")).toEqual(["No branches."]);
 
 		await host.runCommand("ariadne", "off");
@@ -338,6 +349,7 @@ describe("mode shell and prompt", () => {
 		await enter(host);
 		const before = host.entries.length;
 		for (const name of TOOL_NAMES) {
+			if (name === "suggest") continue;
 			const result = await host.runTool(name, {}, SUB);
 			expect(result.isError).toBe(true);
 			expect(result.content).toContain("DIRECTOR_ONLY");
@@ -710,7 +722,7 @@ describe("export", () => {
 });
 
 describe("open branch, brief, and hints", () => {
-	test("a branch brief is self-contained and duplicate owners are rejected", async () => {
+	test("a branch brief is self-contained and a same-key angle is distinct", async () => {
 		const host = makeHost();
 		await enter(host);
 		await setContract(host);
@@ -728,6 +740,7 @@ describe("open branch, brief, and hints", () => {
 			"Coverage key: a",
 			"# Branch",
 			"Id: b1",
+			"Intent: ",
 			"Angle: angle-b1",
 			"# Objective",
 			"# Hypothesis",
@@ -743,13 +756,15 @@ describe("open branch, brief, and hints", () => {
 		]) {
 			expect(opened.content).toContain(line);
 		}
+		const second = await open(host, "b2", "a");
+		expect(second.content).toContain("Intent: ");
 		expect(await failed(host, "open_branch", {
-			id: "b2",
+			id: "b3",
 			role: "explore",
-			scope: "Second branch",
+			scope: "Duplicate angle",
 			covers: "a",
-			angle: "angle-b2",
-		})).toContain("LIVE_OWNER");
+			angle: "angle-b1",
+		})).toContain("DUPLICATE_INTENT");
 		expect(await failed(host, "open_branch", {
 			id: "b4",
 			role: "explore",
@@ -873,7 +888,7 @@ describe("multi-key wave", () => {
 		expect(full.content).toContain("  - w2 (b, open)");
 	});
 
-	test("duplicate keys, angles, and ids reject the whole wave atomically", async () => {
+	test("duplicate angles, per-key caps, and ids reject the whole wave atomically", async () => {
 		const host = makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
@@ -883,14 +898,15 @@ describe("multi-key wave", () => {
 			branches: [
 				{ id: "w1", role: "explore", scope: "One", covers: "a", angle: "angle-1" },
 				{ id: "w2", role: "explore", scope: "Two", covers: "a", angle: "angle-2" },
+				{ id: "w3", role: "explore", scope: "Three", covers: "a", angle: "angle-3" },
 			],
-		})).toContain("DUPLICATE_KEY");
+		})).toContain("PARALLEL_LIMIT");
 		expect(await failed(host, "open_wave", {
 			branches: [
 				{ id: "w1", role: "explore", scope: "One", covers: "a", angle: "same-angle" },
-				{ id: "w2", role: "explore", scope: "Two", covers: "b", angle: "same-angle" },
+				{ id: "w2", role: "explore", scope: "Two", covers: "a", angle: "same-angle" },
 			],
-		})).toContain("DUPLICATE_ANGLE");
+		})).toContain("DUPLICATE_INTENT");
 		expect(await failed(host, "open_wave", {
 			branches: [
 				{ id: "w1", role: "explore", scope: "One", covers: "a", angle: "angle-1" },
@@ -907,13 +923,14 @@ describe("multi-key wave", () => {
 		expect(host.branchEntries.length).toBe(before);
 		expect(details<BoardDetails>(await ok(host, "board", {})).branches).toHaveLength(0);
 
-		const opened = details<WaveDetails>(await ok(host, "open_wave", {
+		const sameKey = details<WaveDetails>(await ok(host, "open_wave", {
 			branches: [
 				{ id: "w1", role: "explore", scope: "One", covers: "a", angle: "angle-1" },
-				{ id: "w2", role: "explore", scope: "Two", covers: "b", angle: "angle-2" },
+				{ id: "w2", role: "explore", scope: "Two", covers: "a", angle: "angle-2" },
 			],
 		}));
-		expect(opened.branches.map(branch => branch.covers)).toEqual(["a", "b"]);
+		expect(sameKey.branches.map(branch => branch.covers)).toEqual(["a", "a"]);
+		expect(sameKey.branches.every(branch => branch.intentId !== undefined)).toBe(true);
 		const openedEvents = host.branchEntries.flatMap(entry => {
 			const data = entry.data;
 			if (typeof data !== "object" || data === null || Array.isArray(data)) return [];
@@ -921,7 +938,7 @@ describe("multi-key wave", () => {
 			return record["type"] === "open" ? [record["branch"] as Record<string, unknown>] : [];
 		});
 		expect(openedEvents).toHaveLength(2);
-		expect(openedEvents.map(branch => branch["covers"])).toEqual(["a", "b"]);
+		expect(openedEvents.map(branch => branch["covers"])).toEqual(["a", "a"]);
 	});
 
 	test("the branch budget rejects the whole wave and leaves existing branches intact", async () => {
@@ -1261,7 +1278,7 @@ describe("candidate ranking", () => {
 	});
 });
 
-describe("seal gate", () => {
+describe("seal", () => {
 	test("seal blocks a frontier and passes only when required keys are proven", async () => {
 		const host = makeHost();
 		await enter(host);
@@ -1896,7 +1913,11 @@ describe("report draft", () => {
 				outcome: string;
 				summary: string;
 				evidence: { kind: string; value: string }[];
-				facts: { text: string; evidence: { kind: string; value: string }[] }[];
+				facts: {
+					text: string;
+					evidence: { kind: string; value: string }[];
+					provenance: { branchId: string; attemptAt: number };
+				}[];
 				candidateIntents: string[];
 			};
 		}>(accepted).attempt;
@@ -1904,7 +1925,11 @@ describe("report draft", () => {
 		expect(attempt.summary).toBe("Structured proof of a.");
 		expect(attempt.evidence).toEqual([{ kind: "path", value: "proof.txt" }]);
 		expect(attempt.facts).toEqual([
-			{ text: "proof.txt exists", evidence: [{ kind: "path", value: "proof.txt" }] },
+			{
+				text: "proof.txt exists",
+				evidence: [{ kind: "path", value: "proof.txt" }],
+				provenance: { branchId: "b1", attemptAt: 1_700_000_000_000 },
+			},
 		]);
 		expect(attempt.candidateIntents).toEqual(["inspect proof.txt"]);
 
@@ -2414,7 +2439,7 @@ describe("usage record", () => {
 		await host.runCommand("ariadne", "stop");
 		const full = await ok(host, "board", { detail: "full" });
 		const line = full.content.split("\n").find(item => item.startsWith("- b1 angle-b1 "));
-		expect(line).toContain("blocked");
+		expect(line).toContain("canceled");
 		expect(line).toContain("model=p/m");
 		expect(line).toContain("usage=tokens=1200 requests=4 durationMs=5000 cost=$0.12");
 	});
@@ -2590,12 +2615,18 @@ describe("policy guard and autonomy", () => {
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path: "agent://b1" } }))?.block).not.toBe(true);
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path: "proc://b1/kill" } }))?.block).not.toBe(true);
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "read", input: {} }))?.block).not.toBe(true);
+		for (const toolName of ["grep", "glob", "find", "web_search"]) {
+			expect((await host.fire("tool_call", { agent: MAIN, toolName, input: {} }))?.block).not.toBe(true);
+		}
 		expect((await host.fire("tool_call", { agent: SUB, toolName: "bash", input: {} }))?.block).not.toBe(true);
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "task", input: { isolated: true } }))?.block).toBe(true);
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path: "vault://x" } }))?.block).toBe(true);
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path: "file://x" } }))?.block).toBe(true);
 		for (const toolName of ["mcp__server__tool", "computer", "debug", "github"]) {
-			expect((await host.fire("tool_call", { agent: MAIN, toolName, input: {} }))?.block).not.toBe(true);
+			const blocked = await host.fire("tool_call", { agent: MAIN, toolName, input: {} });
+			expect(blocked?.block).toBe(true);
+			expect(blocked?.reason).toContain("readOnlyTools");
+			expect(blocked?.reason).toContain("/ariadne override");
 		}
 
 		await host.runCommand("ariadne", "override bash");
@@ -2605,6 +2636,48 @@ describe("policy guard and autonomy", () => {
 			.map(entry => entry.data as Record<string, unknown>)
 			.filter(event => event["type"] === "override");
 		expect(overrides.some(event => (event["override"] as { consumedAt?: number }).consumedAt !== undefined)).toBe(true);
+	});
+
+	test("read-approved and allowlisted tools pass the guard", async () => {
+		const host = makeHost();
+		await enter(host);
+		host.registerTool({
+			name: "analysis-read",
+			description: "read analysis",
+			parameters: {},
+			approval: "read",
+			execute: async () => ({ content: "read result" }),
+		});
+		host.registerTool({
+			name: "analysis-write",
+			description: "write analysis",
+			parameters: {},
+			approval: "write",
+			execute: async () => ({ content: "write result" }),
+		});
+		host.registerTool({
+			name: "analysis-plain",
+			description: "unclassified analysis",
+			parameters: {},
+			execute: async () => ({ content: "plain result" }),
+		});
+		expect((await host.fire("tool_call", { agent: MAIN, toolName: "analysis-read", input: {} }))?.block).not.toBe(true);
+		expect((await host.fire("tool_call", { agent: MAIN, toolName: "analysis-write", input: {} }))?.block).toBe(true);
+		const unknown = await host.fire("tool_call", { agent: MAIN, toolName: "analysis-plain", input: {} });
+		expect(unknown?.block).toBe(true);
+		expect(unknown?.reason).toContain("readOnlyTools");
+
+		const allowlisted = makeHost({ config: { readOnlyTools: ["analysis-plain"] } });
+		await enter(allowlisted);
+		allowlisted.registerTool({
+			name: "analysis-plain",
+			description: "unclassified analysis",
+			parameters: {},
+			execute: async () => ({ content: "plain result" }),
+		});
+		expect(
+			(await allowlisted.fire("tool_call", { agent: MAIN, toolName: "analysis-plain", input: {} }))?.block,
+		).not.toBe(true);
 	});
 
 	test("a configured isolation preset allows an isolated task", async () => {
@@ -2697,7 +2770,19 @@ describe("policy guard and autonomy", () => {
 		expect(host.confirmMessages.length).toBe(before);
 
 		await host.runCommand("ariadne", "autonomy observer");
-		for (const toolName of ["contract", "open_branch", "task"]) {
+		for (const toolName of [
+			"contract",
+			"open_attempt",
+			"open_branch",
+			"open_wave",
+			"add_intents",
+			"resume",
+			"cancel",
+			"correct",
+			"attach",
+			"adopt",
+			"task",
+		]) {
 			expect((await host.fire("tool_call", { agent: MAIN, toolName, input: {} }))?.block).toBe(true);
 		}
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path: "agent://b1" } }))?.block).toBe(true);
@@ -3129,63 +3214,12 @@ describe("lease and liveness", () => {
 });
 
 describe("lease auto-reclaim", () => {
-	test("board reclaims a stale running worker", async () => {
+	test("board marks an expired claim lost without killing a running worker", async () => {
 		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
 		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
-		await host.fire("tool_result", {
-			agent: MAIN,
-			toolName: "task",
-			input: { name: "b1" },
-			details: { results: [{ id: "b1", status: "running" }] },
-			isError: false,
-		});
-		host.advance(200);
-
-		const board = details<BoardDetails>(await ok(host, "board", {}));
-		const branch = board.branches.find(item => item.id === "b1");
-		expect(host.kills).toEqual(["b1"]);
-		expect(branch?.status).toBe("blocked");
-		expect(branch?.disposition).toContain("lease expired");
-		expect(branch?.attempts.at(-1)).toMatchObject({
-			outcome: "blocked",
-			summary: "auto-reclaimed: lease expired",
-		});
-	});
-
-	test("the reclaim interval runs while enabled and stops with the mode", async () => {
-		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
-		await enter(host);
-		await setContract(host);
-		await open(host, "b1", "a");
-		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
-		await host.fire("tool_result", {
-			agent: MAIN,
-			toolName: "task",
-			input: { name: "b1" },
-			details: { results: [{ id: "b1", status: "running" }] },
-			isError: false,
-		});
-		host.advance(200);
-		expect(host.intervalCount()).toBe(1);
-
-		await host.tick();
-		const board = details<BoardDetails>(await ok(host, "board", {}));
-		expect(host.kills).toEqual(["b1"]);
-		expect(board.branches.find(item => item.id === "b1")?.status).toBe("blocked");
-
-		await host.runCommand("ariadne", "off");
-		expect(host.intervalCount()).toBe(0);
-	});
-
-	test("a stale idle worker is closed without a kill", async () => {
-		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
-		await enter(host);
-		await setContract(host);
-		await open(host, "b1", "a");
-		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "idle", parentId: "Main" }]);
 		await host.fire("tool_result", {
 			agent: MAIN,
 			toolName: "task",
@@ -3198,15 +3232,44 @@ describe("lease auto-reclaim", () => {
 		const board = details<BoardDetails>(await ok(host, "board", {}));
 		const branch = board.branches.find(item => item.id === "b1");
 		expect(host.kills).toEqual([]);
-		expect(branch?.status).toBe("blocked");
-		expect(branch?.disposition).toContain("lease expired");
-		expect(branch?.attempts.at(-1)).toMatchObject({
-			outcome: "blocked",
-			summary: "auto-reclaimed: lease expired",
-		});
+		expect(branch?.status).toBe("running");
+		expect(branch?.claim?.lostAt).toBeGreaterThan(0);
+		expect(branch?.claim?.reason).toBe("claim expired");
 	});
 
-	test("autoReclaim off leaves a stale running branch active", async () => {
+	test("the reclaim interval marks claims lost and stops with the mode", async () => {
+		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		host.advance(200);
+		expect(host.intervalCount()).toBe(2);
+
+		await host.tick();
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(host.kills).toEqual([]);
+		expect(board.branches.find(item => item.id === "b1")?.claim?.lostAt).toBeGreaterThan(0);
+
+		await host.runCommand("ariadne", "off");
+		expect(host.intervalCount()).toBe(0);
+	});
+
+	test("a stale checkpointed branch keeps its claim until expiry marks it lost", async () => {
+		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await report(host, "b1", "progress");
+		host.advance(200);
+
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		const branch = board.branches.find(item => item.id === "b1");
+		expect(host.kills).toEqual([]);
+		expect(branch?.status).toBe("checkpointed");
+		expect(branch?.claim?.lostAt).toBeGreaterThan(0);
+	});
+
+	test("autoReclaim off leaves an expired claim live", async () => {
 		const host = makeHost({ config: { staleAfterMs: 100 } });
 		await enter(host);
 		await setContract(host);
@@ -3226,11 +3289,11 @@ describe("lease auto-reclaim", () => {
 		const board = details<BoardDetails>(rendered);
 		const branch = board.branches.find(item => item.id === "b1");
 		expect(host.kills).toEqual([]);
-		expect(branch?.status).toBe("active");
-		expect(branch?.attempts).toEqual([]);
+		expect(branch?.status).toBe("running");
+		expect(branch?.claim?.lostAt).toBeUndefined();
 	});
 
-	test("a failed kill warns and leaves the branch active", async () => {
+	test("a late result after a lost claim is discarded", async () => {
 		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
 		await enter(host);
 		await setContract(host);
@@ -3243,73 +3306,32 @@ describe("lease auto-reclaim", () => {
 			details: { results: [{ id: "b1", status: "running" }] },
 			isError: false,
 		});
-		host.setKillFailure("worker refuses to stop");
+		const token = details<BoardDetails>(await ok(host, "board", {})).branches.find(
+			item => item.id === "b1",
+		)?.claim?.token;
 		host.advance(200);
-
+		await ok(host, "board", {});
+		const late = await failed(host, "report", {
+			id: "b1",
+			outcome: "progress",
+			summary: "late result",
+			claimToken: token,
+		});
+		expect(late).toContain("CLAIM_LOST");
 		const board = details<BoardDetails>(await ok(host, "board", {}));
 		const branch = board.branches.find(item => item.id === "b1");
 		expect(host.kills).toEqual([]);
-		expect(branch?.status).toBe("active");
-		expect(branch?.attempts).toEqual([]);
-		const warning = host.notifications.find(
-			item => item.level === "warning" && item.text.includes("could not reclaim b1"),
-		);
-		expect(warning?.text).toContain("worker refuses to stop");
+		expect(branch?.attempts.some(attempt => attempt.summary === "late result")).toBe(false);
 	});
 
-	test("concurrent board and seal reclaim a stale worker once", async () => {
-		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
-		await enter(host);
-		await setContract(host);
-		await open(host, "b1", "a");
-		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
-		await host.fire("tool_result", {
-			agent: MAIN,
-			toolName: "task",
-			input: { name: "b1" },
-			details: { results: [{ id: "b1", status: "running" }] },
-			isError: false,
-		});
-		host.setKillFailure("worker refuses to stop");
-		host.advance(200);
-
-		await Promise.all([ok(host, "board", {}), ok(host, "seal", {})]);
-		const warnings = host.notifications.filter(
-			item => item.level === "warning" && item.text.includes("could not reclaim b1"),
-		);
-		expect(warnings).toHaveLength(1);
-	});
-
-	test("seal reclaims a stale worker and replay preserves the attempt", async () => {
+	test("replay preserves a lost claim", async () => {
 		const config: Partial<AriadneConfig> = { staleAfterMs: 100, autoReclaim: true };
 		const host = makeHost({ config });
 		await enter(host);
 		await setContract(host);
-		await open(host, "b1", "a", { tier: "fast" });
-		host.setAgents([{ id: "b1", name: "b1", kind: "sub", status: "running", parentId: "Main" }]);
-		await host.fire("tool_result", {
-			agent: MAIN,
-			toolName: "task",
-			input: { name: "b1" },
-			details: {
-				results: [{ id: "b1", status: "running", resolvedModel: "p/m", tokens: 7 }],
-			},
-			isError: false,
-		});
+		await open(host, "b1", "a");
 		host.advance(200);
-
-		const sealed = sealDetails(await ok(host, "seal", {}));
-		expect(host.kills).toEqual(["b1"]);
-		expect(codes(sealed.blockers)).not.toContain("ORPHANED_BRANCH");
-		const reclaimed = details<BoardDetails>(await ok(host, "board", {}));
-		const attempt = reclaimed.branches.find(item => item.id === "b1")?.attempts.at(-1);
-		expect(attempt).toMatchObject({
-			outcome: "blocked",
-			summary: "auto-reclaimed: lease expired",
-			model: "p/m",
-			tier: "fast",
-			usage: { tokens: 7, model: "p/m" },
-		});
+		await ok(host, "board", {});
 
 		const entries = host.branchEntries.map(entry => ({ ...entry }));
 		const restarted = makeHost({ cwd: host.getCwd(), config });
@@ -3320,15 +3342,8 @@ describe("lease auto-reclaim", () => {
 		const board = details<BoardDetails>(await ok(restarted, "board", {}));
 		const branch = board.branches.find(item => item.id === "b1");
 		expect(restarted.kills).toEqual([]);
-		expect(branch?.status).toBe("blocked");
-		expect(branch?.disposition).toBe("auto-reclaimed: lease expired");
-		expect(branch?.attempts.at(-1)).toMatchObject({
-			outcome: "blocked",
-			summary: "auto-reclaimed: lease expired",
-			model: "p/m",
-			tier: "fast",
-			usage: { tokens: 7, model: "p/m" },
-		});
+		expect(branch?.status).toBe("open");
+		expect(branch?.claim?.lostAt).toBeGreaterThan(0);
 	});
 });
 
@@ -3350,8 +3365,12 @@ describe("stop and configured limits", () => {
 		expect(host.kills).toEqual(["b1"]);
 		const board = details<BoardDetails>(await ok(host, "board", {}));
 		const branch = board.branches.find(item => item.id === "b1");
-		expect(branch?.status).toBe("blocked");
+		expect(branch?.status).toBe("canceled");
 		expect(branch?.disposition).toContain("stopped by chair");
+		expect(branch?.attempts.at(-1)).toMatchObject({
+			outcome: "canceled",
+			summary: "stopped by chair",
+		});
 		const sealed = sealDetails(await ok(host, "seal", {}));
 		expect(codes(sealed.blockers)).not.toContain("ORPHANED_BRANCH");
 		expect(codes(sealed.blockers)).toContain("UNCOVERED_KEY");
@@ -3390,12 +3409,21 @@ describe("stop and configured limits", () => {
 		await enter(attemptCap);
 		await setContract(attemptCap);
 		await open(attemptCap, "b1", "a");
-		await report(attemptCap, "b1", "progress");
-		expect(await failed(attemptCap, "report", {
-			id: "b1",
-			outcome: "progress",
-			summary: "second attempt",
-		})).toContain("BUDGET_ATTEMPTS");
+		await report(attemptCap, "b1", "progress", { summary: "first checkpoint" });
+		await report(attemptCap, "b1", "progress", { summary: "second checkpoint" });
+		expect(codes(sealDetails(await ok(attemptCap, "seal", {})).warnings)).not.toContain(
+			"BUDGET_OVERRUN",
+		);
+		await report(attemptCap, "b1", "exhausted", { summary: "delivered at the cap" });
+		const recorded = details<BoardDetails>(await ok(attemptCap, "board", {}));
+		expect(recorded.branches.find(branch => branch.id === "b1")?.attempts.at(-1)).toMatchObject({
+			outcome: "exhausted",
+			summary: "delivered at the cap",
+		});
+		expect((await ok(attemptCap, "board", {})).content).toContain("BUDGET_OVERRUN");
+		expect(codes(sealDetails(await ok(attemptCap, "seal", {})).warnings)).toContain(
+			"BUDGET_OVERRUN",
+		);
 
 		const clock = makeHost();
 		await enter(clock);
@@ -3510,16 +3538,25 @@ describe("warning and display coverage", () => {
 		expect(codes(data.warnings)).toContain("IDLE_TERMINAL_WORKER");
 	});
 
-	test("duplicate angles warn and exhausted leaves a retry frontier", async () => {
+	test("a duplicate angle is rejected at write time and exhausted leaves a new-angle frontier", async () => {
 		const host = makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a", { angle: "same-angle" });
 		await report(host, "b1", "exhausted");
 		expect((await ok(host, "board", {})).content).toContain("a [required] frontier retry");
-		await open(host, "b2", "a", { angle: "same-angle" });
-		await report(host, "b2", "blocked");
-		expect(codes(sealDetails(await ok(host, "seal", {})).warnings)).toContain("DUPLICATE_ANGLE");
+		expect(await failed(host, "open_branch", {
+			id: "b2",
+			role: "explore",
+			scope: "Repeat the same angle",
+			covers: "a",
+			angle: "same-angle",
+		})).toContain("DUPLICATE_INTENT");
+		await open(host, "b3", "a", { angle: "new-angle" });
+		await report(host, "b3", "blocked");
+		const sealed = sealDetails(await ok(host, "seal", {}));
+		expect(codes(sealed.warnings)).not.toContain("DUPLICATE_ANGLE");
+		expect(codes(sealed.warnings)).not.toContain("DUPLICATE_INTENT");
 	});
 
 	test("brief cap, sealReport, compactionDigest, and candidate caps apply", async () => {

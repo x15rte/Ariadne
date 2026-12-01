@@ -3,6 +3,7 @@ import type { CoverageCell, CoverageProjection } from "./coverage";
 import {
 	attemptsForKey,
 	branchLiveness,
+	deliveredAttempts,
 	duplicateAngles,
 	independentAttemptCount,
 	projectCoverage,
@@ -155,6 +156,66 @@ function renderReport(
 		}
 	}
 
+	const intents = Object.values(input.state.intents).sort(
+		(a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
+	);
+	lines.push("", "## Intents", "");
+	if (intents.length === 0) {
+		lines.push("None.");
+	} else {
+		for (const intent of intents) {
+			lines.push(
+				`- id: \`${intent.id}\`; key: \`${intent.key ?? "(exploratory)"}\`; status: ${intent.status}; angle: ${inline(intent.angle)}; branch: \`${intent.branchId ?? "none"}\``,
+			);
+		}
+	}
+
+	lines.push("", "## Observed items", "");
+	if (input.state.observations.length === 0) {
+		lines.push("None.");
+	} else {
+		for (const item of input.state.observations) {
+			lines.push(
+				`- id: \`${item.id}\`; branch: \`${item.branchId}\`; status: ${item.status}; text: ${inline(item.text)}${item.reason === undefined ? "" : `; reason: ${inline(item.reason)}`}`,
+			);
+		}
+	}
+
+	const crosschecks = branches.filter(branch => branch.crosscheck !== undefined);
+	lines.push("", "## Crosschecks", "");
+	if (crosschecks.length === 0) {
+		lines.push("None.");
+	} else {
+		for (const branch of crosschecks) {
+			const crosscheck = branch.crosscheck;
+			if (crosscheck === undefined) continue;
+			const evidence = crosscheck.evidence.map(item => `${item.kind}:${inline(item.value)}`).join(", ");
+			lines.push(
+				`- branch: \`${branch.id}\`; agreement: ${crosscheck.agreement}${crosscheck.siblingBranchId === undefined ? "" : `; sibling: \`${crosscheck.siblingBranchId}\``}${evidence === "" ? "" : `; evidence: ${evidence}`}`,
+			);
+		}
+	}
+
+	const claimRows = branches.filter(
+		branch => branch.claim !== undefined || branch.cancelReason !== undefined,
+	);
+	lines.push("", "## Claims", "");
+	if (claimRows.length === 0) {
+		lines.push("None.");
+	} else {
+		for (const branch of claimRows) {
+			const claim = branch.claim;
+			const parts = [`branch: \`${branch.id}\``];
+			if (claim !== undefined) {
+				parts.push(`token: \`${claim.token}\``);
+				parts.push(`expires: ${claim.expiresAt}`);
+				if (claim.lostAt !== undefined) parts.push(`lost: ${claim.lostAt}`);
+			}
+			if (branch.cancelReason !== undefined) parts.push(`canceled: ${inline(branch.cancelReason)}`);
+			lines.push(`- ${parts.join("; ")}`);
+		}
+	}
+
 	const evidenceRows: { branchId: string; evidence: Evidence }[] = [];
 	const seenEvidence = new Set<string>();
 	for (const branch of branches) {
@@ -243,6 +304,51 @@ function renderReport(
 	return lines.join("\n");
 }
 
+export function budgetOverruns(
+	state: AriadneState,
+	config: AriadneConfig,
+	now: number,
+): string[] {
+	const budget = effectiveBudget(state, config);
+	const branches = Object.values(state.branches);
+	const overruns: string[] = [];
+	if (budget.maxBranches !== undefined && branches.length > budget.maxBranches) {
+		overruns.push(`branches ${branches.length} > ${budget.maxBranches}`);
+	}
+	if (budget.maxAttemptsPerKey !== undefined) {
+		const cap = budget.maxAttemptsPerKey;
+		const keyIds = new Set<string>();
+		for (const key of state.contract?.covers ?? []) keyIds.add(key.id);
+		for (const entry of state.retired) keyIds.add(entry.key.id);
+		for (const branch of branches) keyIds.add(branch.covers);
+		for (const intent of Object.values(state.intents)) {
+			if (intent.key !== undefined) keyIds.add(intent.key);
+		}
+		const reached: string[] = [];
+		for (const keyId of [...keyIds].sort((a, b) => a.localeCompare(b))) {
+			if (keyId === "") continue;
+			const count = deliveredAttempts(attemptsForKey(state, keyId)).length;
+			if (count >= cap) reached.push(`${keyId} ${count}`);
+		}
+		if (reached.length > 0) {
+			overruns.push(`delivered attempts per key (${reached.join(", ")}) >= ${cap}`);
+		}
+	}
+	if (budget.maxWallClockMs !== undefined) {
+		const elapsed = now - (state.contractStartedAt ?? state.createdAt);
+		if (elapsed > budget.maxWallClockMs) {
+			overruns.push(`wall clock ${elapsed}ms > ${budget.maxWallClockMs}ms`);
+		}
+	}
+	if (config.maxActiveBranches !== undefined) {
+		const liveCount = branches.filter(isLive).length;
+		if (liveCount > config.maxActiveBranches) {
+			overruns.push(`live branches ${liveCount} > ${config.maxActiveBranches}`);
+		}
+	}
+	return overruns;
+}
+
 export function evaluateSeal(input: SealInput): SealResult {
 	const { state, config, agents, now } = input;
 	const contract = state.contract;
@@ -295,6 +401,41 @@ export function evaluateSeal(input: SealInput): SealResult {
 		if (requiredKeys.length === 0) {
 			block({ code: "NO_REQUIRED", message: "The contract declares no required coverage keys." });
 		}
+	}
+
+	const orderedIntents = Object.values(state.intents).sort(
+		(a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
+	);
+	for (const intent of orderedIntents) {
+		const key = intent.key === undefined ? {} : { key: intent.key };
+		if (intent.status === "open") {
+			block({
+				code: "OPEN_INTENT",
+				message: `Intent "${intent.id}" is open with no live Branch.`,
+				...key,
+			});
+		} else if (intent.status === "claimed") {
+			block({
+				code: "ACTIVE_INTENT",
+				message: `Intent "${intent.id}" is claimed by live Branch "${intent.branchId ?? "unknown"}".`,
+				...key,
+				...(intent.branchId === undefined ? {} : { branchId: intent.branchId }),
+			});
+		} else if (intent.status === "waiting") {
+			block({
+				code: "WAITING_INTENT",
+				message: `Intent "${intent.id}" is waiting${intent.reason === undefined ? "" : `: ${intent.reason}`}${intent.revisit === undefined ? "" : `; revisit when ${intent.revisit}`}.`,
+				...key,
+			});
+		}
+	}
+	for (const item of state.observations) {
+		if (item.status !== "open") continue;
+		block({
+			code: "UNRECORDED_OBSERVATION",
+			message: `Observed item "${item.id}" from Branch "${item.branchId}" is neither promoted nor retired: ${item.text}`,
+			branchId: item.branchId,
+		});
 	}
 
 	const cellByKey = new Map<string, CoverageCell>();
@@ -500,40 +641,67 @@ export function evaluateSeal(input: SealInput): SealResult {
 		}
 	}
 
-	const budget = effectiveBudget(state, config);
-	const overruns: string[] = [];
-	if (budget.maxBranches !== undefined && branches.length > budget.maxBranches) {
-		overruns.push(`branches ${branches.length} > ${budget.maxBranches}`);
-	}
-	if (budget.maxAttemptsPerKey !== undefined) {
-		const cap = budget.maxAttemptsPerKey;
-		const keyIds = new Set<string>();
-		for (const key of keys) keyIds.add(key.id);
-		for (const entry of state.retired) keyIds.add(entry.key.id);
-		for (const branch of branches) keyIds.add(branch.covers);
-		const exceeded: string[] = [];
-		for (const keyId of [...keyIds].sort((a, b) => a.localeCompare(b))) {
-			const count = attemptsForKey(state, keyId).length;
-			if (count > cap) exceeded.push(`${keyId} ${count}`);
-		}
-		if (exceeded.length > 0) {
-			overruns.push(`attempts per key (${exceeded.join(", ")}) > ${cap}`);
-		}
-	}
-	if (budget.maxWallClockMs !== undefined) {
-		const elapsed = now - (state.contractStartedAt ?? state.createdAt);
-		if (elapsed > budget.maxWallClockMs) {
-			overruns.push(`wall clock ${elapsed}ms > ${budget.maxWallClockMs}ms`);
-		}
-	}
-	if (config.maxActiveBranches !== undefined) {
-		const active = branches.filter(isLive).length;
-		if (active > config.maxActiveBranches) {
-			overruns.push(`active branches ${active} > ${config.maxActiveBranches}`);
-		}
-	}
+	const overruns = budgetOverruns(state, config, now);
 	if (overruns.length > 0) {
 		warn({ code: "BUDGET_OVERRUN", message: `Budget overrun: ${overruns.join("; ")}.` });
+	}
+
+	for (const branch of branches) {
+		if (branch.claim?.lostAt !== undefined) {
+			warn({
+				code: "CLAIM_LOST",
+				message: `Branch "${branch.id}" lost its claim${branch.claim.reason === undefined ? "" : `: ${branch.claim.reason}`}.`,
+				key: branch.covers,
+				branchId: branch.id,
+			});
+		}
+		if (branch.crosscheck?.agreement === "conflict") {
+			warn({
+				code: "CROSSCHECK_CONFLICT",
+				message: `Branch "${branch.id}" conflicts with the verified cover${branch.crosscheck.siblingBranchId === undefined ? "" : ` at "${branch.crosscheck.siblingBranchId}"`}; the chair decides.`,
+				key: branch.covers,
+				branchId: branch.id,
+			});
+		}
+	}
+	if (config.staleAfterMs !== undefined) {
+		for (const branch of branches) {
+			if (!isLive(branch) || branchLiveness(branch, agents) !== "running") continue;
+			const last = branch.checkpoint?.stageChangedAt ?? branch.updatedAt;
+			if (now - last <= config.staleAfterMs) continue;
+			warn({
+				code: "STALLED_BRANCH",
+				message: `Branch "${branch.id}" has shown no progress for ${now - last}ms; the stall threshold is ${config.staleAfterMs}ms.`,
+				key: branch.covers,
+				branchId: branch.id,
+			});
+		}
+	}
+	for (const branch of branches) {
+		const facts = [
+			...branch.attempts.flatMap(attempt => attempt.facts),
+			...(branch.checkpoint?.facts ?? []),
+		];
+		for (const fact of facts) {
+			if (fact.provenance !== undefined) continue;
+			warn({
+				code: "PROVENANCE_UNVERIFIED",
+				message: `Fact "${inline(fact.text)}" on Branch "${branch.id}" has no recorded provenance; it is context, not proof.`,
+				key: branch.covers,
+				branchId: branch.id,
+			});
+		}
+	}
+	for (const note of state.notes) {
+		if (!note.text.startsWith("CLAIM_LOST:")) continue;
+		warn({ code: "CLAIM_LOST", message: note.text.slice("CLAIM_LOST:".length).trim() });
+	}
+	for (const note of state.notes) {
+		if (!note.text.startsWith("CHAIR_ATTENTION:")) continue;
+		warn({ code: "CHAIR_ATTENTION", message: note.text });
+	}
+	for (const warning of state.replayWarnings) {
+		warn({ code: "REPLAY_WARNING", message: warning });
 	}
 
 	for (const cell of coverage.cells) {
@@ -656,6 +824,43 @@ export function evaluateSeal(input: SealInput): SealResult {
 		}
 	}
 
+	const seenIntentAngles = new Map<string, Set<string>>();
+	for (const intent of orderedIntents) {
+		if (intent.status === "retired") continue;
+		const keyId = intent.key ?? "";
+		const seen = seenIntentAngles.get(keyId) ?? new Set<string>();
+		const angle = intent.angle.trim().toLowerCase();
+		if (seen.has(angle)) {
+			warn({
+				code: "DUPLICATE_INTENT",
+				message: `Key "${keyId === "" ? "(exploratory)" : keyId}" repeats Intent angle "${intent.angle}".`,
+				...(intent.key === undefined ? {} : { key: intent.key }),
+			});
+		} else {
+			seen.add(angle);
+		}
+		seenIntentAngles.set(keyId, seen);
+	}
+	for (const intent of orderedIntents) {
+		if (intent.status === "resolved" || intent.status === "retired") continue;
+		const angle = intent.angle.trim().toLowerCase();
+		const closed = branches.find(
+			branch =>
+				branch.covers === (intent.key ?? "") &&
+				!isLive(branch) &&
+				branch.id !== intent.branchId &&
+				(branch.intentId ?? "") !== intent.id &&
+				branch.attempts.some(attempt => attempt.angle.trim().toLowerCase() === angle),
+		);
+		if (closed !== undefined) {
+			warn({
+				code: "DUPLICATE_INTENT",
+				message: `Intent "${intent.id}" repeats the closed angle "${intent.angle}" from Branch "${closed.id}".`,
+				...(intent.key === undefined ? {} : { key: intent.key }),
+			});
+		}
+	}
+
 	for (const warning of input.extraWarnings ?? []) warn(warning);
 
 	const requiredIds = new Set<string>();
@@ -679,7 +884,18 @@ export function evaluateSeal(input: SealInput): SealResult {
 					: "incomplete";
 	const passed = blockers.length === 0 && allSatisfied;
 
-	const statuses = ["open", "active", "covered", "refuted", "blocked", "exhausted", "paused"] as const;
+	const statuses = [
+		"open",
+		"running",
+		"checkpointed",
+		"covered",
+		"refuted",
+		"blocked",
+		"exhausted",
+		"paused",
+		"canceled",
+		"crosscheck",
+	] as const;
 	const statusCounts: Record<string, number> = {};
 	for (const status of statuses) statusCounts[status] = 0;
 	for (const branch of branches) {
@@ -696,8 +912,8 @@ export function evaluateSeal(input: SealInput): SealResult {
 		covered: coverage.counts.covered,
 		live: coverage.counts.live,
 		frontier: coverage.counts.frontier,
-		active: coverage.counts.activeBranches,
-		activeBranches: coverage.counts.activeBranches,
+		owned: coverage.counts.owned,
+		running: coverage.counts.running,
 		orphaned: coverage.counts.orphaned,
 		quiet: coverage.counts.quiet,
 	};

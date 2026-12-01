@@ -53,6 +53,8 @@ export async function rehashEvidence(
 	for (const branch of branches) {
 		const hashed = new Map<string, HashedEvidence>();
 		const remember = (evidence: Evidence, attemptAt?: number): void => {
+			// Verify expands directories and manifests into hashed path entries; command
+			// assertions are not executable evidence and are skipped.
 			if (evidence.kind !== "path" || evidence.sha256 === undefined) return;
 			const id = `${evidence.kind}\u0000${evidence.value}`;
 			if (hashed.has(id)) return;
