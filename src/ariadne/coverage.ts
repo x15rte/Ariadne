@@ -27,9 +27,9 @@ export interface CoverageCounts {
 	required: number;
 	live: number;
 	frontier: number;
-	/** Owned branches: open, running, or checkpointed. */
+	/** Claimed branches not counted as running, orphaned, or quiet: open or checkpointed. */
 	owned: number;
-	/** Owned branches with a running worker. */
+	/** Claimed branches with a running worker. */
 	running: number;
 	orphaned: number;
 	quiet: number;
@@ -148,12 +148,13 @@ export function projectCoverage(state: AriadneState, agents: readonly AgentLiven
 	}
 
 	const liveBranches = Object.values(state.branches).filter(isLive);
-	const owned = liveBranches.length;
+	let owned = 0;
 	let running = 0;
 	let orphaned = 0;
 	let quiet = 0;
 	for (const branch of liveBranches) {
 		const liveness = branchLiveness(branch, agents);
+		if (liveness === "none") owned += 1;
 		if (liveness === "running") running += 1;
 		if (liveness === "orphaned") orphaned += 1;
 		if (liveness === "quiet") quiet += 1;

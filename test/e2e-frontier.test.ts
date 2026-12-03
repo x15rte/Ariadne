@@ -13,11 +13,11 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeHost(): FakeHost {
+async function makeHost(): Promise<FakeHost> {
 	const cwd = mkdtempSync(join(tmpdir(), "ariadne-e2e-"));
 	dirs.push(cwd);
 	const host = new FakeHost({ activeTools: ["read", "bash"], cwd });
-	createAriadne(host);
+	await createAriadne(host);
 	return host;
 }
 
@@ -54,7 +54,7 @@ interface SealView {
 
 describe("end-to-end fan-out and convergence", () => {
 	test("recon observations become Intents, parallel branches converge, and seal reports proven", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		await ok(host, "contract", {
 			goal: "Prove both services",
@@ -167,7 +167,7 @@ describe("end-to-end fan-out and convergence", () => {
 	});
 
 	test("a waiting required key blocks seal until it is retired and the key is covered", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		await ok(host, "contract", {
 			goal: "Cover two services",

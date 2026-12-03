@@ -15,11 +15,11 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeHost(config: Partial<AriadneConfig> = {}): FakeHost {
+async function makeHost(config: Partial<AriadneConfig> = {}): Promise<FakeHost> {
 	const cwd = mkdtempSync(join(tmpdir(), "ariadne-intents-"));
 	dirs.push(cwd);
 	const host = new FakeHost({ activeTools: ["read", "bash"], cwd, config });
-	createAriadne(host);
+	await createAriadne(host);
 	return host;
 }
 
@@ -143,7 +143,7 @@ async function report(
 
 describe("observed items from recon", () => {
 	test("a recon attempt records one observation per candidate intent on the board", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 
@@ -170,7 +170,7 @@ describe("observed items from recon", () => {
 	});
 
 	test("add_intents promotes one observation, retires another, and rejects a duplicate angle", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await openBranch(host, "r1", "a", { role: "recon", angle: "recon-angle" });
@@ -223,14 +223,14 @@ describe("observed items from recon", () => {
 	});
 
 	test("observations and Intents survive replay", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await openBranch(host, "r1", "a", { role: "recon", angle: "recon-angle" });
 		await report(host, "r1", "progress", { candidateIntents: ["probe x", "probe y"] });
 
 		const entries = host.branchEntries.map(entry => ({ ...entry }));
-		const restarted = makeHost();
+		const restarted = await makeHost();
 		restarted.seedBranch(entries);
 		restarted.setSessionId("session-2");
 		await restarted.fire("session_start", { agent: MAIN });
@@ -245,7 +245,7 @@ describe("observed items from recon", () => {
 	});
 
 	test("waiting Intents need a reason and a revisit condition and block seal", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		expect(
@@ -284,7 +284,7 @@ describe("observed items from recon", () => {
 
 describe("open_attempt", () => {
 	test("creates an Intent and its Branch in one call and the brief names the Intent", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		const opened = details<AttemptResultDetails>(
@@ -319,7 +319,7 @@ describe("open_attempt", () => {
 	});
 
 	test("claims an open Intent and refuses a second live Branch for it", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		const added = details<{ intents: IntentView[] }>(
@@ -347,7 +347,7 @@ describe("open_attempt", () => {
 	});
 
 	test("open_attempt respects the branch budget", async () => {
-		const host = makeHost({ maxBranches: 1 });
+		const host = await makeHost({ maxBranches: 1 });
 		await enter(host);
 		await setContract(host);
 		await ok(host, "open_attempt", {
@@ -373,7 +373,7 @@ describe("open_attempt", () => {
 
 describe("parallel Intents per coverage key", () => {
 	test("two Intents on one key run with distinct angles up to maxParallelPerKey", async () => {
-		const host = makeHost({ maxParallelPerKey: 2 });
+		const host = await makeHost({ maxParallelPerKey: 2 });
 		await enter(host);
 		await setContract(host);
 		await ok(host, "open_attempt", {
@@ -417,7 +417,7 @@ describe("parallel Intents per coverage key", () => {
 	});
 
 	test("maxParallelPerKey 0 removes the per-key cap", async () => {
-		const host = makeHost({ maxParallelPerKey: 0 });
+		const host = await makeHost({ maxParallelPerKey: 0 });
 		await enter(host);
 		await setContract(host);
 		for (const id of ["x1", "x2", "x3", "x4"]) {
@@ -434,7 +434,7 @@ describe("parallel Intents per coverage key", () => {
 	});
 
 	test("a wave fans out two Intents on one key and rejects duplicate angles", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		const opened = details<{ branches: { id: string; covers: string; intentId?: string }[] }>(
@@ -462,7 +462,7 @@ describe("parallel Intents per coverage key", () => {
 
 describe("seal readiness", () => {
 	test("seal blocks an open Intent, a claimed Intent, and a live Branch", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await ok(host, "add_intents", {
@@ -475,7 +475,7 @@ describe("seal readiness", () => {
 	});
 
 	test("a resolved Intent and a closed Branch stop blocking seal", async () => {
-		const host = makeHost({ maxParallelPerKey: 2 });
+		const host = await makeHost({ maxParallelPerKey: 2 });
 		await enter(host);
 		await setContract(host, keys(["a"]));
 		await openBranch(host, "b1", "a");
@@ -492,7 +492,7 @@ describe("seal readiness", () => {
 
 describe("revisions and budgets", () => {
 	test("additive revisions run with live work while destructive ones are refused", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]), { budget: { maxAttemptsPerKey: 1 } });
 		await openBranch(host, "b1", "a");
@@ -551,7 +551,7 @@ describe("revisions and budgets", () => {
 	});
 
 	test("progress does not consume the delivered cap and a terminal outcome records at it", async () => {
-		const host = makeHost({ maxAttemptsPerKey: 1 });
+		const host = await makeHost({ maxAttemptsPerKey: 1 });
 		await enter(host);
 		await setContract(host, keys(["a"]));
 		await openBranch(host, "b1", "a");

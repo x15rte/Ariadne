@@ -258,6 +258,8 @@ export interface OmpExtensionApi {
 		};
 		readonly LSP_READONLY_ACTIONS: ReadonlySet<string>;
 	};
+	readonly logger?: { warn?(message: string): void };
+	setLabel(label: string): void;
 	registerCommand(name: string, options: OmpCommandOptions): void;
 	registerTool(tool: OmpToolDefinition): void;
 	getAllTools(): OmpToolInfo[];
@@ -295,6 +297,11 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 	const approvals = new Map<string, "read" | "write" | "exec">();
 
 	const currentCwd = (): string => lastContext?.cwd ?? process.cwd();
+
+	const logWarning = (message: string): void => {
+		if (pi.logger?.warn !== undefined) pi.logger.warn(message);
+		else console.warn(`[ariadne] ${message}`);
+	};
 
 	const subagentIdentity = (event: OmpSubagentEvent, ctx: OmpExtensionContext): AgentIdentity => {
 		if (event.agent !== undefined) return toAgent(event.agent);
@@ -579,13 +586,38 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		getCwd() {
 			return currentCwd();
 		},
+		async getPluginSettings(): Promise<Record<string, unknown>> {
+			try {
+				// Dynamic import: older omp builds lack this subpath, and extension load must survive.
+				const module: { getPluginSettings?: unknown } = await import(
+					"@oh-my-pi/pi-coding-agent/extensibility/plugins"
+				);
+				const readSettings = module.getPluginSettings;
+				if (typeof readSettings !== "function") {
+					logWarning("@oh-my-pi/pi-coding-agent/extensibility/plugins does not export getPluginSettings; using ARIADNE_CONFIG and defaults.");
+					return {};
+				}
+				return await (
+					readSettings as (pluginName: string, cwd: string) => Promise<Record<string, unknown>>
+				)("ariadne", currentCwd());
+			} catch (error) {
+				logWarning(
+					`Could not read Ariadne plugin settings (${error instanceof Error ? error.message : String(error)}); using ARIADNE_CONFIG and defaults.`,
+				);
+				return {};
+			}
+		},
+		warn: logWarning,
 		getConfig(): Partial<AriadneConfig> {
 			// Optional JSON overrides; invalid data falls back to the built-in defaults.
 			const raw = process.env["ARIADNE_CONFIG"];
 			if (raw === undefined || raw.trim() === "") return {};
 			try {
-				return sanitizeConfig(JSON.parse(raw));
-			} catch {
+				return sanitizeConfig(JSON.parse(raw), logWarning);
+			} catch (error) {
+				logWarning(
+					`Could not parse ARIADNE_CONFIG (${error instanceof Error ? error.message : String(error)}); using plugin settings and defaults.`,
+				);
 				return {};
 			}
 		},

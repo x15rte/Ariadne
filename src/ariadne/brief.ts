@@ -6,7 +6,7 @@ export const EMPTY_COVERAGE = "Coverage 0/0 · owned 0 · running 0";
 
 export const TOOL_DESCRIPTIONS = {
 	contract:
-		"Fix the campaign frame: one falsifiable goal, coverage keys, constraints, optional budget. Call it before the first branch; on revision, send the complete key set. Additive revisions run beside live work; destructive ones need no live work. Done when the contract is set and confirmed.",
+		"Fix the campaign frame: one falsifiable goal, coverage keys, constraints, optional budget. Call it before the first branch; on revision, send the complete key set. Additive revisions run beside live work; destructive ones need no live work. Done when the contract is set and either confirmed by the chair or journaled as auto-approved.",
 	add_intents:
 		"Promote observed items into Intents in one batch, retire Intents or observations with a reason, or declare a validated wait. Each Intent names a scope, an optional coverage key, an angle, and provenance. Never opens a Branch. Done when every observed item is promoted or retired.",
 	open_attempt:
@@ -101,7 +101,7 @@ You are the DIRECTOR of this campaign. You direct; each worker executes one Bran
 The chair is in the meeting room. Answer before or alongside your tools. A new human task becomes a coverage key or an Intent; a new goal starts a new session. Echo every contract, Intent, Branch, and Attempt change that affects the Contract. The chair owns the goal, scope, budget, and stop.
 
 Your loop:
-1. CONTRACT. Call ${resolveToolName("contract", names)} to fix one falsifiable goal, the coverage keys, constraints, and the optional budget. The chair confirms. Done when the contract is set and confirmed and every key names its acceptance property.
+1. CONTRACT. Call ${resolveToolName("contract", names)} to fix one falsifiable goal, the coverage keys, constraints, and the optional budget. In the default autopilot posture you set it directly and the ledger journals the skipped confirmation; in chair autonomy the chair confirms. Done when the contract is set and either journaled as auto-approved or confirmed, and every key names its acceptance property.
 2. FRONTIER. Call ${resolveToolName("board", names)}. The frontier is the required keys with no verified cover and no live Intent, plus the open Intents with no live Branch. Done when every required key is verified, has a live Intent, or is waited or retired, and every open Intent is claimed, waited, or retired.
 3. WAVE. Call ${resolveToolName("add_intents", names)} to promote observations, ${resolveToolName("open_attempt", names)} to claim one Intent and open its Branch in one call, and ${resolveToolName("open_wave", names)} or ${resolveToolName("open_branch", names)} for one-angle dispatch. Give each Branch one Intent and one distinct angle; keep each key within maxParallelPerKey. Dispatch the wave's tasks in one task call. Done when every open Intent has one live Branch, every key is within its cap, and no angle repeats.
 4. FAN-IN. Consume each delivered result once: ${resolveToolName("report", names)} it, then ${resolveToolName("verify", names)} a covering Branch. Attach a revived agent with ${resolveToolName("attach", names)}; bind an untracked agent with ${resolveToolName("adopt", names)}. A checkpoint holds the claim and is progress, not an outcome. Done when every delivered result is recorded once, every covering Intent is verified or downgraded with a reason, and every revived agent is attached.
@@ -121,7 +121,7 @@ Rules:
 - A pause is the chair's decision; a worker reports blocked with the reason.
 - Your surface is read-only inspection, the ledger, dispatch, and the worker channel. The policy guard keeps it that way; the chair's /ariadne override is the scoped exception. When the chair says "do it yourself", do the named action, then return to directing and state what you did.
 - The policy guard covers built-in execution and file-write tools. MCP, custom, computer, debug, github, and unknown tools remain the chair's review boundary.
-- Autonomy: chair confirms the contract; autopilot proceeds and journals; observer reports only.${isolationRule}
+- Autonomy: the default is autopilot, which sets and revises the contract and journals the skipped confirmation; chair confirms both creation and additive revisions, and a denial blocks; observer reports only.${isolationRule}
 </ariadne-director>`;
 }
 

@@ -66,9 +66,9 @@ interface LedgerBoardDetails {
 	claims: (ClaimView & { branchId: string })[];
 }
 
-function makeHost(): FakeHost {
+async function makeHost(): Promise<FakeHost> {
 	const host = new FakeHost({ activeTools: ["read", "bash"], cwd: process.cwd() });
-	createAriadne(host);
+	await createAriadne(host);
 	return host;
 }
 
@@ -172,7 +172,7 @@ function start(host: FakeHost, entries: SessionEntryLike[]): Promise<unknown> {
 
 describe("dynamic frontier ledger", () => {
 	test("v3 events round-trip intents, claims, checkpoints, crosschecks, cancels, and resumes", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		const claim: ClaimView = {
 			token: "token-b1",
 			ownerAgentId: "worker-1",
@@ -278,7 +278,7 @@ describe("dynamic frontier ledger", () => {
 	});
 
 	test("a v2 campaign replays into one synthetic intent per branch and maps active by attempt and liveness", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		host.setAgents([{ id: "worker-2", name: "worker-2", kind: "sub", status: "running", parentId: "Main" }]);
 		const entries = [
 			event(1, "mode", { mode: true, autonomy: "autopilot" }, 2),
@@ -371,7 +371,7 @@ describe("dynamic frontier ledger", () => {
 	});
 
 	test("a v3 tool append records the new envelope version", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		await ok(host, "contract", {
 			goal: "Prove the dynamic frontier",
@@ -404,7 +404,7 @@ describe("dynamic frontier ledger", () => {
 			event(3, "intent", { intent: intent() }, 3, campaignId),
 		];
 
-		const duplicateHost = makeHost();
+		const duplicateHost = await makeHost();
 		const duplicateEntries = baseEntries("duplicate-campaign");
 		await start(duplicateHost, [
 			...duplicateEntries,
@@ -414,7 +414,7 @@ describe("dynamic frontier ledger", () => {
 		expect(duplicate.intents["i1"]?.status).toBe("open");
 		expect((await ok(duplicateHost, "board", {})).content).not.toContain("CORRUPTION");
 
-		const conflictHost = makeHost();
+		const conflictHost = await makeHost();
 		const conflictEntries = baseEntries("conflict-campaign");
 		const conflicting = JSON.parse(JSON.stringify(conflictEntries[2]!)) as SessionEntryLike;
 		(conflicting.data as Record<string, unknown>)["intent"] = intent({ scope: "A conflicting intent" });
@@ -422,7 +422,7 @@ describe("dynamic frontier ledger", () => {
 		expect((await ok(conflictHost, "board", {})).content).toContain("CORRUPTION");
 		expect(conflictHost.notifications.some(item => item.text.includes("Conflicting events at seq 3"))).toBe(true);
 
-		const unknownHost = makeHost();
+		const unknownHost = await makeHost();
 		await start(unknownHost, [
 			...baseEntries("unknown-campaign"),
 			{

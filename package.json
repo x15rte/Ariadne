@@ -8,7 +8,169 @@
     "typecheck": "tsc --noEmit"
   },
   "omp": {
-    "extensions": ["./src/ariadne.ts"]
+    "description": "Autonomous campaign director with contract, intent frontier, evidence, and seal workflow.",
+    "extensions": ["./src/ariadne.ts"],
+    "settings": {
+      "autonomy": {
+        "type": "enum",
+        "description": "Default confirmation posture for new campaigns.",
+        "default": "autopilot",
+        "values": ["autopilot", "chair", "observer"]
+      },
+      "minAttempts": {
+        "type": "number",
+        "description": "Attempt floor: independent attempts that avoid a seal warning; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      },
+      "maxAttemptsPerKey": {
+        "type": "number",
+        "description": "Per-key attempt ceiling; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      },
+      "maxBranches": {
+        "type": "number",
+        "description": "Total Branch budget for a campaign; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      },
+      "maxActiveBranches": {
+        "type": "number",
+        "description": "Concurrent active Branch budget; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      },
+      "maxWallClockMs": {
+        "type": "number",
+        "description": "Campaign wall-clock budget in milliseconds; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      },
+      "maxCandidateIntents": {
+        "type": "number",
+        "description": "Candidate Intent budget per report; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      },
+      "staleAfterMs": {
+        "type": "number",
+        "description": "Liveness age that marks a Worker stale, in milliseconds; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      },
+      "autoReclaim": {
+        "type": "boolean",
+        "description": "Reclaim stale claims automatically.",
+        "default": false
+      },
+      "boardCompactTokens": {
+        "type": "number",
+        "description": "Token budget for the compact Board.",
+        "default": 2000,
+        "min": 1
+      },
+      "retroRecentAttempts": {
+        "type": "number",
+        "description": "Recent attempts shown in Retro.",
+        "default": 10,
+        "min": 1
+      },
+      "evidenceMaxBytes": {
+        "type": "number",
+        "description": "Maximum evidence file size in bytes; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      },
+      "evidenceTtlMs": {
+        "type": "number",
+        "description": "Evidence lifetime in milliseconds; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      },
+      "rehashEvidence": {
+        "type": "boolean",
+        "description": "Re-hash evidence on every check.",
+        "default": false
+      },
+      "briefMaxTokens": {
+        "type": "number",
+        "description": "Token budget for a Branch brief; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      },
+      "artifactRoot": {
+        "type": "string",
+        "description": "Directory for reports, exports, board snapshots, templates, and lessons.",
+        "default": ".omp/ariadne"
+      },
+      "sealReport": {
+        "type": "boolean",
+        "description": "Write a Markdown report on seal.",
+        "default": true
+      },
+      "boardSnapshot": {
+        "type": "boolean",
+        "description": "Write board.md on each Board update.",
+        "default": false
+      },
+      "compactionDigest": {
+        "type": "boolean",
+        "description": "Carry a campaign digest through compaction.",
+        "default": true
+      },
+      "lessons": {
+        "type": "boolean",
+        "description": "Append lessons from sealed campaigns.",
+        "default": false
+      },
+      "defaultTier": {
+        "type": "enum",
+        "description": "Default Worker tier for new Branches.",
+        "default": "unset",
+        "values": ["unset", "fast", "good"]
+      },
+      "isolationPreset": {
+        "type": "string",
+        "description": "Host worker-isolation preset name; empty means no preset.",
+        "default": ""
+      },
+      "readOnlyTools": {
+        "type": "string",
+        "description": "Comma-separated tool names the Director may call without approval.",
+        "default": ""
+      },
+      "maxParallelPerKey": {
+        "type": "number",
+        "description": "Active Intents per coverage key; 0 means no per-key cap.",
+        "default": 2,
+        "min": 0
+      },
+      "patrolIntervalMs": {
+        "type": "number",
+        "description": "Recovery patrol interval in milliseconds; 0 disables the patrol.",
+        "default": 600000,
+        "min": 0
+      },
+      "crosscheckWindowMs": {
+        "type": "number",
+        "description": "Cross-check window in milliseconds; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      },
+      "effortMs": {
+        "type": "number",
+        "description": "Advisory effort window carried into a brief, in milliseconds; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      },
+      "checkpointEveryMs": {
+        "type": "number",
+        "description": "Advisory checkpoint interval carried into a brief, in milliseconds; 0 leaves it unset.",
+        "default": 0,
+        "min": 0
+      }
+    }
   },
   "devDependencies": {
     "@tsconfig/strictest": "^2.0.9",

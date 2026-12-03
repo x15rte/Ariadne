@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAriadne } from "../src/ariadne/app";
 import type { AriadneConfig } from "../src/ariadne/config";
-import type { AgentIdentity, SessionEntryLike, ToolResult } from "../src/ariadne/host";
+import { CONFIG_HELP } from "../src/ariadne/help";
+import type { AgentIdentity, AgentLiveness, SessionEntryLike, ToolResult } from "../src/ariadne/host";
 import { FakeHost, type FakeHostOptions } from "./fake-host";
 
 const MAIN: AgentIdentity = { kind: "main", id: "Main", name: "main", depth: 0 };
@@ -36,7 +37,14 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeHost(options: { activeTools?: string[]; config?: Partial<AriadneConfig>; cwd?: string } = {}): FakeHost {
+async function makeHost(
+	options: {
+		activeTools?: string[];
+		config?: Partial<AriadneConfig>;
+		cwd?: string;
+		pluginSettings?: Record<string, unknown>;
+	} = {},
+): Promise<FakeHost> {
 	const cwd = options.cwd ?? mkdtempSync(join(tmpdir(), "ariadne-"));
 	if (options.cwd === undefined) dirs.push(cwd);
 	const fakeOptions: FakeHostOptions = {
@@ -45,7 +53,8 @@ function makeHost(options: { activeTools?: string[]; config?: Partial<AriadneCon
 	};
 	if (options.config !== undefined) fakeOptions.config = options.config;
 	const host = new FakeHost(fakeOptions);
-	createAriadne(host);
+	if (options.pluginSettings !== undefined) host.pluginSettings = options.pluginSettings;
+	await createAriadne(host);
 	return host;
 }
 
@@ -75,6 +84,16 @@ interface TestKey {
 
 function keys(ids: readonly string[], required = true): TestKey[] {
 	return ids.map(id => ({ id, description: `Description for ${id}`, required }));
+}
+
+function autopilotNotes(host: FakeHost): string[] {
+	return host.entries.flatMap(entry => {
+		const data = entry.data;
+		if (typeof data !== "object" || data === null) return [];
+		const event = data as { type?: unknown; note?: { text?: unknown } };
+		if (event.type !== "note" || typeof event.note?.text !== "string") return [];
+		return [event.note.text];
+	});
 }
 
 async function setContract(
@@ -121,6 +140,18 @@ async function linkWorker(host: FakeHost, branchId: string, agentId = branchId):
 	});
 }
 
+async function startWorker(
+	host: FakeHost,
+	id: string,
+	name = id,
+	status: "started" | "running" = "started",
+): Promise<void> {
+	await host.fire("subagent_lifecycle", {
+		agent: { kind: "sub", id, name, depth: 1, parentId: "Main" },
+		status,
+	});
+}
+
 async function report(
 	host: FakeHost,
 	id: string,
@@ -133,6 +164,69 @@ async function report(
 function details<T>(result: ToolResult): T {
 	return result.details as T;
 }
+
+const HELP_SUBCOMMANDS = [
+	"/ariadne [<goal>]",
+	"/ariadne help",
+	"/ariadne board [overlay]",
+	"/ariadne retro",
+	"/ariadne export board|retro|seal",
+	"/ariadne hint <text>",
+	"/ariadne tell <branch> <text>",
+	"/ariadne stop",
+	"/ariadne done [note]",
+	"/ariadne new [--template <name>]",
+	"/ariadne autonomy <chair|autopilot|observer> [directive]",
+	"/ariadne override <action>",
+	"/ariadne off",
+] as const;
+
+describe("help", () => {
+	test("/ariadne help renders the chair reference while Ariadne is off", async () => {
+		const host = await makeHost();
+		const activeBefore = host.getActiveTools();
+
+		await host.runCommand("ariadne", "help");
+
+		expect(host.sentMessages).toHaveLength(1);
+		const message = host.sentMessages[0]!;
+		expect(message.customType).toBe("ariadne.help");
+		expect(message.display).toBe(true);
+		const content = message.content;
+
+		for (const usage of HELP_SUBCOMMANDS) expect(content).toContain(usage);
+		for (const autonomy of ["autopilot", "chair", "observer"]) expect(content).toContain(autonomy);
+		for (const name of TOOL_NAMES) expect(content).toContain(name);
+		expect(content).toContain("Director tools");
+		expect(content).toContain("Worker-only tool");
+		for (const key of Object.keys(CONFIG_HELP)) expect(content).toContain(`${key}=`);
+		expect(content).toContain("autonomy=autopilot");
+		expect(content).toContain("maxParallelPerKey=2");
+		expect(content).toContain("patrolIntervalMs=600000");
+		expect(content).toContain("artifactRoot=.omp/ariadne");
+		expect(content).toContain("defaultTier=unset");
+		expect(content).toContain("readOnlyTools=unset");
+		expect(content).toContain("0 = unset");
+		expect(content).toContain("0 = no per-key cap");
+		expect(content).toContain("0 = disabled");
+		expect(content).toContain(".omp/ariadne/<campaign-id>/report-<timestamp>.md");
+		expect(content).toContain(".omp/ariadne/<campaign-id>/exports/{board,retro,seal}.{md,json}");
+		expect(content).toContain(".omp/ariadne/<campaign-id>/board.md");
+		expect(content).toContain(".omp/ariadne/templates/<name>.json");
+		expect(content).toContain(".omp/ariadne/lessons.md");
+
+		for (const marker of ["STATUS", "HYPOTHESIS", "SUMMARY", "FACTS", "EVIDENCE", "COVERS"]) {
+			expect(content).not.toContain(marker);
+		}
+
+		expect(host.commands.get("ariadne")?.description.toLowerCase()).toContain("help");
+		expect(host.notifications).toHaveLength(0);
+		expect(host.entries).toHaveLength(0);
+		expect(host.getActiveTools()).toEqual(activeBefore);
+		expect(host.status.has("ariadne")).toBe(false);
+		expect(host.widgets.has("ariadne")).toBe(false);
+	});
+});
 
 interface UsageView {
 	tokens?: number;
@@ -279,9 +373,18 @@ function steerEvents(host: FakeHost): unknown[] {
 	});
 }
 
+function spawnEvents(host: FakeHost): Record<string, unknown>[] {
+	return host.branchEntries.flatMap(entry => {
+		const data = entry.data;
+		if (typeof data !== "object" || data === null || Array.isArray(data)) return [];
+		const record = data as Record<string, unknown>;
+		return record["type"] === "spawn" ? [record] : [];
+	});
+}
+
 describe("mode shell and prompt", () => {
 	test("entering adds every Ariadne tool and leaving removes only those", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 
 		expect(host.getActiveTools().sort()).toEqual(["bash", "read", ...TOOL_NAMES].sort());
@@ -297,7 +400,7 @@ describe("mode shell and prompt", () => {
 	});
 
 	test("the director prompt is complete and main-only", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		const main = await host.fire("before_agent_start", {
 			agent: MAIN,
@@ -329,7 +432,7 @@ describe("mode shell and prompt", () => {
 	});
 
 	test("the director prompt names the configured isolation preset without a security claim", async () => {
-		const host = makeHost({ config: { isolationPreset: "worktree" } });
+		const host = await makeHost({ config: { isolationPreset: "worktree" } });
 		await enter(host);
 		const main = await host.fire("before_agent_start", {
 			agent: MAIN,
@@ -345,7 +448,7 @@ describe("mode shell and prompt", () => {
 	});
 
 	test("every tool rejects a non-director without journaling", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		const before = host.entries.length;
 		for (const name of TOOL_NAMES) {
@@ -360,7 +463,7 @@ describe("mode shell and prompt", () => {
 
 describe("contract and coverage", () => {
 	test("contract sets required keys and board names the frontier", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, [
 			{ id: "a", description: "A is covered", required: true },
@@ -376,7 +479,7 @@ describe("contract and coverage", () => {
 	});
 
 	test("additive revision runs beside live work; structural revision is refused", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		await open(host, "b1", "a");
@@ -412,7 +515,7 @@ describe("contract and coverage", () => {
 	});
 
 	test("retirement needs a reason and a retired id is never re-added", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		const missingReason = await failed(host, "contract", {
@@ -437,7 +540,7 @@ describe("contract and coverage", () => {
 
 describe("board snapshot", () => {
 	test("an enabled board writes the complete board snapshot under the artifact root", async () => {
-		const host = makeHost({ config: { boardSnapshot: true } });
+		const host = await makeHost({ config: { boardSnapshot: true } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -459,7 +562,7 @@ describe("board snapshot", () => {
 	});
 
 	test("an enabled seal writes the board snapshot apart from report artifacts", async () => {
-		const host = makeHost({ config: { boardSnapshot: true } });
+		const host = await makeHost({ config: { boardSnapshot: true } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -479,7 +582,7 @@ describe("board snapshot", () => {
 	});
 
 	test("a disabled board snapshot writes no file for board or seal", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -498,7 +601,7 @@ describe("board snapshot", () => {
 	});
 
 	test("a snapshot write failure warns and does not block board or seal", async () => {
-		const host = makeHost({ config: { boardSnapshot: true } });
+		const host = await makeHost({ config: { boardSnapshot: true } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -543,7 +646,7 @@ describe("board snapshot", () => {
 
 describe("export", () => {
 	test("export board writes the full board as Markdown and its details as JSON", async () => {
-		const host = makeHost({ config: { boardSnapshot: true } });
+		const host = await makeHost({ config: { boardSnapshot: true } });
 		await enter(host);
 		await setContract(host, keys(["a"]));
 		await open(host, "b1", "a");
@@ -585,7 +688,7 @@ describe("export", () => {
 	});
 
 	test("export retro writes the retro as Markdown and its details as JSON", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -627,7 +730,7 @@ describe("export", () => {
 	});
 
 	test("export seal writes the existing report and receipt without running another seal", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -674,7 +777,7 @@ describe("export", () => {
 	});
 
 	test("export seal warns and writes nothing when there is no receipt", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		const campaignId = campaignIdOf(host);
@@ -696,7 +799,7 @@ describe("export", () => {
 	});
 
 	test("a board export write failure warns and writes no files", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -723,7 +826,7 @@ describe("export", () => {
 
 describe("open branch, brief, and hints", () => {
 	test("a branch brief is self-contained and a same-key angle is distinct", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		expect(await failed(host, "open_branch", {
@@ -782,7 +885,7 @@ describe("open branch, brief, and hints", () => {
 	});
 
 	test("retry briefs carry prior evidence and hints are durable", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -800,7 +903,7 @@ describe("open branch, brief, and hints", () => {
 
 describe("multi-key wave", () => {
 	test("a valid wave opens one-key branches and returns one task batch", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 
@@ -864,7 +967,7 @@ describe("multi-key wave", () => {
 	});
 
 	test("wave parent ids are canonicalized case-insensitively", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		const opened = details<WaveDetails>(
@@ -889,7 +992,7 @@ describe("multi-key wave", () => {
 	});
 
 	test("duplicate angles, per-key caps, and ids reject the whole wave atomically", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		const before = host.branchEntries.length;
@@ -942,7 +1045,7 @@ describe("multi-key wave", () => {
 	});
 
 	test("the branch budget rejects the whole wave and leaves existing branches intact", async () => {
-		const host = makeHost({ config: { maxBranches: 2 } });
+		const host = await makeHost({ config: { maxBranches: 2 } });
 		await enter(host);
 		await setContract(host, keys(["a", "b", "c"]));
 		const before = host.branchEntries.length;
@@ -974,7 +1077,7 @@ describe("multi-key wave", () => {
 	});
 
 	test("replay preserves the wave and every branch keeps one key", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		const opened = details<WaveDetails>(await ok(host, "open_wave", {
@@ -986,7 +1089,7 @@ describe("multi-key wave", () => {
 		const wave = opened.wave;
 		const entries = host.branchEntries.map(entry => ({ ...entry }));
 
-		const restarted = makeHost({ cwd: host.getCwd() });
+		const restarted = await makeHost({ cwd: host.getCwd() });
 		restarted.seedBranch(entries);
 		restarted.setSessionId("session-2");
 		await restarted.fire("session_start", { agent: MAIN });
@@ -1012,7 +1115,7 @@ describe("multi-key wave", () => {
 
 describe("report, facts, and verify", () => {
 	test("covered needs path evidence, facts need evidence, and an unverified cover blocks takeover", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1066,7 +1169,7 @@ describe("report, facts, and verify", () => {
 	});
 
 	test("paused requires the worker to be stopped first", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1088,7 +1191,7 @@ describe("report, facts, and verify", () => {
 	});
 
 	test("refuted requires evidence and leaves the key on the frontier", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1104,7 +1207,7 @@ describe("report, facts, and verify", () => {
 	});
 
 	test("verify hashes the covering attempt and ignores an older bad path", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		await open(host, "b1", "a");
@@ -1134,7 +1237,7 @@ describe("report, facts, and verify", () => {
 	});
 
 	test("evidenceMaxBytes refuses an oversized file", async () => {
-		const host = makeHost({ config: { evidenceMaxBytes: 4 } });
+		const host = await makeHost({ config: { evidenceMaxBytes: 4 } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1149,7 +1252,7 @@ describe("report, facts, and verify", () => {
 
 describe("candidate ranking", () => {
 	test("a repeated candidate ranks above a newer single candidate on the full board", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		await open(host, "b1", "a");
@@ -1182,7 +1285,7 @@ describe("candidate ranking", () => {
 	});
 
 	test("equal counts order by latest time then text, and Retro mirrors the ranking", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		await open(host, "b1", "a");
@@ -1224,7 +1327,7 @@ describe("candidate ranking", () => {
 	});
 
 	test("a single candidate works and keeps its key basis", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1241,7 +1344,7 @@ describe("candidate ranking", () => {
 	});
 
 	test("an empty candidate list renders an explicit empty ranking on Board and Retro", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 
@@ -1252,7 +1355,7 @@ describe("candidate ranking", () => {
 	});
 
 	test("ranking never opens a branch or key, appends state, or changes the seal verdict", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1280,7 +1383,7 @@ describe("candidate ranking", () => {
 
 describe("seal", () => {
 	test("seal blocks a frontier and passes only when required keys are proven", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		const empty = await ok(host, "seal", {});
 		expect(sealDetails(empty).blockers.map(item => item.code)).toContain("NO_CONTRACT");
@@ -1318,7 +1421,7 @@ describe("seal", () => {
 	});
 
 	test("a successful seal records a receipt on details, board, and replay", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1347,7 +1450,7 @@ describe("seal", () => {
 		expect(board.receipt).toEqual(receipt);
 
 		const entries = host.branchEntries.map(entry => ({ ...entry }));
-		const restarted = makeHost({ cwd: host.getCwd() });
+		const restarted = await makeHost({ cwd: host.getCwd() });
 		restarted.seedBranch(entries);
 		restarted.setSessionId("session-2");
 		await restarted.fire("session_start", { agent: MAIN });
@@ -1356,7 +1459,7 @@ describe("seal", () => {
 	});
 
 	test("repeated seals append receipts and the latest is current", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1405,7 +1508,7 @@ describe("seal", () => {
 		expect(board.coverage.counts["covered"]).toBe(1);
 
 		const entries = host.branchEntries.map(entry => ({ ...entry }));
-		const restarted = makeHost({ cwd: host.getCwd() });
+		const restarted = await makeHost({ cwd: host.getCwd() });
 		restarted.seedBranch(entries);
 		restarted.setSessionId("session-2");
 		await restarted.fire("session_start", { agent: MAIN });
@@ -1414,7 +1517,7 @@ describe("seal", () => {
 	});
 
 	test("a failed report write returns the tool error and leaves no receipt", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1431,7 +1534,7 @@ describe("seal", () => {
 	});
 
 	test("a hash failure warns and leaves no receipt", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1451,7 +1554,7 @@ describe("seal", () => {
 	});
 
 	test("re-hash reports a changed path as EVIDENCE_CHANGED without changing the verdict", async () => {
-		const host = makeHost({ config: { rehashEvidence: true } });
+		const host = await makeHost({ config: { rehashEvidence: true } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1468,7 +1571,7 @@ describe("seal", () => {
 	});
 
 	test("re-hash reports evidence older than the TTL as EVIDENCE_EXPIRED", async () => {
-		const host = makeHost({ config: { rehashEvidence: true, evidenceTtlMs: 1000 } });
+		const host = await makeHost({ config: { rehashEvidence: true, evidenceTtlMs: 1000 } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1485,7 +1588,7 @@ describe("seal", () => {
 	});
 
 	test("re-hash reports a missing path as EVIDENCE_MISSING", async () => {
-		const host = makeHost({ config: { rehashEvidence: true } });
+		const host = await makeHost({ config: { rehashEvidence: true } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1502,7 +1605,7 @@ describe("seal", () => {
 	});
 
 	test("re-hash is off by default and reports no evidence warnings", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1521,7 +1624,7 @@ describe("seal", () => {
 	});
 
 	test("re-hash warnings leave the verified branch snapshot and ledger unchanged", async () => {
-		const host = makeHost({ config: { rehashEvidence: true } });
+		const host = await makeHost({ config: { rehashEvidence: true } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1547,7 +1650,7 @@ describe("seal", () => {
 	});
 
 	test("sealReport disabled writes no report and no receipt", async () => {
-		const host = makeHost({ config: { sealReport: false } });
+		const host = await makeHost({ config: { sealReport: false } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1564,7 +1667,7 @@ describe("seal", () => {
 	});
 
 	test("evidence hints match the bare path value", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, [
 			{
@@ -1584,7 +1687,7 @@ describe("seal", () => {
 	});
 
 	test("retired required keys produce closed_with_gaps, not proven", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		await open(host, "b1", "a");
@@ -1601,7 +1704,7 @@ describe("seal", () => {
 	});
 
 	test("untracked and running terminal workers gate the seal", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1627,7 +1730,7 @@ describe("seal", () => {
 
 describe("lessons", () => {
 	test("an enabled seal writes a lesson and a later brief points to it", async () => {
-		const host = makeHost({ config: { lessons: true } });
+		const host = await makeHost({ config: { lessons: true } });
 		await enter(host);
 		await setContract(host, [
 			{ id: "a", description: "A is covered", required: true },
@@ -1659,7 +1762,7 @@ describe("lessons", () => {
 	});
 
 	test("repeated seals append another lesson block", async () => {
-		const host = makeHost({ config: { lessons: true } });
+		const host = await makeHost({ config: { lessons: true } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1681,7 +1784,7 @@ describe("lessons", () => {
 	});
 
 	test("lessons disabled writes no file and adds no brief pointer", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, [
 			{ id: "a", description: "A is covered", required: true },
@@ -1700,7 +1803,7 @@ describe("lessons", () => {
 	});
 
 	test("a lesson write failure warns but does not fail seal", async () => {
-		const host = makeHost({ config: { lessons: true, sealReport: false } });
+		const host = await makeHost({ config: { lessons: true, sealReport: false } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1726,7 +1829,7 @@ describe("lessons", () => {
 
 describe("spawn observer", () => {
 	test("sync, batch, and async results record actual ids and models", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b", "c"]));
 		await open(host, "b1", "a");
@@ -1763,7 +1866,7 @@ describe("spawn observer", () => {
 	});
 
 	test("a nameless task result links its actual agent id to the matching branch", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a"]));
 		await open(host, "b1", "a");
@@ -1780,7 +1883,7 @@ describe("spawn observer", () => {
 	});
 
 	test("an unmapped agent stays untracked on the board and retro and seal still flags it", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a"]));
 		await open(host, "b1", "a");
@@ -1803,8 +1906,8 @@ describe("spawn observer", () => {
 		expect(codes(sealed.blockers)).toContain("UNTRACKED_AGENT");
 	});
 
-	test("a nameless result for an already-tracked branch records no second spawn", async () => {
-		const host = makeHost();
+	test("a later result for an already-tracked branch merges into the same branch", async () => {
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a"]));
 		await open(host, "b1", "a");
@@ -1819,24 +1922,18 @@ describe("spawn observer", () => {
 			agent: MAIN,
 			toolName: "task",
 			input: { context: "campaign" },
-			details: { results: [{ id: "b1-3", status: "completed" }] },
+			details: { results: [{ id: "b1-3", status: "completed", tokens: 9 }] },
 			isError: false,
 		});
 		const board = details<BoardDetails>(await ok(host, "board", {}));
-		expect(board.branches.find(item => item.id === "b1")?.spawn?.agentId).toBe("b1-2");
-		const spawnEvents = host.branchEntries.filter(entry => {
-			const data = entry.data;
-			return (
-				typeof data === "object" &&
-				data !== null &&
-				(data as Record<string, unknown>)["type"] === "spawn"
-			);
-		});
-		expect(spawnEvents).toHaveLength(1);
+		expect(board.branches).toHaveLength(1);
+		expect(board.branches.find(item => item.id === "b1")?.spawn?.agentId).toBe("b1-3");
+		expect(board.branches.find(item => item.id === "b1")?.spawn?.usage?.tokens).toBe(9);
+		expect(spawnEvents(host)).toHaveLength(2);
 	});
 
 	test("failed calls record no spawn; async progress records the running id", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		await open(host, "b1", "a");
@@ -1863,9 +1960,193 @@ describe("spawn observer", () => {
 	});
 });
 
+describe("early branch binding", () => {
+	const worker = (id: string, name: string): AgentLiveness => ({
+		id,
+		name,
+		kind: "sub",
+		status: "running",
+		running: true,
+		parentId: "Main",
+		activity: "reading src/app.ts",
+		lastActivity: 1_699_999_997_000,
+	});
+
+	test("a lifecycle start binds the branch before any task result", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host, keys(["a"]));
+		await open(host, "b1", "a");
+		host.setAgents([worker("b1-worker", "b1")]);
+
+		await startWorker(host, "b1-worker", "b1");
+
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.branches.find(item => item.id === "b1")?.spawn?.agentId).toBe("b1-worker");
+		expect(statusOf(host)).toContain("owned 0");
+		expect(statusOf(host)).toContain("running 1");
+		const widget = (host.widgets.get("ariadne") ?? []).join("\n");
+		expect(widget).toContain("b1");
+		expect(widget).toContain("activity=reading src/app.ts");
+		expect(spawnEvents(host)).toHaveLength(1);
+	});
+
+	test("tell steers the worker while the branch is running", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await startWorker(host, "b1-worker", "b1");
+		const at = host.now();
+
+		await host.runCommand("ariadne", "tell b1 Check the parser.");
+
+		expect(host.deliveries).toEqual([{ agentId: "b1-worker", text: "Check the parser." }]);
+		expect(steerEvents(host)).toEqual([
+			{ at, branchId: "b1", agentId: "b1-worker", text: "Check the parser.", author: "human" },
+		]);
+		expect(host.notifications.at(-1)?.level).toBe("info");
+	});
+
+	test("a later task result merges usage and draft into the early binding", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		host.setAgents([worker("b1-worker", "b1")]);
+		await startWorker(host, "b1-worker", "b1");
+		host.advance(1000);
+
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-worker",
+						status: "completed",
+						tokens: 42,
+						requests: 2,
+						durationMs: 500,
+						resolvedModel: "p/m",
+						patchPath: "b1.patch",
+						branchName: "ariadne/b1",
+						structuredOutput: {
+							data: {
+								status: "covered",
+								hypothesis: "The proof exists",
+								summary: "Merged proof of a.",
+								evidence: [],
+								facts: [],
+								covers: "a",
+							},
+						},
+					},
+				],
+			},
+			isError: false,
+		});
+
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		const branches = board.branches.filter(item => item.id === "b1");
+		expect(branches).toHaveLength(1);
+		const spawn = branches[0]?.spawn;
+		expect(spawn?.agentId).toBe("b1-worker");
+		expect(spawn?.model).toBe("p/m");
+		expect(spawn?.usage).toEqual({
+			tokens: 42,
+			requests: 2,
+			durationMs: 500,
+			model: "p/m",
+		});
+		expect(spawn?.patchPath).toBe("b1.patch");
+		expect(spawn?.branchName).toBe("ariadne/b1");
+		expect(spawnEvents(host)).toHaveLength(2);
+
+		const drafted = details<DraftBoardDetails>(await ok(host, "board", {}));
+		expect(drafted.branches.find(item => item.id === "b1")?.draft?.summary).toBe("Merged proof of a.");
+		const full = await ok(host, "board", { detail: "full" });
+		expect(full.content).toContain("agent=b1-worker");
+		expect(full.content).toContain("usage=tokens=42");
+		expect(full.content).toContain("patch=b1.patch");
+		expect(full.content).toContain("branch=ariadne/b1");
+		expect(full.content).toContain("draft=covered");
+		expect((await ok(host, "retro", {})).content).toContain("Campaign usage: tokens=42");
+		expect(statusOf(host)).toContain("owned 0");
+		expect(statusOf(host)).toContain("running 1");
+	});
+
+	test("replay keeps the early binding and agent id", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await startWorker(host, "b1-worker", "b1", "running");
+		const entries = host.branchEntries.map(entry => ({ ...entry }));
+
+		const restarted = await makeHost({ cwd: host.getCwd() });
+		restarted.seedBranch(entries);
+		restarted.setSessionId("session-2");
+		await restarted.fire("session_start", { agent: MAIN });
+
+		const board = details<BoardDetails>(await ok(restarted, "board", {}));
+		expect(board.branches.find(item => item.id === "b1")?.spawn?.agentId).toBe("b1-worker");
+		const replayed = spawnEvents(restarted);
+		expect(replayed).toHaveLength(1);
+		expect((replayed[0]?.["branch"] as { spawn?: { agentId?: string } } | undefined)?.spawn?.agentId).toBe(
+			"b1-worker",
+		);
+	});
+
+	test("a missing worker projects as orphaned and a parked worker as quiet", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		host.setAgents([worker("b1-worker", "b1")]);
+		await startWorker(host, "b1-worker", "b1");
+
+		const running = details<BoardDetails>(await ok(host, "board", {}));
+		expect(running.coverage.counts["running"]).toBe(1);
+
+		host.setAgents([]);
+		const orphaned = details<BoardDetails>(await ok(host, "board", {}));
+		expect(orphaned.coverage.counts["orphaned"]).toBe(1);
+		expect(orphaned.coverage.counts["running"]).toBe(0);
+
+		host.setAgents([
+			{ id: "b1-worker", name: "b1", kind: "sub", status: "parked", parentId: "Main" },
+		]);
+		const quiet = details<BoardDetails>(await ok(host, "board", {}));
+		expect(quiet.coverage.counts["quiet"]).toBe(1);
+		expect(quiet.coverage.counts["orphaned"]).toBe(0);
+	});
+
+	test("an unmatched lifecycle starts no branch and leaves the agent untracked", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host, keys(["a"]));
+		await open(host, "b1", "a");
+		host.setAgents([
+			{ id: "stray-9", name: "stray", kind: "sub", status: "parked", parentId: "Main" },
+		]);
+
+		await startWorker(host, "stray-9", "stray");
+
+		const board = await ok(host, "board", { detail: "full" });
+		expect(board.content).toContain("Untracked agents:");
+		expect(board.content).toContain("- stray-9 name=stray status=parked parent=Main");
+		const parsed = details<BoardDetails>(await ok(host, "board", {}));
+		expect(parsed.branches).toHaveLength(1);
+		expect(parsed.branches[0]?.spawn).toBeUndefined();
+		expect(spawnEvents(host)).toHaveLength(0);
+	});
+});
+
 describe("report draft", () => {
 	test("structured output becomes a visible draft that report accepts and clears", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -1940,7 +2221,7 @@ describe("report draft", () => {
 	});
 
 	test("envelope output becomes a draft only when structured output is absent", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		await open(host, "b1", "a");
@@ -2023,7 +2304,7 @@ describe("report draft", () => {
 	});
 
 	test("invalid envelopes warn, leave no draft, and create no attempt", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b", "c", "d"]));
 		const cases = [
@@ -2090,7 +2371,7 @@ describe("report draft", () => {
 	});
 
 	test("malformed draft evidence and unbacked facts are rejected when the spawn is observed", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b", "c", "d"]));
 		const malformed = [
@@ -2191,7 +2472,7 @@ describe("report draft", () => {
 	});
 
 	test("a spawn draft survives replay and remains acceptable", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -2219,7 +2500,7 @@ describe("report draft", () => {
 		});
 		const entries = host.branchEntries.map(entry => ({ ...entry }));
 
-		const restarted = makeHost({ cwd: host.getCwd() });
+		const restarted = await makeHost({ cwd: host.getCwd() });
 		restarted.seedBranch(entries);
 		restarted.setSessionId("session-2");
 		await restarted.fire("session_start", { agent: MAIN });
@@ -2242,7 +2523,7 @@ describe("report draft", () => {
 
 describe("usage record", () => {
 	test("a complete task result carries usage onto the spawn and attempt and the board, retro, and seal show it", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -2300,7 +2581,7 @@ describe("usage record", () => {
 	});
 
 	test("a partial task result records only known fields and never zero defaults", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -2348,7 +2629,7 @@ describe("usage record", () => {
 	});
 
 	test("usage attaches to one attempt when an attempt predates settlement", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -2391,7 +2672,7 @@ describe("usage record", () => {
 	});
 
 	test("campaign usage rounds money at the display boundary", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		await open(host, "b1", "a");
@@ -2413,7 +2694,7 @@ describe("usage record", () => {
 	});
 
 	test("stopping a branch carries its settled usage onto the synthetic attempt", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -2445,7 +2726,7 @@ describe("usage record", () => {
 	});
 
 	test("usage survives replay and the campaign total counts one record per spawn", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -2471,7 +2752,7 @@ describe("usage record", () => {
 		await report(host, "b1", "progress");
 		const entries = host.branchEntries.map(entry => ({ ...entry }));
 
-		const restarted = makeHost({ cwd: host.getCwd() });
+		const restarted = await makeHost({ cwd: host.getCwd() });
 		restarted.seedBranch(entries);
 		restarted.setSessionId("session-2");
 		await restarted.fire("session_start", { agent: MAIN });
@@ -2526,7 +2807,7 @@ describe("model rotation hint", () => {
 	}
 
 	test("consecutive attempts on one key that reuse a model warn on board, retro, and seal", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await attemptWithModel(host, "b1", "a", "p/m", "exhausted");
@@ -2541,7 +2822,7 @@ describe("model rotation hint", () => {
 	});
 
 	test("rotating the model across consecutive attempts produces no warning", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await attemptWithModel(host, "b1", "a", "p/m", "exhausted");
@@ -2557,7 +2838,7 @@ describe("model rotation hint", () => {
 	});
 
 	test("a missing model breaks the consecutive sequence and produces no warning", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await attemptWithModel(host, "b1", "a", "p/m", "exhausted");
@@ -2574,7 +2855,7 @@ describe("model rotation hint", () => {
 	});
 
 	test("a repeated model warning never blocks proof or changes the verdict", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, [
 			{ id: "a", description: "A", required: true },
@@ -2601,7 +2882,7 @@ describe("model rotation hint", () => {
 
 describe("policy guard and autonomy", () => {
 	test("main execution is blocked, allowed writes and workers pass, and override is one-shot", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		for (const toolName of ["bash", "edit", "eval", "browser", "ast_edit"]) {
 			const result = await host.fire("tool_call", { agent: MAIN, toolName, input: {} });
@@ -2639,7 +2920,7 @@ describe("policy guard and autonomy", () => {
 	});
 
 	test("read-approved and allowlisted tools pass the guard", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		host.registerTool({
 			name: "analysis-read",
@@ -2667,7 +2948,7 @@ describe("policy guard and autonomy", () => {
 		expect(unknown?.block).toBe(true);
 		expect(unknown?.reason).toContain("readOnlyTools");
 
-		const allowlisted = makeHost({ config: { readOnlyTools: ["analysis-plain"] } });
+		const allowlisted = await makeHost({ config: { readOnlyTools: ["analysis-plain"] } });
 		await enter(allowlisted);
 		allowlisted.registerTool({
 			name: "analysis-plain",
@@ -2681,7 +2962,7 @@ describe("policy guard and autonomy", () => {
 	});
 
 	test("a configured isolation preset allows an isolated task", async () => {
-		const host = makeHost({ config: { isolationPreset: "worktree" } });
+		const host = await makeHost({ config: { isolationPreset: "worktree" } });
 		await enter(host);
 		await setContract(host);
 		const opened = await open(host, "b1", "a");
@@ -2736,7 +3017,7 @@ describe("policy guard and autonomy", () => {
 	test("an absent or empty isolation preset still blocks an isolated task", async () => {
 		const configs: Partial<AriadneConfig>[] = [{}, { isolationPreset: "" }, { isolationPreset: "   " }];
 		for (const config of configs) {
-			const host = makeHost({ config });
+			const host = await makeHost({ config });
 			await enter(host);
 			const result = await host.fire("tool_call", { agent: MAIN, toolName: "task", input: { isolated: true } });
 			expect(result?.block).toBe(true);
@@ -2745,7 +3026,7 @@ describe("policy guard and autonomy", () => {
 	});
 
 	test("observer autonomy blocks an isolated task even with a configured preset", async () => {
-		const host = makeHost({ config: { isolationPreset: "worktree" } });
+		const host = await makeHost({ config: { isolationPreset: "worktree" } });
 		await enter(host);
 		await host.runCommand("ariadne", "autonomy observer");
 		const result = await host.fire("tool_call", { agent: MAIN, toolName: "task", input: { isolated: true } });
@@ -2754,8 +3035,9 @@ describe("policy guard and autonomy", () => {
 	});
 
 	test("chair confirms, autopilot skips, and observer blocks writes and dispatch", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
+		await host.runCommand("ariadne", "autonomy chair");
 		host.setConfirm(false);
 		const denied = await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} });
 		expect(denied?.block).toBe(true);
@@ -2794,9 +3076,95 @@ describe("policy guard and autonomy", () => {
 	});
 });
 
+describe("default autonomy posture", () => {
+	test("a new campaign defaults to autopilot and creates the contract without confirmation", async () => {
+		const host = await makeHost();
+		await enter(host);
+		host.setConfirm(false);
+		const confirmations = host.confirmMessages.length;
+
+		expect((await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} }))?.block).not.toBe(true);
+		await setContract(host);
+
+		expect(host.confirmMessages.length).toBe(confirmations);
+		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("autopilot");
+		expect(autopilotNotes(host)).toEqual(["Contract set in autopilot without chair confirmation."]);
+	});
+
+	test("an autopilot additive revision skips confirmation and journals once per call", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host, keys(["a"]));
+		host.setConfirm(false);
+		const confirmations = host.confirmMessages.length;
+
+		expect((await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} }))?.block).not.toBe(true);
+		await setContract(host, keys(["a", "b"]), { revise: true, reason: "add b" });
+
+		expect(host.confirmMessages.length).toBe(confirmations);
+		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("autopilot");
+		expect(autopilotNotes(host)).toHaveLength(2);
+	});
+
+	test("chair creation and additive revision confirm, and a denial blocks", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await host.runCommand("ariadne", "autonomy chair");
+		host.setConfirm(false);
+		const denied = await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} });
+		expect(denied?.block).toBe(true);
+		expect(denied?.reason).toContain("CHAIR_DENIED");
+
+		host.setConfirm(true);
+		const confirmations = host.confirmMessages.length;
+		expect((await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} }))?.block).not.toBe(true);
+		await setContract(host, keys(["a"]));
+		expect(host.confirmMessages.length).toBe(confirmations + 1);
+		expect((await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} }))?.block).not.toBe(true);
+		await setContract(host, keys(["a", "b"]), { revise: true, reason: "add b" });
+		expect(host.confirmMessages.length).toBe(confirmations + 2);
+
+		host.setConfirm(false);
+		const beforeDeniedRevision = host.branchEntries.length;
+		const deniedRevision = await host.fire("tool_call", {
+			agent: MAIN,
+			toolName: "contract",
+			input: { revise: true, reason: "add c" },
+		});
+		expect(deniedRevision?.block).toBe(true);
+		expect(deniedRevision?.reason).toContain("CHAIR_DENIED");
+		expect(host.branchEntries.length).toBe(beforeDeniedRevision);
+		expect(autopilotNotes(host)).toEqual([]);
+	});
+
+	test("a persisted chair campaign stays manual after replay", async () => {
+		const host = await makeHost();
+		host.seedBranch([legacyMode(1, "chair")]);
+		await host.fire("session_start", { agent: MAIN });
+
+		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("chair");
+		host.setConfirm(false);
+		const denied = await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} });
+		expect(denied?.block).toBe(true);
+		expect(denied?.reason).toContain("CHAIR_DENIED");
+	});
+
+	test("a persisted autopilot campaign stays automatic after replay", async () => {
+		const host = await makeHost();
+		host.seedBranch([legacyMode()]);
+		await host.fire("session_start", { agent: MAIN });
+
+		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("autopilot");
+		host.setConfirm(false);
+		const confirmations = host.confirmMessages.length;
+		expect((await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} }))?.block).not.toBe(true);
+		expect(host.confirmMessages.length).toBe(confirmations);
+	});
+});
+
 describe("steer command", () => {
 	test("tell delivers to the branch worker, records a Steer, and shows it on the board and retro", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -2823,7 +3191,7 @@ describe("steer command", () => {
 	});
 
 	test("tell refuses a missing branch without delivering or recording a Steer", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		const entriesBefore = host.branchEntries.length;
@@ -2838,7 +3206,7 @@ describe("steer command", () => {
 	});
 
 	test("tell refuses a branch without a worker without delivering or recording a Steer", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -2855,7 +3223,7 @@ describe("steer command", () => {
 	});
 
 	test("tell reports a failed delivery and records no Steer", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -2873,7 +3241,7 @@ describe("steer command", () => {
 	});
 
 	test("tell refuses a terminal branch without delivering or recording a Steer", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -2891,7 +3259,7 @@ describe("steer command", () => {
 	});
 
 	test("observer autonomy cannot tell a worker", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -2909,7 +3277,7 @@ describe("steer command", () => {
 	});
 
 	test("a Steer replays with the campaign and later tells append after it", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -2919,7 +3287,7 @@ describe("steer command", () => {
 		await host.runCommand("ariadne", "tell b1 Check the parser.");
 		const entries = host.branchEntries.map(entry => ({ ...entry }));
 
-		const restarted = makeHost({ cwd: host.getCwd() });
+		const restarted = await makeHost({ cwd: host.getCwd() });
 		restarted.seedBranch(entries);
 		restarted.setSessionId("session-2");
 		await restarted.fire("session_start", { agent: MAIN });
@@ -2943,7 +3311,7 @@ describe("steer command", () => {
 
 describe("board, retro, and status", () => {
 	test("board --overlay opens the full board in the TUI without the text fallback", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a"]));
 		await open(host, "b1", "a");
@@ -2960,7 +3328,7 @@ describe("board, retro, and status", () => {
 	});
 
 	test("board --overlay falls back to the text board when the host cannot overlay", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		host.setOverlayAvailable(false);
 		await enter(host);
 		await setContract(host, keys(["a"]));
@@ -2975,7 +3343,7 @@ describe("board, retro, and status", () => {
 	});
 
 	test("board --overlay is read-only and leaves the ledger and UI untouched", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a"]));
 		await open(host, "b1", "a");
@@ -2995,7 +3363,7 @@ describe("board, retro, and status", () => {
 	});
 
 	test("board --overlay stays read-only with reclaim and snapshots enabled", async () => {
-		const host = makeHost({
+		const host = await makeHost({
 			config: { autoReclaim: true, staleAfterMs: 100, boardSnapshot: true },
 		});
 		await enter(host);
@@ -3025,7 +3393,7 @@ describe("board, retro, and status", () => {
 	});
 
 	test("board supports compact and full, retro shows angles, and commands print", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3053,7 +3421,7 @@ describe("board, retro, and status", () => {
 	});
 
 	test("retro renders each fact with its branch, attempt identity/time, and evidence", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3072,7 +3440,7 @@ describe("board, retro, and status", () => {
 	});
 
 	test("retro fact provenance carries command evidence", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3091,7 +3459,7 @@ describe("board, retro, and status", () => {
 	});
 
 	test("retro fact provenance survives replay and the verdict is unchanged", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3104,7 +3472,7 @@ describe("board, retro, and status", () => {
 		const sealBefore = sealDetails(await ok(host, "seal", {}));
 
 		const entries = host.branchEntries.map(entry => ({ ...entry }));
-		const restarted = makeHost({ cwd: host.getCwd() });
+		const restarted = await makeHost({ cwd: host.getCwd() });
 		restarted.seedBranch(entries);
 		restarted.setSessionId("session-2");
 		await restarted.fire("session_start", { agent: MAIN });
@@ -3116,7 +3484,7 @@ describe("board, retro, and status", () => {
 	});
 
 	test("facts do not gate coverage or change the seal verdict", async () => {
-		const plain = makeHost();
+		const plain = await makeHost();
 		await enter(plain);
 		await setContract(plain);
 		await open(plain, "b1", "a");
@@ -3127,7 +3495,7 @@ describe("board, retro, and status", () => {
 		const plainBoard = details<BoardDetails>(await ok(plain, "board", {}));
 		const plainSeal = sealDetails(await ok(plain, "seal", {}));
 
-		const withFact = makeHost();
+		const withFact = await makeHost();
 		await enter(withFact);
 		await setContract(withFact);
 		await open(withFact, "b1", "a");
@@ -3150,7 +3518,7 @@ describe("board, retro, and status", () => {
 	});
 
 	test("compact board respects its display budget while full does not", async () => {
-		const host = makeHost({ config: { boardCompactTokens: 20 } });
+		const host = await makeHost({ config: { boardCompactTokens: 20 } });
 		await enter(host);
 		await setContract(host, keys(["a", "b", "c", "d", "e"]));
 		const compact = await ok(host, "board", {});
@@ -3163,7 +3531,7 @@ describe("board, retro, and status", () => {
 
 describe("lease and liveness", () => {
 	test("stale, quiet, and orphaned branches gate the seal", async () => {
-		const host = makeHost({ config: { staleAfterMs: 100 } });
+		const host = await makeHost({ config: { staleAfterMs: 100 } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3194,7 +3562,7 @@ describe("lease and liveness", () => {
 	});
 
 	test("a report renews the lease and closing the branch clears the claim", async () => {
-		const host = makeHost({ config: { staleAfterMs: 100 } });
+		const host = await makeHost({ config: { staleAfterMs: 100 } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3215,7 +3583,7 @@ describe("lease and liveness", () => {
 
 describe("lease auto-reclaim", () => {
 	test("board marks an expired claim lost without killing a running worker", async () => {
-		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
+		const host = await makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3238,12 +3606,12 @@ describe("lease auto-reclaim", () => {
 	});
 
 	test("the reclaim interval marks claims lost and stops with the mode", async () => {
-		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
+		const host = await makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
 		host.advance(200);
-		expect(host.intervalCount()).toBe(2);
+		expect(host.intervalCount()).toBe(3);
 
 		await host.tick();
 		const board = details<BoardDetails>(await ok(host, "board", {}));
@@ -3255,7 +3623,7 @@ describe("lease auto-reclaim", () => {
 	});
 
 	test("a stale checkpointed branch keeps its claim until expiry marks it lost", async () => {
-		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
+		const host = await makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3270,7 +3638,7 @@ describe("lease auto-reclaim", () => {
 	});
 
 	test("autoReclaim off leaves an expired claim live", async () => {
-		const host = makeHost({ config: { staleAfterMs: 100 } });
+		const host = await makeHost({ config: { staleAfterMs: 100 } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3294,7 +3662,7 @@ describe("lease auto-reclaim", () => {
 	});
 
 	test("a late result after a lost claim is discarded", async () => {
-		const host = makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
+		const host = await makeHost({ config: { staleAfterMs: 100, autoReclaim: true } });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3326,7 +3694,7 @@ describe("lease auto-reclaim", () => {
 
 	test("replay preserves a lost claim", async () => {
 		const config: Partial<AriadneConfig> = { staleAfterMs: 100, autoReclaim: true };
-		const host = makeHost({ config });
+		const host = await makeHost({ config });
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3334,7 +3702,7 @@ describe("lease auto-reclaim", () => {
 		await ok(host, "board", {});
 
 		const entries = host.branchEntries.map(entry => ({ ...entry }));
-		const restarted = makeHost({ cwd: host.getCwd(), config });
+		const restarted = await makeHost({ cwd: host.getCwd(), config });
 		restarted.seedBranch(entries);
 		restarted.setSessionId("session-2");
 		await restarted.fire("session_start", { agent: MAIN });
@@ -3349,7 +3717,7 @@ describe("lease auto-reclaim", () => {
 
 describe("stop and configured limits", () => {
 	test("/ariadne stop kills live workers and closes their branches", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3377,13 +3745,13 @@ describe("stop and configured limits", () => {
 	});
 
 	test("defaultTier and maxActiveBranches are honored", async () => {
-		const tiered = makeHost({ config: { defaultTier: "fast" } });
+		const tiered = await makeHost({ config: { defaultTier: "fast" } });
 		await enter(tiered);
 		await setContract(tiered);
 		const opened = await open(tiered, "b1", "a");
 		expect(opened.content).toContain('agent: "sonic"');
 
-		const active = makeHost({ config: { maxActiveBranches: 1 } });
+		const active = await makeHost({ config: { maxActiveBranches: 1 } });
 		await enter(active);
 		await setContract(active, keys(["a", "b"]));
 		await open(active, "b1", "a");
@@ -3393,7 +3761,7 @@ describe("stop and configured limits", () => {
 	});
 
 	test("branch, attempt, and wall-clock budgets apply", async () => {
-		const branchCap = makeHost({ config: { maxBranches: 1 } });
+		const branchCap = await makeHost({ config: { maxBranches: 1 } });
 		await enter(branchCap);
 		await setContract(branchCap, keys(["a", "b"]));
 		await open(branchCap, "b1", "a");
@@ -3405,7 +3773,7 @@ describe("stop and configured limits", () => {
 			angle: "angle-b2",
 		})).toContain("BUDGET_BRANCHES");
 
-		const attemptCap = makeHost({ config: { maxAttemptsPerKey: 1 } });
+		const attemptCap = await makeHost({ config: { maxAttemptsPerKey: 1 } });
 		await enter(attemptCap);
 		await setContract(attemptCap);
 		await open(attemptCap, "b1", "a");
@@ -3425,7 +3793,7 @@ describe("stop and configured limits", () => {
 			"BUDGET_OVERRUN",
 		);
 
-		const clock = makeHost();
+		const clock = await makeHost();
 		await enter(clock);
 		await setContract(clock, keys(["a"]), { budget: { maxWallClockMs: 1 } });
 		clock.advance(10);
@@ -3433,7 +3801,7 @@ describe("stop and configured limits", () => {
 	});
 
 	test("wall-clock budget starts at the campaign, not the last revision", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a"]), { budget: { maxWallClockMs: 10 } });
 		host.advance(8);
@@ -3443,7 +3811,7 @@ describe("stop and configured limits", () => {
 	});
 
 	test("attempt floors warn on thin and retired proofs", async () => {
-		const thin = makeHost({ config: { minAttempts: 2 } });
+		const thin = await makeHost({ config: { minAttempts: 2 } });
 		await enter(thin);
 		await setContract(thin);
 		await open(thin, "b1", "a");
@@ -3452,7 +3820,7 @@ describe("stop and configured limits", () => {
 		await ok(thin, "verify", { id: "b1" });
 		expect(codes(sealDetails(await ok(thin, "seal", {})).warnings)).toContain("THIN_PROOF");
 
-		const retired = makeHost();
+		const retired = await makeHost();
 		await enter(retired);
 		await setContract(retired, [
 			{ id: "a", description: "A", required: true },
@@ -3473,22 +3841,24 @@ describe("stop and configured limits", () => {
 
 describe("warning and display coverage", () => {
 	test("autopilot contract journals a self-operation warning", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne", "autonomy autopilot");
 		await setContract(host);
 		expect(codes(sealDetails(await ok(host, "seal", {})).warnings)).toContain("SELF_OPERATION");
 	});
 
 	test("invalid host config falls back to safe defaults", async () => {
-		const host = makeHost({
+		const host = await makeHost({
 			config: {
 				autonomy: null as unknown as AriadneConfig["autonomy"],
 				maxBranches: null as unknown as number,
 			},
 		});
 		await enter(host);
-		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("chair");
+		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("autopilot");
 		host.setConfirm(false);
+		expect((await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} }))?.block).not.toBe(true);
+		await host.runCommand("ariadne", "autonomy chair");
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} }))?.block).toBe(true);
 		host.setConfirm(true);
 		await setContract(host, keys(["a", "b"]));
@@ -3497,7 +3867,7 @@ describe("warning and display coverage", () => {
 	});
 
 	test("optional unverified cover warns but does not block proof", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, [
 			{ id: "a", description: "A", required: true },
@@ -3516,7 +3886,7 @@ describe("warning and display coverage", () => {
 	});
 
 	test("older revisions and idle terminal workers warn", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -3539,7 +3909,7 @@ describe("warning and display coverage", () => {
 	});
 
 	test("a duplicate angle is rejected at write time and exhausted leaves a new-angle frontier", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a", { angle: "same-angle" });
@@ -3560,7 +3930,7 @@ describe("warning and display coverage", () => {
 	});
 
 	test("brief cap, sealReport, compactionDigest, and candidate caps apply", async () => {
-		const capped = makeHost({ config: { briefMaxTokens: 20 } });
+		const capped = await makeHost({ config: { briefMaxTokens: 20 } });
 		await enter(capped);
 		await setContract(capped);
 		await open(capped, "b1", "a");
@@ -3568,13 +3938,13 @@ describe("warning and display coverage", () => {
 		const retry = await open(capped, "b2", "a");
 		expect(details<{ brief: string }>(retry).brief.length).toBeLessThanOrEqual(80);
 
-		const quiet = makeHost({ config: { sealReport: false, compactionDigest: false } });
+		const quiet = await makeHost({ config: { sealReport: false, compactionDigest: false } });
 		await enter(quiet);
 		await setContract(quiet);
 		expect(await quiet.fire("session_compacting", { agent: MAIN })).toBeUndefined();
 		expect(sealDetails(await ok(quiet, "seal", {})).artifacts).toEqual([]);
 
-		const candidates = makeHost({ config: { maxCandidateIntents: 1 } });
+		const candidates = await makeHost({ config: { maxCandidateIntents: 1 } });
 		await enter(candidates);
 		await setContract(candidates);
 		await open(candidates, "b1", "a");
@@ -3582,6 +3952,111 @@ describe("warning and display coverage", () => {
 		const fullBoard = await ok(candidates, "board", { detail: "full" });
 		expect(fullBoard.content).toContain("candidate: keep");
 		expect(fullBoard.content).not.toContain("candidate: drop");
+	});
+});
+
+describe("plugin settings", () => {
+	test("plugin settings sit below the ARIADNE_CONFIG override", async () => {
+		const plugin = await makeHost({ pluginSettings: { autonomy: "observer" } });
+		await enter(plugin);
+		expect(details<BoardDetails>(await ok(plugin, "board", {})).autonomy).toBe("observer");
+
+		const overridden = await makeHost({
+			pluginSettings: { autonomy: "observer" },
+			config: { autonomy: "chair" },
+		});
+		await enter(overridden);
+		expect(details<BoardDetails>(await ok(overridden, "board", {})).autonomy).toBe("chair");
+	});
+
+	test("an empty plugin settings map still lets the environment override win", async () => {
+		const host = await makeHost({ pluginSettings: {}, config: { autonomy: "chair" } });
+		await enter(host);
+		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("chair");
+	});
+
+	test("plugin settings apply when the extension loads and never rewrite a live campaign", async () => {
+		const host = await makeHost({ pluginSettings: { autonomy: "chair" } });
+		await enter(host);
+		host.pluginSettings = { autonomy: "autopilot" };
+		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("chair");
+	});
+
+	test("comma-separated readOnlyTools from plugin settings allows a tool", async () => {
+		const host = await makeHost({
+			pluginSettings: { readOnlyTools: " analysis-plain , other , analysis-plain " },
+		});
+		await enter(host);
+		host.registerTool({
+			name: "analysis-plain",
+			description: "unclassified analysis",
+			parameters: {},
+			execute: async () => ({ content: "plain result" }),
+		});
+		expect(
+			(await host.fire("tool_call", { agent: MAIN, toolName: "analysis-plain", input: {} }))?.block,
+		).not.toBe(true);
+	});
+
+	test("zero from plugin settings keeps the per-key cap off and the patrol disabled", async () => {
+		const host = await makeHost({ pluginSettings: { maxParallelPerKey: 0, patrolIntervalMs: 0 } });
+		await enter(host);
+		expect(host.intervalCount()).toBe(1);
+		await setContract(host);
+		expect(host.intervalCount()).toBe(1);
+		for (const id of ["b1", "b2", "b3"]) await open(host, id, "a");
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.branches.map(branch => branch.id).sort()).toEqual(["b1", "b2", "b3"]);
+	});
+
+	test("defaultTier unset and an empty isolation preset clear their defaults", async () => {
+		const host = await makeHost({ pluginSettings: { defaultTier: "unset", isolationPreset: "  " } });
+		await enter(host);
+		await setContract(host);
+		const opened = await open(host, "b1", "a");
+		expect(opened.content).toContain('agent: "task"');
+		expect(opened.content).not.toContain('agent: "sonic"');
+		const isolated = await host.fire("tool_call", {
+			agent: MAIN,
+			toolName: "task",
+			input: { isolated: true },
+		});
+		expect(isolated?.block).toBe(true);
+		expect(isolated?.reason).toContain("ISOLATED_TASK_BLOCKED");
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.branches.find(branch => branch.id === "b1")?.isolation).toBeUndefined();
+	});
+
+	test("invalid plugin settings fall back to defaults with a warning", async () => {
+		const host = await makeHost({
+			pluginSettings: {
+				autonomy: "boss",
+				defaultTier: "slow",
+				maxParallelPerKey: -1,
+				patrolIntervalMs: 1000,
+				boardCompactTokens: 0,
+				readOnlyTools: 42,
+			},
+		});
+		await enter(host);
+		const board = details<BoardDetails>(await ok(host, "board", {}));
+		expect(board.autonomy).toBe("autopilot");
+		for (const key of ["autonomy", "defaultTier", "maxParallelPerKey", "patrolIntervalMs", "boardCompactTokens", "readOnlyTools"]) {
+			expect(host.warnings.join("\n")).toContain(key);
+		}
+		await setContract(host);
+		expect(host.intervalCount()).toBe(2);
+		await open(host, "b1", "a");
+		await open(host, "b2", "a");
+		expect(
+			await failed(host, "open_branch", {
+				id: "b3",
+				role: "explore",
+				scope: "Third",
+				covers: "a",
+				angle: "angle-b3",
+			}),
+		).toContain("PARALLEL_LIMIT");
 	});
 });
 
@@ -3647,13 +4122,13 @@ function legacyContract(): Record<string, unknown> {
 	};
 }
 
-function legacyMode(seq = 1): SessionEntryLike {
-	return legacyEvent(seq, "mode", { mode: true, autonomy: "autopilot" });
+function legacyMode(seq = 1, autonomy = "autopilot"): SessionEntryLike {
+	return legacyEvent(seq, "mode", { mode: true, autonomy });
 }
 
 describe("replay gate rows", () => {
 	test("missing dispositions and superseded covers are visible", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		host.seedBranch([
 			legacyMode(),
 			legacyEvent(2, "contract", { contract: legacyContract(), retired: [] }),
@@ -3667,7 +4142,7 @@ describe("replay gate rows", () => {
 	});
 
 	test("legacy contracts without keys block with NO_KEYS and NO_REQUIRED", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		host.seedBranch([
 			legacyMode(),
 			legacyEvent(2, "contract", {
@@ -3688,7 +4163,7 @@ describe("replay gate rows", () => {
 	});
 
 	test("a live owner after a verified cover warns", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		host.setAgents([{ id: "live", name: "live", kind: "sub", status: "running", parentId: "Main" }]);
 		host.seedBranch([
 			legacyMode(),
@@ -3711,7 +4186,7 @@ describe("replay gate rows", () => {
 
 describe("remaining command and tool edges", () => {
 	test("missing evidence hints, retro budgets, and nested agents warn", async () => {
-		const hinted = makeHost();
+		const hinted = await makeHost();
 		await enter(hinted);
 		await setContract(hinted, [
 			{ id: "a", description: "A", required: true, evidenceHint: "path:other.txt" },
@@ -3722,7 +4197,7 @@ describe("remaining command and tool edges", () => {
 		await ok(hinted, "verify", { id: "b1" });
 		expect(codes(sealDetails(await ok(hinted, "seal", {})).warnings)).toContain("EVIDENCE_HINT_MISSING");
 
-		const retro = makeHost({ config: { retroRecentAttempts: 1 } });
+		const retro = await makeHost({ config: { retroRecentAttempts: 1 } });
 		await enter(retro);
 		await setContract(retro);
 		await open(retro, "b1", "a");
@@ -3732,7 +4207,7 @@ describe("remaining command and tool edges", () => {
 		expect(digest.content).toContain("second-next");
 		expect(digest.content).not.toContain("first-next");
 
-		const global = makeHost({ config: { retroRecentAttempts: 1 } });
+		const global = await makeHost({ config: { retroRecentAttempts: 1 } });
 		await enter(global);
 		await setContract(global, keys(["a", "b"]));
 		await open(global, "b1", "a");
@@ -3744,7 +4219,7 @@ describe("remaining command and tool edges", () => {
 		expect(globalDigest.content).toContain("newer-next");
 		expect(globalDigest.content).not.toContain("older-next");
 
-		const nested = makeHost();
+		const nested = await makeHost();
 		await enter(nested);
 		await setContract(nested);
 		await open(nested, "b1", "a");
@@ -3756,7 +4231,7 @@ describe("remaining command and tool edges", () => {
 	});
 
 	test("contract and branch input validation errors are stable", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		expect(await failed(host, "contract", {
 			goal: "No keys",
@@ -3830,7 +4305,7 @@ describe("remaining command and tool edges", () => {
 	});
 
 	test("retirement, branch identity, parent, and agent collision errors", async () => {
-		const retire = makeHost();
+		const retire = await makeHost();
 		await enter(retire);
 		await setContract(retire, keys(["a", "b"]));
 		await open(retire, "b1", "a");
@@ -3841,7 +4316,7 @@ describe("remaining command and tool edges", () => {
 			reason: "try retire live",
 		})).toContain("RETIRE_LIVE");
 
-		const identity = makeHost();
+		const identity = await makeHost();
 		await enter(identity);
 		await setContract(identity, keys(["a", "b"]));
 		await open(identity, "b1", "a");
@@ -3869,7 +4344,7 @@ describe("remaining command and tool edges", () => {
 	});
 
 	test("duplicate deliveries and remaining invalid inputs are rejected", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		expect(await failed(host, "contract", { covers: keys(["a"]) })).toContain("INVALID_INPUT");
 		await setContract(host);
@@ -3902,7 +4377,7 @@ describe("remaining command and tool edges", () => {
 	});
 
 	test("a retired verified key is refused and numeric narrative is non-computed", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		await open(host, "b1", "a");
@@ -3927,10 +4402,10 @@ describe("remaining command and tool edges", () => {
 	});
 
 	test("tool errors for mode, contract, verification, and hint command", async () => {
-		const inactive = makeHost();
+		const inactive = await makeHost();
 		expect(await failed(inactive, "board", {})).toContain("MODE_NOT_ACTIVE");
 
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		expect(await failed(host, "contract", {
 			goal: "Revision without contract",
@@ -3949,14 +4424,14 @@ describe("remaining command and tool edges", () => {
 
 describe("replay and session lifecycle", () => {
 	test("restart replays the campaign, updates session identity, and restores tools", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
 		await report(host, "b1", "progress");
 		const entries = host.branchEntries.map(entry => ({ ...entry }));
 
-		const restarted = makeHost({ cwd: host.getCwd() });
+		const restarted = await makeHost({ cwd: host.getCwd() });
 		restarted.seedBranch(entries);
 		restarted.setSessionId("session-2");
 		await restarted.fire("session_start", { agent: MAIN });
@@ -3975,7 +4450,7 @@ describe("replay and session lifecycle", () => {
 	});
 
 	test("version 1 events replay and upgrade in memory", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		host.seedBranch([
 			v1Event(1, "mode", { mode: true, autonomy: "autopilot" }),
 			v1Event(2, "contract", { contract: legacyContract(), retired: [] }),
@@ -3992,7 +4467,7 @@ describe("replay and session lifecycle", () => {
 	});
 
 	test("version 1 optional fields survive replay", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		const at = 1_700_000_000_000;
 		const usage = { tokens: 12, requests: 2, durationMs: 3000, model: "v1/model", cost: 0.25 };
 		const draft = {
@@ -4037,7 +4512,7 @@ describe("replay and session lifecycle", () => {
 	});
 
 	test("an unknown event version warns, is skipped, and leaves state intact", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		host.seedBranch([
 			v1Event(1, "mode", { mode: true, autonomy: "autopilot" }),
 			v1Event(2, "contract", { contract: legacyContract(), retired: [] }),
@@ -4071,7 +4546,7 @@ describe("replay and session lifecycle", () => {
 	});
 
 	test("a malformed version 1 event warns without crashing or dropping the campaign", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		host.seedBranch([
 			v1Event(1, "mode", { mode: true, autonomy: "autopilot" }),
 			v1Event(2, "contract", { contract: legacyContract(), retired: [] }),
@@ -4095,7 +4570,7 @@ describe("replay and session lifecycle", () => {
 	});
 
 	test("replay never rewrites or appends seeded entries", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		host.seedBranch([
 			v1Event(1, "mode", { mode: true, autonomy: "autopilot" }),
 			v1Event(2, "contract", { contract: legacyContract(), retired: [] }),
@@ -4122,7 +4597,7 @@ describe("replay and session lifecycle", () => {
 	});
 
 	test("duplicate seq is ignored, conflicting seq blocks, and unknown versions warn", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		const entries = host.branchEntries.map(entry => ({ ...entry })) as SessionEntryLike[];
@@ -4133,7 +4608,7 @@ describe("replay and session lifecycle", () => {
 			customType: "dev.ariadne.event",
 			data: JSON.parse(JSON.stringify(last.data)) as unknown,
 		});
-		const duplicate = makeHost({ cwd: host.getCwd() });
+		const duplicate = await makeHost({ cwd: host.getCwd() });
 		duplicate.seedBranch(entries);
 		await duplicate.fire("session_start", { agent: MAIN });
 		expect(codes(sealDetails(await ok(duplicate, "seal", {})).blockers)).not.toContain("CORRUPTION");
@@ -4144,12 +4619,12 @@ describe("replay and session lifecycle", () => {
 		const conflictData = JSON.parse(JSON.stringify(conflictLast.data)) as Record<string, unknown>;
 		conflictData["at"] = 1;
 		conflictEntries.push({ type: "custom", customType: "dev.ariadne.event", data: conflictData });
-		const conflict = makeHost({ cwd: host.getCwd() });
+		const conflict = await makeHost({ cwd: host.getCwd() });
 		conflict.seedBranch(conflictEntries);
 		await conflict.fire("session_start", { agent: MAIN });
 		expect(codes(sealDetails(await ok(conflict, "seal", {})).blockers)).toContain("CORRUPTION");
 
-		const malformed = makeHost({ cwd: host.getCwd() });
+		const malformed = await makeHost({ cwd: host.getCwd() });
 		const lastEvent = host.branchEntries.at(-1)?.data as Record<string, unknown> | undefined;
 		const campaignId = typeof lastEvent?.["campaignId"] === "string" ? lastEvent["campaignId"] : "";
 		malformed.seedBranch([
@@ -4172,7 +4647,7 @@ describe("replay and session lifecycle", () => {
 		expect(malformed.notifications.some(item => item.text.includes("malformed"))).toBe(true);
 		expect((await ok(malformed, "seal", {})).isError).not.toBe(true);
 
-		const unknown = makeHost({ cwd: host.getCwd() });
+		const unknown = await makeHost({ cwd: host.getCwd() });
 		unknown.seedBranch([
 			...entries,
 			{ type: "custom", customType: "dev.ariadne.event", data: { v: 99, type: "mode" } },
@@ -4183,7 +4658,7 @@ describe("replay and session lifecycle", () => {
 	});
 
 	test("compaction injects the digest, session_clear keeps the ledger, and subagents are ignored", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		const compact = await host.fire("session_compacting", { agent: MAIN });
@@ -4197,7 +4672,7 @@ describe("replay and session lifecycle", () => {
 	});
 
 	test("/ariadne new resets the ledger and re-enters; /ariadne off leaves workers alive", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
@@ -4229,7 +4704,7 @@ describe("replay and session lifecycle", () => {
 
 describe("contract template", () => {
 	test("a valid template opens a new session and creates the contract from it", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await host.fs.write(
@@ -4258,8 +4733,9 @@ describe("contract template", () => {
 			const data = entry.data;
 			return typeof data === "object" && data !== null ? (data as Record<string, unknown>)["type"] : undefined;
 		});
-		expect(eventTypes).toEqual(["mode", "contract"]);
-		const event = host.entries.at(-1)?.data as
+		expect(eventTypes).toEqual(["mode", "contract", "note"]);
+		expect(autopilotNotes(host)).toEqual(["Contract set in autopilot without chair confirmation."]);
+		const event = host.entries.at(-2)?.data as
 			| { contract: { goal: string; covers: { id: string }[]; constraints: string[]; budget?: Record<string, number> } }
 			| undefined;
 		expect(event?.contract.goal).toBe("Prove the templated campaign");
@@ -4269,7 +4745,7 @@ describe("contract template", () => {
 	});
 
 	test("a missing template warns and leaves the campaign untouched", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		const sessionId = host.getSessionId();
@@ -4289,7 +4765,7 @@ describe("contract template", () => {
 	});
 
 	test("a malformed template warns and leaves the campaign untouched", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await host.fs.write(".omp/ariadne/templates/broken.json", "{ not json");
@@ -4310,7 +4786,7 @@ describe("contract template", () => {
 	});
 
 	test("an invalid template warns and leaves the campaign untouched", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		const sessionId = host.getSessionId();
@@ -4348,7 +4824,7 @@ describe("contract template", () => {
 	});
 
 	test("plain new still starts an empty campaign without consulting a template", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await host.fs.write(
@@ -4372,7 +4848,7 @@ describe("contract template", () => {
 
 describe("Vibe exclusion and stripped tools", () => {
 	test("refuses active Vibe, exits on activation, and warns when detection is unavailable", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		host.sessionModes = { getState: () => ({ vibe: { status: "active" } }) };
 		await enter(host);
 		expect(host.notifications.at(-1)?.level).toBe("error");
@@ -4384,12 +4860,12 @@ describe("Vibe exclusion and stripped tools", () => {
 		await host.fire("mode_changed", { state: { vibe: { status: "active" } } });
 		expect(host.getActiveTools()).toEqual(["read", "bash"]);
 
-		const noModes = makeHost();
+		const noModes = await makeHost();
 		await enter(noModes);
 		expect(noModes.notifications.some(item => item.text.includes("Vibe check skipped"))).toBe(true);
 		expect(noModes.getActiveTools()).toContain("contract");
 
-		const replay = makeHost();
+		const replay = await makeHost();
 		replay.sessionModes = { getState: () => ({ vibe: { status: "inactive" } }) };
 		await enter(replay);
 		replay.sessionModes = { getState: () => ({ vibe: { status: "active" } }) };
@@ -4398,7 +4874,7 @@ describe("Vibe exclusion and stripped tools", () => {
 	});
 
 	test("session shutdown clears the campaign UI", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		expect(host.status.has("ariadne")).toBe(true);
 		await host.fire("session_shutdown", { agent: MAIN });
@@ -4407,7 +4883,7 @@ describe("Vibe exclusion and stripped tools", () => {
 	});
 
 	test("choosing autonomy while inactive enters the mode", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne", "autonomy autopilot Start the campaign.");
 		expect(host.getActiveTools()).toContain("contract");
 		expect(host.sentUserMessages.at(-1)).toBe("Start the campaign.");
@@ -4416,7 +4892,7 @@ describe("Vibe exclusion and stripped tools", () => {
 	});
 
 	test("board and retro commands still report when tools are stripped", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await host.setActiveTools(["read"]);

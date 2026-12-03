@@ -35,7 +35,7 @@ export interface AriadneConfig {
 }
 
 export const DEFAULT_CONFIG: AriadneConfig = {
-	autonomy: "chair",
+	autonomy: "autopilot",
 	autoReclaim: false,
 	boardCompactTokens: 2000,
 	retroRecentAttempts: 10,
@@ -67,54 +67,120 @@ const POSITIVE_INT_FIELDS = [
 	"checkpointEveryMs",
 ] as const;
 
-export function sanitizeConfig(raw: unknown): Partial<AriadneConfig> {
-	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+export type ConfigWarning = (message: string) => void;
+
+const BOOLEAN_FIELDS = [
+	"sealReport",
+	"boardSnapshot",
+	"compactionDigest",
+	"lessons",
+	"rehashEvidence",
+	"autoReclaim",
+] as const;
+
+const AT_LEAST_ONE_FIELDS: Record<string, true> = {
+	boardCompactTokens: true,
+	retroRecentAttempts: true,
+};
+
+function warnInvalid(warn: ConfigWarning, key: string, fallback: string): void {
+	warn(`Ariadne: ignoring invalid ${key} setting; ${fallback}.`);
+}
+
+export function sanitizeConfig(raw: unknown, warn: ConfigWarning): Partial<AriadneConfig> {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+		warn("Ariadne: configuration is not an object; using defaults.");
+		return {};
+	}
 	const input = raw as Record<string, unknown>;
 	const result: Partial<AriadneConfig> = {};
-	if (input["autonomy"] === "chair" || input["autonomy"] === "autopilot" || input["autonomy"] === "observer") {
-		result.autonomy = input["autonomy"];
+	const present = (key: string): boolean => input[key] !== undefined;
+	if (present("autonomy")) {
+		const autonomy = input["autonomy"];
+		if (autonomy === "chair" || autonomy === "autopilot" || autonomy === "observer") {
+			result.autonomy = autonomy;
+		} else {
+			warnInvalid(warn, "autonomy", `using ${DEFAULT_CONFIG.autonomy}`);
+		}
 	}
-	if (input["defaultTier"] === "fast" || input["defaultTier"] === "good") {
-		result.defaultTier = input["defaultTier"];
+	if (present("defaultTier")) {
+		const defaultTier = input["defaultTier"];
+		if (defaultTier === "fast" || defaultTier === "good") {
+			result.defaultTier = defaultTier;
+		} else if (defaultTier !== "unset") {
+			warnInvalid(warn, "defaultTier", "leaving the default tier unset");
+		}
 	}
 	for (const field of POSITIVE_INT_FIELDS) {
+		if (!present(field)) continue;
 		const value = input[field];
-		if (typeof value === "number" && Number.isInteger(value) && value > 0) result[field] = value;
+		if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+			warnInvalid(warn, field, `using ${String(DEFAULT_CONFIG[field])}`);
+			continue;
+		}
+		if (value === 0) {
+			if (AT_LEAST_ONE_FIELDS[field] === true) {
+				warnInvalid(warn, field, `using ${String(DEFAULT_CONFIG[field])}`);
+			}
+			continue;
+		}
+		result[field] = value;
 	}
-	const maxParallelPerKey = input["maxParallelPerKey"];
-	if (typeof maxParallelPerKey === "number" && Number.isInteger(maxParallelPerKey) && maxParallelPerKey >= 0) {
-		result.maxParallelPerKey = maxParallelPerKey;
+	if (present("maxParallelPerKey")) {
+		const maxParallelPerKey = input["maxParallelPerKey"];
+		if (typeof maxParallelPerKey === "number" && Number.isInteger(maxParallelPerKey) && maxParallelPerKey >= 0) {
+			result.maxParallelPerKey = maxParallelPerKey;
+		} else {
+			warnInvalid(warn, "maxParallelPerKey", `using ${String(DEFAULT_CONFIG.maxParallelPerKey)}`);
+		}
 	}
-	const patrolIntervalMs = input["patrolIntervalMs"];
-	if (typeof patrolIntervalMs === "number" && Number.isInteger(patrolIntervalMs) && patrolIntervalMs >= 0) {
-		result.patrolIntervalMs = patrolIntervalMs === 0 ? 0 : Math.max(60000, patrolIntervalMs);
+	if (present("patrolIntervalMs")) {
+		const patrolIntervalMs = input["patrolIntervalMs"];
+		if (typeof patrolIntervalMs === "number" && Number.isInteger(patrolIntervalMs) && patrolIntervalMs >= 0) {
+			if (patrolIntervalMs === 0) result.patrolIntervalMs = 0;
+			else if (patrolIntervalMs >= 60000) result.patrolIntervalMs = patrolIntervalMs;
+			else warnInvalid(warn, "patrolIntervalMs", `using ${String(DEFAULT_CONFIG.patrolIntervalMs)}`);
+		} else {
+			warnInvalid(warn, "patrolIntervalMs", `using ${String(DEFAULT_CONFIG.patrolIntervalMs)}`);
+		}
 	}
-	const artifactRoot = input["artifactRoot"];
-	if (typeof artifactRoot === "string" && artifactRoot.trim() !== "") result.artifactRoot = artifactRoot;
-	const isolationPreset = input["isolationPreset"];
-	if (typeof isolationPreset === "string" && isolationPreset.trim() !== "") {
-		result.isolationPreset = isolationPreset.trim();
+	if (present("artifactRoot")) {
+		const artifactRoot = input["artifactRoot"];
+		if (typeof artifactRoot === "string" && artifactRoot.trim() !== "") result.artifactRoot = artifactRoot;
+		else warnInvalid(warn, "artifactRoot", `using ${DEFAULT_CONFIG.artifactRoot}`);
 	}
-	const readOnlyTools = input["readOnlyTools"];
-	if (Array.isArray(readOnlyTools)) {
-		result.readOnlyTools = [
-			...new Set(
-				readOnlyTools
-					.filter((name): name is string => typeof name === "string")
-					.map(name => name.trim())
-					.filter(name => name !== ""),
-			),
-		];
+	if (present("isolationPreset")) {
+		const isolationPreset = input["isolationPreset"];
+		if (typeof isolationPreset === "string") {
+			if (isolationPreset.trim() !== "") result.isolationPreset = isolationPreset.trim();
+		} else {
+			warnInvalid(warn, "isolationPreset", "leaving the isolation preset unset");
+		}
 	}
-	if (typeof input["sealReport"] === "boolean") result.sealReport = input["sealReport"];
-	if (typeof input["boardSnapshot"] === "boolean") result.boardSnapshot = input["boardSnapshot"];
-	if (typeof input["compactionDigest"] === "boolean") result.compactionDigest = input["compactionDigest"];
-	if (typeof input["lessons"] === "boolean") result.lessons = input["lessons"];
-	if (typeof input["rehashEvidence"] === "boolean") result.rehashEvidence = input["rehashEvidence"];
-	if (typeof input["autoReclaim"] === "boolean") result.autoReclaim = input["autoReclaim"];
+	if (present("readOnlyTools")) {
+		const readOnlyTools = input["readOnlyTools"];
+		let names: string[] | undefined;
+		if (Array.isArray(readOnlyTools)) {
+			names = readOnlyTools.filter((name): name is string => typeof name === "string");
+		} else if (typeof readOnlyTools === "string") {
+			names = readOnlyTools.split(",");
+		}
+		if (names === undefined) {
+			warnInvalid(warn, "readOnlyTools", "using no allowlist");
+		} else {
+			const tools = [...new Set(names.map(name => name.trim()).filter(name => name !== ""))];
+			if (tools.length > 0) result.readOnlyTools = tools;
+		}
+	}
+	for (const field of BOOLEAN_FIELDS) {
+		if (!present(field)) continue;
+		const value = input[field];
+		if (typeof value === "boolean") result[field] = value;
+		else warnInvalid(warn, field, `using ${String(DEFAULT_CONFIG[field])}`);
+	}
 	return result;
 }
 
-export function resolveConfig(partial: unknown = {}): AriadneConfig {
-	return { ...DEFAULT_CONFIG, ...sanitizeConfig(partial) };
+export function resolveConfig(partial: unknown, warn: ConfigWarning): AriadneConfig {
+	return { ...DEFAULT_CONFIG, ...sanitizeConfig(partial, warn) };
 }

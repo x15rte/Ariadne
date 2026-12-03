@@ -4,6 +4,7 @@ import type { Campaign } from "./campaign";
 import type { Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
+import { renderHelp } from "./help";
 import type { AgentLiveness, AriadneHost, CommandContext, ToolCallContext } from "./host";
 import { isLive, newClaim, renewClaim, type Branch, type ContractDraft, type Override } from "./ledger";
 import { reclaimStale } from "./reclaim";
@@ -42,6 +43,7 @@ const READ_SAFE_TOOLS: Record<string, true> = {
 	web_search: true,
 };
 const AUTONOMIES: Record<Autonomy, true> = { chair: true, autopilot: true, observer: true };
+const UI_INTERVAL_MS = 1000;
 const RECLAIM_INTERVAL_MS = 1000;
 const EXPORT_USAGE = "Usage: /ariadne export <board|retro|seal>";
 const TELL_USAGE = "Usage: /ariadne tell <branch> <text>";
@@ -134,6 +136,29 @@ function matchTaskBranch(
 	return suffixed.sort((a, b) => b.id.length - a.id.length || a.id.localeCompare(b.id))[0];
 }
 
+function createManagedInterval(
+	host: AriadneHost,
+	intervalMs: number,
+	callback: () => void,
+): { sync(enabled: boolean): void; stop(): void } {
+	let stop: (() => void) | undefined;
+	return {
+		sync(enabled) {
+			if (!enabled) {
+				stop?.();
+				stop = undefined;
+				return;
+			}
+			if (stop !== undefined) return;
+			stop = host.setInterval(callback, intervalMs);
+		},
+		stop() {
+			stop?.();
+			stop = undefined;
+		},
+	};
+}
+
 export function registerMode(host: AriadneHost, campaign: Campaign, tools: RegisteredTools): void {
 	const config = campaign.config();
 	const mainCall = (): ToolCallContext => ({ agent: host.getAgentIdentity() });
@@ -195,28 +220,25 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 
 	campaign.subscribe(syncUi);
 
-	let stopReclaimTimer: (() => void) | undefined;
+	const uiTimer = createManagedInterval(host, UI_INTERVAL_MS, syncUi);
 
-	function cancelReclaimTimer(): void {
-		stopReclaimTimer?.();
-		stopReclaimTimer = undefined;
+	function syncUiTimer(): void {
+		uiTimer.sync(campaign.state().mode && host.getAgentIdentity().kind === "main");
 	}
 
+	campaign.subscribe(syncUiTimer);
+
+	const reclaimTimer = createManagedInterval(host, RECLAIM_INTERVAL_MS, () => {
+		void reclaimStale(host, campaign).catch(error => {
+			host.ui.notify(
+				`Ariadne: reclaim failed: ${error instanceof Error ? error.message : String(error)}`,
+				"warning",
+			);
+		});
+	});
+
 	function syncReclaimTimer(): void {
-		const enabled = config.autoReclaim && config.staleAfterMs !== undefined && campaign.state().mode;
-		if (!enabled) {
-			cancelReclaimTimer();
-			return;
-		}
-		if (stopReclaimTimer !== undefined) return;
-		const tick = (): Promise<void> =>
-			reclaimStale(host, campaign).catch(error => {
-				host.ui.notify(
-					`Ariadne: reclaim failed: ${error instanceof Error ? error.message : String(error)}`,
-					"warning",
-				);
-			});
-		stopReclaimTimer = host.setInterval(tick, RECLAIM_INTERVAL_MS);
+		reclaimTimer.sync(config.autoReclaim && config.staleAfterMs !== undefined && campaign.state().mode);
 	}
 
 	campaign.subscribe(syncReclaimTimer);
@@ -559,8 +581,12 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		return true;
 	}
 
-	host.registerCommand("ariadne", "Enter or leave the Ariadne campaign mode.", async (args, ctx) => {
+	host.registerCommand("ariadne", "Enter or leave the Ariadne campaign mode; run /ariadne help for commands, tools, settings, and artifacts.", async (args, ctx) => {
 		const trimmed = args.trim();
+		if (trimmed === "help") {
+			host.sendMessage({ customType: "ariadne.help", content: renderHelp(config), display: true });
+			return;
+		}
 		if (trimmed === "") {
 			await enter();
 			return;
@@ -730,10 +756,18 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			const actual = settled.agentId;
 			const current = campaign.state();
 			const branch = matchTaskBranch(Object.values(current.branches), requested, actual);
-			if (branch === undefined || branch.spawn !== undefined) continue;
+			if (branch === undefined) continue;
 			const usage = settled.usage;
-			const model = usage?.model;
-			const tier = branch.tier;
+			const model = usage?.model ?? branch.spawn?.model;
+			const tier = branch.tier ?? branch.spawn?.tier;
+			const mergedUsage =
+				usage === undefined
+					? branch.spawn?.usage
+					: branch.spawn?.usage === undefined
+						? usage
+						: { ...branch.spawn.usage, ...usage };
+			const patchPath = settled.patchPath ?? branch.spawn?.patchPath;
+			const branchName = settled.branchName ?? branch.spawn?.branchName;
 			const now = host.now();
 			const output = record["output"];
 			const draftSource = {
@@ -761,17 +795,39 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				attempts,
 				...(draft === undefined ? {} : { draft }),
 				spawn: {
-					at: now,
+					at: branch.spawn?.at ?? now,
 					agentId: actual,
 					...(model === undefined ? {} : { model }),
 					...(tier === undefined ? {} : { tier }),
-					...(usage === undefined ? {} : { usage }),
-					...(settled.patchPath === undefined ? {} : { patchPath: settled.patchPath }),
-					...(settled.branchName === undefined ? {} : { branchName: settled.branchName }),
+					...(mergedUsage === undefined ? {} : { usage: mergedUsage }),
+					...(patchPath === undefined ? {} : { patchPath }),
+					...(branchName === undefined ? {} : { branchName }),
 				},
 			};
 			campaign.append({ type: "spawn", branch: next });
 		}
+	});
+
+	host.on("subagent_lifecycle", event => {
+		if (event.status !== "started" && event.status !== "running") return;
+		const state = campaign.state();
+		if (!state.mode || event.agent.kind !== "sub") return;
+		const branch = matchTaskBranch(Object.values(state.branches), event.agent.name, event.agent.id);
+		if (branch === undefined || branch.spawn !== undefined) return;
+		const now = host.now();
+		const claim =
+			branch.claim === undefined
+				? newClaim(host.newId(), now, config.staleAfterMs, event.agent.id)
+				: renewClaim(branch.claim, now, config.staleAfterMs, event.agent.id);
+		const next: Branch = {
+			...branch,
+			status: "running",
+			updatedAt: now,
+			leaseUntil: claim.expiresAt,
+			claim,
+			spawn: { at: now, agentId: event.agent.id },
+		};
+		campaign.append({ type: "spawn", branch: next });
 	});
 
 	const restore = async (): Promise<void> => {
@@ -786,6 +842,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		if (state.mode) await activateTools();
 		else await deactivateTools();
 		syncUi();
+		syncUiTimer();
 	};
 
 	host.on("session_start", async event => {
@@ -821,7 +878,8 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	host.on("session_shutdown", event => {
 		if (event.agent.kind !== "main") return;
 		patrol.stop();
-		cancelReclaimTimer();
+		reclaimTimer.stop();
+		uiTimer.stop();
 		host.ui.setStatus("ariadne", undefined);
 		host.ui.setWidget("ariadne", undefined);
 	});

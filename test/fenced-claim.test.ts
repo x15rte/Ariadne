@@ -14,11 +14,11 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeHost(config: Partial<AriadneConfig> = {}): FakeHost {
+async function makeHost(config: Partial<AriadneConfig> = {}): Promise<FakeHost> {
 	const cwd = mkdtempSync(join(tmpdir(), "ariadne-claim-"));
 	dirs.push(cwd);
 	const host = new FakeHost({ activeTools: ["read"], cwd, config });
-	createAriadne(host);
+	await createAriadne(host);
 	return host;
 }
 
@@ -94,7 +94,7 @@ function branch(view: BoardView, id: string): BranchView | undefined {
 
 describe("fenced claim and atomic cancel", () => {
 	test("a claim acquires, activity renews it, a checkpoint holds it, and a terminal report releases it", async () => {
-		const host = makeHost({ staleAfterMs: 100 });
+		const host = await makeHost({ staleAfterMs: 100 });
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -119,7 +119,7 @@ describe("fenced claim and atomic cancel", () => {
 	});
 
 	test("cancel kills, records a canceled outcome, releases the claim, and opens the slot", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -138,7 +138,7 @@ describe("fenced claim and atomic cancel", () => {
 	});
 
 	test("a failed kill leaves the branch live", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -153,7 +153,7 @@ describe("fenced claim and atomic cancel", () => {
 	});
 
 	test("an expired claim is marked lost without killing the worker and can be taken over", async () => {
-		const host = makeHost({ staleAfterMs: 100, autoReclaim: true });
+		const host = await makeHost({ staleAfterMs: 100, autoReclaim: true });
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -181,7 +181,7 @@ describe("fenced claim and atomic cancel", () => {
 	});
 
 	test("a running Branch past the stall threshold warns STALLED_BRANCH", async () => {
-		const host = makeHost({ staleAfterMs: 50 });
+		const host = await makeHost({ staleAfterMs: 50 });
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -193,7 +193,7 @@ describe("fenced claim and atomic cancel", () => {
 	});
 
 	test("a revived idle agent is attached and an untracked agent can be adopted", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -205,7 +205,7 @@ describe("fenced claim and atomic cancel", () => {
 		expect(branch(view, "b1")?.spawn?.agentId).toBe("worker-1");
 		expect(branch(view, "b1")?.status).toBe("running");
 
-		const adoptedHost = makeHost();
+		const adoptedHost = await makeHost();
 		await enter(adoptedHost);
 		await contract(adoptedHost);
 		await open(adoptedHost, "b2");
@@ -220,7 +220,7 @@ describe("fenced claim and atomic cancel", () => {
 
 describe("checkpoint crosscheck and resume", () => {
 	test("the first verified cover wins and a sibling stops at its next checkpoint with a crosscheck", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -244,7 +244,7 @@ describe("checkpoint crosscheck and resume", () => {
 	});
 
 	test("a conflicting crosscheck is a warning and does not unverify the winner", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -263,7 +263,7 @@ describe("checkpoint crosscheck and resume", () => {
 	});
 
 	test("the crosscheck window alerts without cancelling a sibling", async () => {
-		const host = makeHost({ crosscheckWindowMs: 50 });
+		const host = await makeHost({ crosscheckWindowMs: 50 });
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -283,7 +283,7 @@ describe("checkpoint crosscheck and resume", () => {
 	});
 
 	test("resume closes the old branch and opens a new branch from its checkpoint", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -309,7 +309,7 @@ describe("checkpoint crosscheck and resume", () => {
 	});
 
 	test("owned and running are separate counts", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");

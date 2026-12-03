@@ -63,6 +63,7 @@ export class FakeHost implements AriadneHost {
 	readonly entries: FakeEntry[] = [];
 	readonly branchEntries: SessionEntryLike[] = [];
 	readonly notifications: FakeNotification[] = [];
+	readonly warnings: string[] = [];
 	readonly status = new Map<string, string>();
 	readonly widgets = new Map<string, string[]>();
 	readonly sentUserMessages: string[] = [];
@@ -88,6 +89,7 @@ export class FakeHost implements AriadneHost {
 	]);
 
 	config: Partial<AriadneConfig>;
+	pluginSettings: Record<string, unknown> = {};
 	sessionModes: AriadneHost["sessionModes"] = undefined;
 
 	readonly ui: AriadneHostUI;
@@ -291,8 +293,16 @@ export class FakeHost implements AriadneHost {
 		return this.#cwd;
 	}
 
+	async getPluginSettings(): Promise<Record<string, unknown>> {
+		return this.pluginSettings;
+	}
+
 	getConfig(): Partial<AriadneConfig> {
 		return this.config;
+	}
+
+	warn(message: string): void {
+		this.warnings.push(message);
 	}
 
 	countTokens(text: string): number {

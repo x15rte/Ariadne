@@ -14,11 +14,11 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeHost(config: Partial<AriadneConfig> = {}): FakeHost {
+async function makeHost(config: Partial<AriadneConfig> = {}): Promise<FakeHost> {
 	const cwd = mkdtempSync(join(tmpdir(), "ariadne-read-approved-"));
 	dirs.push(cwd);
 	const host = new FakeHost({ activeTools: ["read"], cwd, config });
-	createAriadne(host);
+	await createAriadne(host);
 	return host;
 }
 
@@ -43,7 +43,7 @@ async function call(
 
 describe("read-approved director tools", () => {
 	test("allows read approval and blocks write and exec approval", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		host.registerTool(registeredTool("analysis_read", "read"));
 		host.registerTool(registeredTool("analysis_write", "write"));
@@ -58,7 +58,7 @@ describe("read-approved director tools", () => {
 	});
 
 	test("keeps execution tools blocked and lsp writes blocked", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		for (const name of ["bash", "edit", "eval", "browser", "ast_edit"]) {
 			host.registerTool(registeredTool(name, "read"));
@@ -71,7 +71,7 @@ describe("read-approved director tools", () => {
 	});
 
 	test("allows read-safe built-ins and campaign tools", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		for (const name of ["read", "grep", "glob", "find", "web_search"]) {
 			expect((await call(host, name))?.block).not.toBe(true);
@@ -81,7 +81,7 @@ describe("read-approved director tools", () => {
 	});
 
 	test("admits an allowlisted tool without approval metadata", async () => {
-		const host = makeHost({ readOnlyTools: ["mcp__analysis__inspect"] });
+		const host = await makeHost({ readOnlyTools: ["mcp__analysis__inspect"] });
 		await host.runCommand("ariadne");
 		host.registerTool(registeredTool("mcp__analysis__inspect"));
 		host.registerTool(registeredTool("mcp__analysis__other"));
@@ -94,7 +94,7 @@ describe("read-approved director tools", () => {
 	});
 
 	test("the allowlist does not admit write-approved tools", async () => {
-		const host = makeHost({ readOnlyTools: ["mcp__analysis__write"] });
+		const host = await makeHost({ readOnlyTools: ["mcp__analysis__write"] });
 		await host.runCommand("ariadne");
 		host.registerTool(registeredTool("mcp__analysis__write", "write"));
 
@@ -102,7 +102,7 @@ describe("read-approved director tools", () => {
 	});
 
 	test("chair override allows exactly one unknown tool call", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		host.registerTool(registeredTool("mcp__analysis__unknown"));
 

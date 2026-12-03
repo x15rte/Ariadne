@@ -15,11 +15,11 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeHost(config: Partial<AriadneConfig> = {}): FakeHost {
+async function makeHost(config: Partial<AriadneConfig> = {}): Promise<FakeHost> {
 	const cwd = mkdtempSync(join(tmpdir(), "ariadne-patrol-"));
 	dirs.push(cwd);
 	const host = new FakeHost({ activeTools: ["read"], cwd, config });
-	createAriadne(host);
+	await createAriadne(host);
 	return host;
 }
 
@@ -55,11 +55,11 @@ function lastUserMessage(host: FakeHost): string {
 
 describe("patrol digest", () => {
 	test("the main patrol starts after the contract, wakes an idle director with agent attribution, and carries a compact digest", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
-		expect(host.intervalCount()).toBe(0);
-		await contract(host, ["a", "b"]);
 		expect(host.intervalCount()).toBe(1);
+		await contract(host, ["a", "b"]);
+		expect(host.intervalCount()).toBe(2);
 
 		await host.tick();
 		const digest = host.sentUserMessages.find(item => item.includes("coverage=")) ?? "";
@@ -74,7 +74,7 @@ describe("patrol digest", () => {
 	});
 
 	test("a busy director is skipped and a disabled patrol registers no timer", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		await contract(host);
 		host.setDirectorBusy(true);
@@ -82,14 +82,14 @@ describe("patrol digest", () => {
 		await host.tick();
 		expect(host.sentUserMessages.length).toBe(before);
 
-		const disabled = makeHost({ patrolIntervalMs: 0 });
+		const disabled = await makeHost({ patrolIntervalMs: 0 });
 		await disabled.runCommand("ariadne");
 		await contract(disabled);
-		expect(disabled.intervalCount()).toBe(0);
+		expect(disabled.intervalCount()).toBe(1);
 	});
 
 	test("the patrol wakes while live work exists with no new attempt and never kills the worker", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		await contract(host);
 		await open(host, "b1");
@@ -109,7 +109,7 @@ describe("patrol digest", () => {
 	});
 
 	test("an exhausted soft effort window alerts without killing the worker", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		await contract(host);
 		await host.runTool("open_branch", {
@@ -136,7 +136,7 @@ describe("patrol digest", () => {
 	});
 
 	test("an empty required-key frontier produces a recovery message with prior paths", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		await contract(host, ["a", "b"]);
 		await prove(host, "b1", "a");
@@ -149,7 +149,7 @@ describe("patrol digest", () => {
 	});
 
 	test("three unchanged recovery rounds surface chair attention", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		await contract(host, ["a", "b"]);
 		await prove(host, "b1", "a");
@@ -168,7 +168,7 @@ describe("patrol digest", () => {
 
 describe("worker suggestions", () => {
 	test("suggest is advisory, writes no ledger entry, and wakes an idle director", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		await contract(host);
 		await open(host, "b1");
@@ -184,7 +184,7 @@ describe("worker suggestions", () => {
 	});
 
 	test("a duplicate suggestion sends a correction and keeps the worker brief unchanged", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await host.runCommand("ariadne");
 		await contract(host);
 		await open(host, "b1");

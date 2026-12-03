@@ -12,11 +12,11 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeHost(): FakeHost {
+async function makeHost(): Promise<FakeHost> {
 	const cwd = mkdtempSync(join(tmpdir(), "ariadne-evidence-"));
 	dirs.push(cwd);
 	const host = new FakeHost({ activeTools: ["read"], cwd });
-	createAriadne(host);
+	await createAriadne(host);
 	return host;
 }
 
@@ -64,7 +64,7 @@ function verified(result: ToolResult): boolean {
 
 describe("evidence intake and assertions", () => {
 	test("a bare absolute path is normalized and a bare relative path is rejected", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -75,7 +75,7 @@ describe("evidence intake and assertions", () => {
 		const result = await host.runTool("verify", { id: "b1" });
 		expect(verified(result)).toBe(true);
 
-		const other = makeHost();
+		const other = await makeHost();
 		await enter(other);
 		await contract(other);
 		await open(other, "b2");
@@ -86,7 +86,7 @@ describe("evidence intake and assertions", () => {
 	});
 
 	test("directories verify recursively; an empty directory does not verify", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -100,7 +100,7 @@ describe("evidence intake and assertions", () => {
 		const hashes = details.evidence.filter(item => item.sha256 !== undefined);
 		expect(hashes).toHaveLength(2);
 
-		const empty = makeHost();
+		const empty = await makeHost();
 		await enter(empty);
 		await contract(empty);
 		await open(empty, "b2");
@@ -111,7 +111,7 @@ describe("evidence intake and assertions", () => {
 	});
 
 	test("a manifest hashes its listed files and rejects a missing entry", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -127,7 +127,7 @@ describe("evidence intake and assertions", () => {
 	});
 
 	test("a command assertion is checked against the recorded observation and never executed", async () => {
-		const host = makeHost();
+		const host = await makeHost();
 		await enter(host);
 		await contract(host);
 		await open(host, "b1");
@@ -140,7 +140,7 @@ describe("evidence intake and assertions", () => {
 		const result = await host.runTool("verify", { id: "b1" });
 		expect(verified(result)).toBe(true);
 
-		const mismatch = makeHost();
+		const mismatch = await makeHost();
 		await enter(mismatch);
 		await contract(mismatch);
 		await open(mismatch, "b2");
@@ -155,7 +155,7 @@ describe("evidence intake and assertions", () => {
 		const failed = await mismatch.runTool("verify", { id: "b2" });
 		expect(verified(failed)).toBe(false);
 
-		const never = makeHost();
+		const never = await makeHost();
 		await enter(never);
 		await contract(never);
 		await open(never, "b3");

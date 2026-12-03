@@ -37,6 +37,9 @@ settled.
 ## Commands
 
 - `/ariadne [<goal>]` — enter Ariadne, optionally sending a goal.
+- `/ariadne help` — print the chair reference: subcommands, Autonomy
+  values, Director tools, configuration keys, and artifact locations; works
+  while Ariadne is off.
 - `/ariadne board [overlay]` — coverage, Intent frontier, branch states,
   observed items, and blockers; `overlay` opens the read-only TUI view.
 - `/ariadne retro` — attempts by key with angle, model/tier, evidence, review,
@@ -50,8 +53,9 @@ settled.
   the chair's narrative.
 - `/ariadne new [--template <name>]` — start a new session and campaign,
   optionally from `.omp/ariadne/templates/<name>.json`.
-- `/ariadne autonomy <chair|autopilot|observer> [directive]` — set confirmation
-  posture; `chair` confirms the contract.
+- `/ariadne autonomy <chair|autopilot|observer> [directive]` — set the
+  confirmation posture; `autopilot` (the default) sets the contract and journals
+  the skipped confirmation, while `chair` is the manual posture that confirms.
 - `/ariadne override <action>` — arm a one-shot chair override for the policy
   guard.
 - `/ariadne off` — leave Ariadne; workers stay alive.
@@ -129,12 +133,20 @@ ARIADNE_CONFIG='{"maxParallelPerKey":3,"patrolIntervalMs":300000,"staleAfterMs":
   omp -e src/ariadne.ts
 ```
 
+The same keys are exposed on the plugin settings page under
+`/settings` → Extensions. Ariadne reads them once at session start, so a
+change applies to the next session; it never rewrites the Autonomy recorded by
+a live Campaign. Plugin settings sit below `ARIADNE_CONFIG`, which still wins
+for one process.
+
 Supported fields include:
 
-- `autonomy`, `defaultTier`, `artifactRoot`, `readOnlyTools`,
-  `isolationPreset`
-- `maxParallelPerKey` (default 2), `patrolIntervalMs` (default 600000, minimum
-  60000, 0 disables), `crosscheckWindowMs`
+- `autonomy` (default `autopilot`; `chair` is the manual posture),
+  `defaultTier` (`unset`, `fast`, or `good`), `artifactRoot`, `readOnlyTools`
+  (comma-separated, empty for no allowlist), `isolationPreset` (empty for none)
+- `maxParallelPerKey` (default 2, 0 means no per-key cap), `patrolIntervalMs`
+  (default 600000, 0 disables, values below 60000 fall back to the default),
+  `crosscheckWindowMs`
 - `maxBranches`, `maxAttemptsPerKey`, `maxWallClockMs`, `minAttempts`
 - `staleAfterMs`, `autoReclaim`, `maxCandidateIntents`, `boardCompactTokens`,
   `retroRecentAttempts`, `briefMaxTokens`
