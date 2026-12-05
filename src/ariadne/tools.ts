@@ -14,6 +14,7 @@ import { evaluateSeal } from "./gate";
 import type { AriadneHost, ToolCallContext, ToolResult } from "./host";
 import { verifyEvidence } from "./evidence";
 import { attentionLines, scanFindings } from "./findings";
+import { optionalText, requiredText } from "./input";
 import { reportIntake, verifyIntake } from "./intake";
 import { appendLesson, lessonsPathFor } from "./lessons";
 import { repeatedModelWarnings } from "./models";
@@ -95,18 +96,6 @@ function record(value: unknown, field: string): Record<string, unknown> {
 		throw new AriadneError("INVALID_INPUT", `${field} must be an object.`);
 	}
 	return value as Record<string, unknown>;
-}
-
-function requiredText(value: unknown, field: string): string {
-	if (typeof value !== "string" || value.trim() === "") {
-		throw new AriadneError("INVALID_INPUT", `${field} must be non-empty.`);
-	}
-	return value.trim();
-}
-
-function optionalText(value: unknown, field: string): string | undefined {
-	if (value === undefined || value === null) return undefined;
-	return requiredText(value, field);
 }
 
 function stringList(value: unknown, field: string): string[] {
@@ -1675,9 +1664,9 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				branch,
 				{ evidence: params["evidence"] },
 				{
-					state,
+					state: () => campaign.state(),
 					config: campaign.config(),
-					now: host.now(),
+					now: () => host.now(),
 					append: event => campaign.append(event),
 					verify: (evidence, options) => verifyEvidence(host, evidence, options),
 				},

@@ -75,7 +75,6 @@ export interface FindingScan {
 	coverage: CoverageProjection;
 	branches: Branch[];
 	attemptsByKey: Record<string, AttemptsSummary>;
-	retiredRequired: ReadonlyMap<string, CoverageKey>;
 	requiredVerified: boolean;
 	requiredSatisfied: boolean;
 	retiredUnproven: number;
@@ -152,86 +151,102 @@ export function budgetOverruns(
 	return overruns;
 }
 
-const ATTENTION_ORDER = [
-	"UNVERIFIED_COVER",
-	"ORPHANED_BRANCH",
-	"QUIET_BRANCH",
-	"CLAIM_LOST",
-	"CROSSCHECK_CONFLICT",
-	"STALLED_BRANCH",
-	"MISSING_DISPOSITION",
-	"DUPLICATE_ANGLE",
-	"REPEATED_MODEL",
-	"COVER_AND_LIVE",
-	"EVIDENCE_TOO_LARGE",
-	"CHAIR_ATTENTION",
-	"ACTIVE_BRANCH_LIMIT",
-	"BUDGET_OVERRUN",
-	"CORRUPTION",
-	"REPLAY_WARNING",
-] as const;
-
-function attentionLine(finding: HealthFinding): string | undefined {
-	switch (finding.code) {
-		case "UNVERIFIED_COVER":
-			if (finding.key === undefined || finding.branchId === undefined) return undefined;
-			return `UNVERIFIED_COVER key=${finding.key} branch=${finding.branchId}`;
-		case "ORPHANED_BRANCH":
-			return finding.branchId === undefined ? undefined : `ORPHANED_BRANCH branch=${finding.branchId}`;
-		case "QUIET_BRANCH":
-			return finding.branchId === undefined ? undefined : `QUIET_BRANCH branch=${finding.branchId}`;
-		case "CLAIM_LOST":
-			return finding.branchId === undefined ? undefined : `CLAIM_LOST branch=${finding.branchId}`;
-		case "CROSSCHECK_CONFLICT":
-			return finding.branchId === undefined
-				? undefined
-				: `CROSSCHECK_CONFLICT branch=${finding.branchId}`;
-		case "STALLED_BRANCH":
-			return finding.branchId === undefined ? undefined : `STALLED_BRANCH branch=${finding.branchId}`;
-		case "MISSING_DISPOSITION":
-			return finding.branchId === undefined
-				? undefined
-				: `MISSING_DISPOSITION branch=${finding.branchId}`;
-		case "DUPLICATE_ANGLE":
-			return finding.key === undefined ? undefined : `DUPLICATE_ANGLE key=${finding.key}`;
-		case "REPEATED_MODEL": {
-			const model = finding.data?.model;
-			if (finding.key === undefined || model === undefined) return undefined;
-			return `REPEATED_MODEL key=${finding.key} model=${model}`;
-		}
-		case "COVER_AND_LIVE":
-			if (finding.key === undefined || finding.branchId === undefined) return undefined;
-			return `COVER_AND_LIVE key=${finding.key} branch=${finding.branchId}`;
-		case "EVIDENCE_TOO_LARGE":
-			return finding.data?.note;
-		case "CHAIR_ATTENTION":
-			return finding.data?.note;
-		case "ACTIVE_BRANCH_LIMIT": {
-			const limit = finding.data?.limit;
-			if (limit === undefined) return undefined;
-			return `ACTIVE_BRANCH_LIMIT ${limit.used} > ${limit.cap}`;
-		}
-		case "BUDGET_OVERRUN": {
-			const overruns = finding.data?.overruns;
-			if (overruns === undefined || overruns.length === 0) return undefined;
-			return `BUDGET_OVERRUN ${overruns.join("; ")}`;
-		}
-		case "CORRUPTION":
-			return `CORRUPTION ${finding.message}`;
-		case "REPLAY_WARNING":
-			return `REPLAY_WARNING ${finding.message}`;
-		default:
-			return undefined;
-	}
+interface AttentionRule {
+	code: string;
+	line(finding: HealthFinding): string | undefined;
 }
+
+const ATTENTION_RULES: readonly AttentionRule[] = [
+	{
+		code: "UNVERIFIED_COVER",
+		line: finding =>
+			finding.key === undefined || finding.branchId === undefined
+				? undefined
+				: `UNVERIFIED_COVER key=${finding.key} branch=${finding.branchId}`,
+	},
+	{
+		code: "ORPHANED_BRANCH",
+		line: finding =>
+			finding.branchId === undefined ? undefined : `ORPHANED_BRANCH branch=${finding.branchId}`,
+	},
+	{
+		code: "QUIET_BRANCH",
+		line: finding =>
+			finding.branchId === undefined ? undefined : `QUIET_BRANCH branch=${finding.branchId}`,
+	},
+	{
+		code: "CLAIM_LOST",
+		line: finding =>
+			finding.branchId === undefined ? undefined : `CLAIM_LOST branch=${finding.branchId}`,
+	},
+	{
+		code: "CROSSCHECK_CONFLICT",
+		line: finding =>
+			finding.branchId === undefined
+				? undefined
+				: `CROSSCHECK_CONFLICT branch=${finding.branchId}`,
+	},
+	{
+		code: "STALLED_BRANCH",
+		line: finding =>
+			finding.branchId === undefined ? undefined : `STALLED_BRANCH branch=${finding.branchId}`,
+	},
+	{
+		code: "MISSING_DISPOSITION",
+		line: finding =>
+			finding.branchId === undefined
+				? undefined
+				: `MISSING_DISPOSITION branch=${finding.branchId}`,
+	},
+	{
+		code: "DUPLICATE_ANGLE",
+		line: finding => (finding.key === undefined ? undefined : `DUPLICATE_ANGLE key=${finding.key}`),
+	},
+	{
+		code: "REPEATED_MODEL",
+		line: finding => {
+			const model = finding.data?.model;
+			return finding.key === undefined || model === undefined
+				? undefined
+				: `REPEATED_MODEL key=${finding.key} model=${model}`;
+		},
+	},
+	{
+		code: "COVER_AND_LIVE",
+		line: finding =>
+			finding.key === undefined || finding.branchId === undefined
+				? undefined
+				: `COVER_AND_LIVE key=${finding.key} branch=${finding.branchId}`,
+	},
+	{ code: "EVIDENCE_TOO_LARGE", line: finding => finding.data?.note },
+	{ code: "CHAIR_ATTENTION", line: finding => finding.data?.note },
+	{
+		code: "ACTIVE_BRANCH_LIMIT",
+		line: finding => {
+			const limit = finding.data?.limit;
+			return limit === undefined ? undefined : `ACTIVE_BRANCH_LIMIT ${limit.used} > ${limit.cap}`;
+		},
+	},
+	{
+		code: "BUDGET_OVERRUN",
+		line: finding => {
+			const overruns = finding.data?.overruns;
+			return overruns === undefined || overruns.length === 0
+				? undefined
+				: `BUDGET_OVERRUN ${overruns.join("; ")}`;
+		},
+	},
+	{ code: "CORRUPTION", line: finding => `CORRUPTION ${finding.message}` },
+	{ code: "REPLAY_WARNING", line: finding => `REPLAY_WARNING ${finding.message}` },
+];
 
 /** Board attention lines in the Board's order, with duplicate lines removed. */
 export function attentionLines(findings: readonly HealthFinding[]): string[] {
 	const lines: string[] = [];
-	for (const code of ATTENTION_ORDER) {
+	for (const rule of ATTENTION_RULES) {
 		for (const finding of findings) {
-			if (finding.code !== code) continue;
-			const line = attentionLine(finding);
+			if (finding.code !== rule.code) continue;
+			const line = rule.line(finding);
 			if (line !== undefined) lines.push(line);
 		}
 	}
@@ -828,7 +843,6 @@ export function scanFindings(input: FindingScanInput): FindingScan {
 		coverage,
 		branches,
 		attemptsByKey,
-		retiredRequired,
 		requiredVerified,
 		requiredSatisfied,
 		retiredUnproven,

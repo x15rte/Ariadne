@@ -78,9 +78,9 @@ function makeVerifyContext(
 ): VerifyContext & { events: AriadneEventInput[] } {
 	const events: AriadneEventInput[] = [];
 	return {
-		state,
+		state: () => state,
 		config: DEFAULT_CONFIG,
-		now: NOW,
+		now: () => NOW,
 		append: event => events.push(event),
 		verify,
 		events,
@@ -325,9 +325,10 @@ describe("report intake", () => {
 
 		if (result.kind !== "checkpoint") throw new Error("Expected a checkpoint result");
 		expect(result.branch.status).toBe("checkpointed");
+		expect(result.branch.claim?.token).toBe("id-1");
 		expect(result.observations).toEqual([
 			{
-				id: "id-1",
+				id: "id-2",
 				text: "inspect the parser",
 				branchId: "b1",
 				attemptAt: NOW,
@@ -706,6 +707,43 @@ describe("verify intake", () => {
 			type: "verify",
 			branch: { id: "b1", verified: true, leaseUntil: 0 },
 		});
+	});
+
+	test("reads the clock and sibling state after hashing", async () => {
+		const branch = makeBranch({
+			status: "covered",
+			attempts: [
+				{
+					at: NOW - 50,
+					angle: "angle-b1",
+					outcome: "covered",
+					summary: "proof",
+					facts: [],
+					evidence: [{ kind: "path", value: "proof.txt" }],
+					candidateIntents: [],
+				},
+			],
+		});
+		const state = makeState([branch]);
+		let now = NOW;
+		const context = makeVerifyContext(
+			state,
+			async () => {
+				now = NOW + 100;
+				state.branches = {
+					...state.branches,
+					b2: makeBranch({ id: "b2", status: "running", createdAt: NOW - 40 }),
+				};
+				return { verified: true, evidence: [{ kind: "path", value: "proof.txt", sha256: "abc" }] };
+			},
+			{ now: () => now },
+		);
+
+		const result = await verifyIntake(branch, {}, context);
+
+		if (result.kind !== "verified") throw new Error("Expected a verified result");
+		expect(result.branch.updatedAt).toBe(NOW + 100);
+		expect(result.siblings.map(item => item.id)).toEqual(["b2"]);
 	});
 
 	test("a key with a verified cover and a branch without a covering attempt are rejected", async () => {

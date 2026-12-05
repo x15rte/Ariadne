@@ -19,6 +19,7 @@ import { AriadneError, isClaimExpired, isLive, isVerified, newClaim, renewClaim 
 import { parseEvidenceLine } from "./evidence";
 import type { VerifyEvidenceOptions, VerifyEvidenceResult } from "./evidence";
 import { branchLiveness } from "./coverage";
+import { optionalText, requiredText } from "./input";
 import { hasAttemptUsage } from "./usage";
 
 const OUTCOMES: Record<AttemptOutcome, true> = {
@@ -89,9 +90,9 @@ export interface VerifyRequest {
 }
 
 export interface VerifyContext {
-	state: AriadneState;
+	state: () => AriadneState;
 	config: AriadneConfig;
-	now: number;
+	now: () => number;
 	append: (event: AriadneEventInput) => void;
 	verify: (
 		evidence: readonly Evidence[],
@@ -112,18 +113,6 @@ export interface VerifyVerifiedResult {
 }
 
 export type VerifyIntakeResult = VerifyUnverifiedResult | VerifyVerifiedResult;
-
-function requiredText(value: unknown, field: string): string {
-	if (typeof value !== "string" || value.trim() === "") {
-		throw new AriadneError("INVALID_INPUT", `${field} must be non-empty.`);
-	}
-	return value.trim();
-}
-
-function optionalText(value: unknown, field: string): string | undefined {
-	if (value === undefined || value === null) return undefined;
-	return requiredText(value, field);
-}
 
 function parseEvidence(value: unknown, field: string): Evidence[] {
 	if (value === undefined || value === null) return [];
@@ -384,7 +373,6 @@ export function reportIntake(
 	const terminal = outcome !== "progress";
 	const remainingBranch: Branch = { ...branch };
 	if (acceptedDraft !== undefined) delete remainingBranch.draft;
-	const observations = observationsFor(branch, candidateIntents, now, context.newId);
 	if (!terminal) {
 		const stage = optionalText(request.stage, "stage") ?? summary;
 		const nextStep =
@@ -416,6 +404,7 @@ export function reportIntake(
 			checkpoint,
 		};
 		context.append({ type: "checkpoint", branch: nextBranch, checkpoint });
+		const observations = observationsFor(branch, candidateIntents, now, context.newId);
 		if (observations.length > 0) {
 			context.append({ type: "observation", observations });
 		}
@@ -433,6 +422,7 @@ export function reportIntake(
 	};
 	delete nextBranch.claim;
 	const nextIntent = resolvedIntent(context.state, branch, now);
+	const observations = observationsFor(branch, candidateIntents, now, context.newId);
 	context.append({
 		type: "attempt",
 		branch: nextBranch,
@@ -459,7 +449,7 @@ export async function verifyIntake(
 		throw new AriadneError("NOT_COVERED", `Branch ${branch.id} is ${branch.status}, not covered.`);
 	}
 	if (branch.verified) throw new AriadneError("FROZEN", `Branch ${branch.id} is verified and frozen.`);
-	const winner = sortedBranches(context.state).find(
+	const winner = sortedBranches(context.state()).find(
 		item => item.id !== branch.id && item.covers === branch.covers && isVerified(item),
 	);
 	if (winner !== undefined) {
@@ -477,13 +467,14 @@ export async function verifyIntake(
 	const unique = [...new Map(all.map(item => [`${item.kind}:${item.value}`, item])).values()];
 	const maxBytes = context.config.evidenceMaxBytes;
 	const result = await context.verify(unique, maxBytes === undefined ? {} : { maxBytes });
+	const now = context.now();
 	const resolved = result.evidence;
 	if (result.oversized !== undefined) {
 		const message = `${result.oversized.path} is ${result.oversized.size} bytes; the cap is ${result.oversized.maxBytes}.`;
 		context.append({
 			type: "note",
 			note: {
-				at: context.now,
+				at: now,
 				kind: "correction",
 				text: `EVIDENCE_TOO_LARGE: ${message}`,
 				author: "director",
@@ -497,13 +488,13 @@ export async function verifyIntake(
 	const nextBranch: Branch = {
 		...branch,
 		verified: true,
-		updatedAt: context.now,
+		updatedAt: now,
 		leaseUntil: 0,
 		evidence: [...branch.evidence, ...resolved],
 	};
 	delete nextBranch.claim;
 	context.append({ type: "verify", branch: nextBranch });
-	const siblings = sortedBranches(context.state).filter(
+	const siblings = sortedBranches(context.state()).filter(
 		item => item.id !== branch.id && item.covers === branch.covers && isLive(item),
 	);
 	return { kind: "verified", branch: nextBranch, evidence: resolved, siblings };
