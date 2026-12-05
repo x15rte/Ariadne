@@ -1,14 +1,17 @@
 # Ariadne
 
-A campaign layer for omp. A director works a campaign's coverage keys and Intent
-frontier through task workers, backed by an append-only ledger and an
-evidence-based `seal`. Ariadne is additive: it adds campaign tools and director
-guidance without changing omp's built-in tools or runtime.
+A campaign layer for omp. The Director works a Campaign's Coverage frontier and
+Intent frontier through Worker Branches, backed by an append-only Ledger and an
+evidence-based Seal.
+
+Ariadne is additive: it adds campaign tools, a status line, and director
+guidance without changing omp's built-in tools or runtime. Workers are ordinary
+`task` agents, and the Ledger is the Campaign's single source of truth.
 
 ## Requirements
 
 - omp
-- Bun (development)
+- Bun, for development
 
 ## Install
 
@@ -16,155 +19,163 @@ guidance without changing omp's built-in tools or runtime.
 omp plugin install github:x15rte/Ariadne
 ```
 
-## Run from source
+From a checkout, run the extension directly:
 
 ```sh
 omp -e src/ariadne.ts
 ```
 
-Start a campaign from the composer:
+## Start a campaign
 
 ```text
 /ariadne <goal>
 ```
 
-The chair talks to the director in the normal composer. The director fixes the
-contract, turns observed items into Intents, opens one Branch per Intent,
-dispatches `task` workers, records each result once, verifies path evidence, and
-seals only when the coverage keys, the Intent frontier, and the observations are
-settled.
+The chair and the Director talk in the normal composer. The Director fixes the
+Contract, promotes observed items into Intents, opens one Branch per Intent,
+dispatches `task` workers, records every report once, verifies path evidence, and
+Seals only when the Campaign is settled. `/ariadne help` prints the live
+reference on or off a Campaign.
+
+## How a Campaign runs
+
+1. **Contract** — one falsifiable goal, the Coverage keys that must be proven or
+   explicitly retired, constraints, and an optional budget.
+2. **Intents** — the Director promotes observed items and worker suggestions
+   into Intents. An Intent with no live Branch sits on the Intent frontier.
+3. **Branches** — `open_attempt` claims one Intent and opens its Branch;
+   `open_branch` and `open_wave` create the Intent first. One live Branch per
+   Intent, one angle per Branch, up to `maxParallelPerKey` Branches per Coverage
+   key.
+4. **Attempts** — a recorded Worker report is an Attempt. A `progress` report is
+   a Checkpoint: it holds the claim and can be resumed.
+5. **Verify** — `verify` hashes the covering Attempt's path evidence; only then
+   does a Coverage key count as covered.
+6. **Seal** — returns a Verdict and writes the report.
 
 ## Commands
 
-- `/ariadne [<goal>]` — enter Ariadne, optionally sending a goal.
-- `/ariadne help` — print the chair reference: subcommands, Autonomy
-  values, Director tools, configuration keys, and artifact locations; works
-  while Ariadne is off.
-- `/ariadne board [overlay]` — coverage, Intent frontier, branch states,
-  observed items, and blockers; `overlay` opens the read-only TUI view.
-- `/ariadne retro` — attempts by key with angle, model/tier, evidence, review,
-  and terminal reason.
-- `/ariadne export board|retro|seal` — write Markdown and JSON under the
-  campaign's `exports` directory; `seal` needs an existing seal receipt.
-- `/ariadne hint <text>` — append durable guidance carried into later briefs.
-- `/ariadne tell <branch> <text>` — steer a live worker with a recorded steer.
-- `/ariadne stop` — cancel every live Branch atomically.
-- `/ariadne done [note]` — run `seal` and post the report; the optional note is
-  the chair's narrative.
-- `/ariadne new [--template <name>]` — start a new session and campaign,
-  optionally from `.omp/ariadne/templates/<name>.json`.
-- `/ariadne autonomy <chair|autopilot|observer> [directive]` — set the
-  confirmation posture; `autopilot` (the default) sets the contract and journals
-  the skipped confirmation, while `chair` is the manual posture that confirms.
-- `/ariadne override <action>` — arm a one-shot chair override for the policy
-  guard.
-- `/ariadne off` — leave Ariadne; workers stay alive.
+| Command | Effect |
+| --- | --- |
+| `/ariadne [<goal>]` | Enter Ariadne; the optional goal becomes the Director's opening directive. |
+| `/ariadne help` | Print the reference — commands, Autonomy values, tools, settings, artifacts. |
+| `/ariadne board [overlay]` | Campaign digest: coverage, both frontiers, branch states, observations, blockers; `overlay` opens the read-only TUI. |
+| `/ariadne retro` | Attempts by key with angle, model, outcome, and review. |
+| `/ariadne export board\|retro\|seal` | Write Markdown and JSON under the Campaign's `exports` directory; `seal` needs a receipt. |
+| `/ariadne hint <text>` | Append durable guidance carried into every later brief. |
+| `/ariadne tell <branch> <text>` | Recorded steer to a live worker. |
+| `/ariadne stop` | Cancel every live Branch atomically. |
+| `/ariadne done [note]` | Run the Seal and post the report; the note is journaled. |
+| `/ariadne new [--template <name>]` | New session and Campaign, optionally from a contract template. |
+| `/ariadne autonomy <chair\|autopilot\|observer> [directive]` | Set the posture, entering Ariadne with it when off. |
+| `/ariadne override <action>` | Arm a one-shot chair override for one worker-reserved action. |
+| `/ariadne off` | Leave Ariadne; workers stay alive. |
+
+## Autonomy
+
+The default is `autopilot`: the Director fixes the Contract and its additive
+revisions, and the Ledger journals each skipped confirmation. `chair` waits for
+confirmation on the Contract and every revision, and a denial blocks.
+`observer` reports only: no Contract, no Branches, no dispatch, no steering.
+
+A persisted Campaign replays the Autonomy recorded in its `mode` event, so
+upgrading never flips a recorded posture. The setting seeds only a new Campaign.
 
 ## Campaign tools
 
-Director tools: `contract`, `add_intents`, `open_attempt`, `open_branch`,
-`open_wave`, `report`, `verify`, `attach`, `adopt`, `cancel`, `correct`,
-`resume`, `hint`, `board`, `retro`, `seal`. Workers also have `suggest`.
+**Frame and work.** `contract` fixes or revises the frame: additive revisions run
+beside live work, destructive ones need no live Branch. `add_intents` promotes or
+retires observed items in one batch and settles worker suggestions.
+`open_attempt`, `open_branch`, and `open_wave` open work and return the brief and
+the next call shape.
 
-- `contract` fixes one falsifiable goal, coverage keys, constraints, and an
-  optional budget. Additive revisions run beside live work; destructive
-  revisions need no live Branch.
-- `add_intents` promotes observed items into Intents in one batch, retires
-  Intents or observations with a reason, declares a validated waiting Intent
-  with a reason and revisit condition, and decides worker suggestions.
-- `open_attempt` claims one Intent and opens its Branch in one call.
-  `open_branch` and `open_wave` create their Intents. Each Intent has at most
-  one live Branch; distinct angles may share a coverage key up to
-  `maxParallelPerKey`.
-- `report` records an Attempt; a `progress` outcome is a Checkpoint that holds
-  the claim. `verify` hashes the covering Attempt's path evidence.
-- `attach` rebinds a revived idle or parked agent; `adopt` binds an untracked
-  agent. `cancel` kills the worker, records a canceled Attempt, releases the
-  claim, and resolves the Intent in one transition. `correct` redirects a live
-  Branch inside its brief. `resume` closes an interrupted Branch and opens a new
-  one from its Checkpoint.
-- `hint` carries durable chair guidance into later briefs. `board` and `retro`
-  are read-only projections. `seal` runs the Seal.
-- `suggest` is advisory: a worker proposes an Intent suggestion, and the director
-  promotes, marks duplicate, or ignores it. It never writes an Intent, Branch,
-  or Attempt.
+**Report and reconcile.** `report` records one Attempt from the Worker envelope;
+`verify` hashes path evidence. `attach` rebinds a revived parked agent, `adopt`
+binds an untracked one. `cancel` kills the worker, records a canceled Attempt,
+releases the claim, and resolves the Intent in one transition. `correct`
+redirects a live Branch inside its brief; `resume` continues an interrupted
+Branch from its Checkpoint.
+
+**Read and close.** `hint` carries chair guidance forward. `board`, `retro`, and
+`seal` are read-only. `suggest` is worker-only and advisory: the Director
+promotes, marks duplicate, or ignores it, and it writes no Intent, Branch, or
+Attempt.
 
 ## Convergence
 
-- The first verified cover wins its coverage key. Live siblings continue to
-  their next Checkpoint, record a `crosscheck` of `agree`, `conflict`, or
-  `unknown`, and stop cooperatively.
-- A conflicting crosscheck is a warning and a chair decision; it does not
-  reopen a verified cover automatically.
+- The first verified cover wins its Coverage key. Live siblings work on to their
+  next Checkpoint, record a `crosscheck` of `agree`, `conflict`, or `unknown`,
+  then stop cooperatively.
+- A conflicting crosscheck is a warning and a chair decision; it leaves the
+  verified cover in place.
 - A required key with no verified cover and no open or claimed Intent triggers a
-  recovery round: the director opens a new Intent with a new angle or evidence,
-  declares a validated waiting Intent, or retires the key. Three unchanged
-  recovery rounds back off and record `CHAIR_ATTENTION`.
-- The patrol wakes the director in the main session with a code-computed
-  digest. It never kills a worker on time.
-- `seal` requires every required key to be verified or retired, every Intent to
-  be resolved or retired, every observed item to be promoted or retired, and
-  every live Branch to be terminal. The verdict is `proven`,
-  `closed_with_gaps`, or `incomplete`.
+  recovery round: a new Intent with a new angle or evidence, a validated wait, or
+  retirement. Three unchanged rounds back off and raise `CHAIR_ATTENTION`.
+- Patrol wakes the Director in the main session with a code-computed digest;
+  workers keep running until they report, the chair cancels them, or a lost claim
+  ends their turn.
+- `seal` requires every required key verified or retired, every Intent resolved
+  or retired, every observed item promoted or retired, and every live Branch
+  terminal. The Verdict is `proven`, `closed_with_gaps`, or `incomplete`.
 
 ## Budgets, checkpoints, and evidence
 
-- Budget caps are opt-in and unset by default. They gate new work only: a
-  terminal outcome is always recorded, and a running worker is never killed by
-  a budget or timeout. `BUDGET_OVERRUN` is visible on the board and in seal.
-- `maxParallelPerKey` defaults to 2; 0 means no per-key cap.
-- Checkpoints record stage, evidence, and usage, hold the claim, and can be
-  resumed from without replaying an old transcript. `open_attempt` and
-  `open_branch` accept advisory `effortMs` and `checkpointEveryMs` windows that
-  appear in the brief; neither window stops the worker.
+- Budgets are opt-in and unset by default. A cap gates new work only: a terminal
+  outcome is always recorded, a running worker keeps running, and `BUDGET_OVERRUN`
+  shows on the board and in the Seal.
+- `maxParallelPerKey` defaults to 2; `0` removes the per-key cap.
+- A Checkpoint records stage, evidence, and usage, holds the claim, and resumes
+  without replaying an old transcript. `effortMs` and `checkpointEveryMs` are
+  advisory brief windows; neither stops a worker.
 - Evidence accepts `path:` files, directories, `manifest:` files, and `cmd:`
   assertions with expected and observed exit code, stdout, and stderr. `verify`
-  never executes a command; a command assertion is checked against the
-  recorded observation. A covered claim needs a hashed path or manifest.
-- Director inspection is read-only. `bash` and write/exec tools stay blocked;
-  add a read-only MCP tool through `readOnlyTools` to expose it directly.
+  reads recorded observations only, and command evidence adds context; a covered
+  claim needs a hashed path or manifest.
+- Director inspection is read-only: `bash` and write tools stay blocked, and
+  `/ariadne override <action>` arms a single scoped call. Add a read-only MCP
+  tool to `readOnlyTools` to expose it directly.
 
 ## Configuration
 
-Set `ARIADNE_CONFIG` to a JSON object to override defaults:
+`ARIADNE_CONFIG` takes a JSON object; the plugin settings page under `/settings`
+→ Extensions exposes the same keys. Settings are read once at session start, so a
+change applies to the next session, and `ARIADNE_CONFIG` wins for one process.
 
 ```sh
 ARIADNE_CONFIG='{"maxParallelPerKey":3,"patrolIntervalMs":300000,"staleAfterMs":900000}' \
   omp -e src/ariadne.ts
 ```
 
-The same keys are exposed on the plugin settings page under
-`/settings` → Extensions. Ariadne reads them once at session start, so a
-change applies to the next session; it never rewrites the Autonomy recorded by
-a live Campaign. Plugin settings sit below `ARIADNE_CONFIG`, which still wins
-for one process.
+- **Posture and models**: `autonomy` (`autopilot`), `defaultTier` (`unset`,
+  `fast`, `good`), `isolationPreset`, `readOnlyTools` (comma-separated allowlist)
+- **Work limits**: `maxParallelPerKey` (`2`; `0` = no per-key cap), `maxBranches`,
+  `maxActiveBranches`, `maxAttemptsPerKey` (counts delivered Attempts),
+  `minAttempts`, `maxWallClockMs`, `maxCandidateIntents`
+- **Time and liveness**: `patrolIntervalMs` (`600000`; `0` disables; below `60000`
+  falls back to the default), `staleAfterMs`, `autoReclaim`, `crosscheckWindowMs`
+- **Advisory windows**: `effortMs`, `checkpointEveryMs`
+- **Evidence**: `evidenceMaxBytes`, `evidenceTtlMs`, `rehashEvidence`
+  (`false`)
+- **Digest and artifacts**: `boardCompactTokens` (`2000`), `retroRecentAttempts`
+  (`10`), `briefMaxTokens`, `artifactRoot` (`.omp/ariadne`), `sealReport`
+  (`true`), `boardSnapshot` (`false`), `compactionDigest` (`true`), `lessons`
+  (`false`)
 
-Supported fields include:
-
-- `autonomy` (default `autopilot`; `chair` is the manual posture),
-  `defaultTier` (`unset`, `fast`, or `good`), `artifactRoot`, `readOnlyTools`
-  (comma-separated, empty for no allowlist), `isolationPreset` (empty for none)
-- `maxParallelPerKey` (default 2, 0 means no per-key cap), `patrolIntervalMs`
-  (default 600000, 0 disables, values below 60000 fall back to the default),
-  `crosscheckWindowMs`
-- `maxBranches`, `maxAttemptsPerKey`, `maxWallClockMs`, `minAttempts`
-- `staleAfterMs`, `autoReclaim`, `maxCandidateIntents`, `boardCompactTokens`,
-  `retroRecentAttempts`, `briefMaxTokens`
-- `evidenceMaxBytes`, `evidenceTtlMs`, `rehashEvidence`
-- `sealReport`, `boardSnapshot`, `compactionDigest`, `lessons`
+Optional positive integers are unset by default; `0` clears one, except
+`boardCompactTokens` and `retroRecentAttempts`, which keep their minimum.
 
 ## Artifacts
 
-The append-only ledger lives in the omp session branch. Files are written under
+The Ledger lives in the omp session branch. Files are written under
 `.omp/ariadne/`:
 
-- `<campaign-id>/report-<timestamp>.md` — one report per seal.
+- `<campaign-id>/report-<timestamp>.md` — one report per Seal.
 - `<campaign-id>/exports/{board,retro,seal}.md` and `.json` — explicit exports.
 - `<campaign-id>/board.md` — board snapshot when `boardSnapshot` is enabled.
 - `templates/<name>.json` — reusable contract templates.
-- `lessons.md` — sealed-campaign lessons when `lessons` is enabled.
+- `lessons.md` — sealed-Campaign lessons when `lessons` is enabled.
 
-## Verify
+## Development
 
 ```sh
 bun test
