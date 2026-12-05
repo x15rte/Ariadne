@@ -1,5 +1,5 @@
 import type { AriadneConfig } from "./config";
-import type { SealFinding } from "./gate";
+import { createFindingCollector, type SealFinding } from "./findings";
 import type { AriadneHost } from "./host";
 import type { AriadneState, Attempt, Branch, Evidence } from "./ledger";
 
@@ -39,14 +39,7 @@ export async function rehashEvidence(
 	config: AriadneConfig,
 	now: number,
 ): Promise<SealFinding[]> {
-	const findings: SealFinding[] = [];
-	const seen = new Set<string>();
-	const add = (finding: SealFinding): void => {
-		const id = `${finding.code}\u0000${finding.key ?? ""}\u0000${finding.branchId ?? ""}\u0000${finding.message}`;
-		if (seen.has(id)) return;
-		seen.add(id);
-		findings.push(finding);
-	};
+	const findings = createFindingCollector();
 	const branches = Object.values(state.branches).sort(
 		(a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
 	);
@@ -71,7 +64,7 @@ export async function rehashEvidence(
 			const where = `branch "${branch.id}" (key "${branch.covers}")`;
 			const stat = host.fs.stat(evidence.value);
 			if (!stat.exists || !stat.isFile) {
-				add({
+				findings.add({
 					code: "EVIDENCE_MISSING",
 					message: `Path evidence "${evidence.value}" on ${where} is missing.`,
 					key: branch.covers,
@@ -81,7 +74,7 @@ export async function rehashEvidence(
 			}
 			const ttl = config.evidenceTtlMs;
 			if (ttl !== undefined && attemptAt !== undefined && now - attemptAt > ttl) {
-				add({
+				findings.add({
 					code: "EVIDENCE_EXPIRED",
 					message: `Path evidence "${evidence.value}" on ${where} expired: attempt age ${now - attemptAt}ms exceeds the ${ttl}ms TTL.`,
 					key: branch.covers,
@@ -91,7 +84,7 @@ export async function rehashEvidence(
 			}
 			const current = await host.fs.hash(evidence.value);
 			if (current !== evidence.sha256) {
-				add({
+				findings.add({
 					code: "EVIDENCE_CHANGED",
 					message: `Path evidence "${evidence.value}" on ${where} changed: sha256 ${evidence.sha256} is now ${current}.`,
 					key: branch.covers,
@@ -100,5 +93,5 @@ export async function rehashEvidence(
 			}
 		}
 	}
-	return findings;
+	return findings.findings;
 }

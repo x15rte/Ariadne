@@ -4,6 +4,7 @@ import type { Campaign } from "./campaign";
 import type { Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
+import { decideToolCall } from "./guard";
 import { renderHelp } from "./help";
 import type { AgentLiveness, AriadneHost, CommandContext, ToolCallContext } from "./host";
 import { isLive, newClaim, renewClaim, type Branch, type ContractDraft, type Override } from "./ledger";
@@ -15,33 +16,6 @@ import { loadTemplate } from "./templates";
 import { attachUsageToLastAttempt } from "./usage";
 import type { RegisteredTools } from "./tools";
 
-const BLOCKED_TOOLS: Record<string, true> = {
-	bash: true,
-	edit: true,
-	eval: true,
-	browser: true,
-	ast_edit: true,
-};
-const OBSERVER_BLOCKED_TOOLS: Record<string, true> = {
-	contract: true,
-	open_attempt: true,
-	open_branch: true,
-	open_wave: true,
-	add_intents: true,
-	resume: true,
-	cancel: true,
-	correct: true,
-	attach: true,
-	adopt: true,
-	task: true,
-};
-const READ_SAFE_TOOLS: Record<string, true> = {
-	read: true,
-	grep: true,
-	glob: true,
-	find: true,
-	web_search: true,
-};
 const AUTONOMIES: Record<Autonomy, true> = { chair: true, autopilot: true, observer: true };
 const UI_INTERVAL_MS = 1000;
 const RECLAIM_INTERVAL_MS = 1000;
@@ -75,44 +49,6 @@ function formatBranchActivity(
 		segments.push(`activity=${work.length > 80 ? `${work.slice(0, 77)}...` : work}`);
 	}
 	return segments.length === 0 ? "" : ` · ${segments.join(" · ")}`;
-}
-
-function writeTarget(input: Record<string, unknown>): string {
-	const value = input["path"];
-	return typeof value === "string" ? value : "";
-}
-
-function isAllowedWrite(target: string): boolean {
-	if (target.startsWith("agent://") || target.startsWith("out://")) return true;
-	return /^proc:\/\/[^/]+\/kill\/?$/.test(target);
-}
-
-function taskIsIsolated(input: Record<string, unknown>): boolean {
-	if (input["isolated"] === true) return true;
-	const tasks = input["tasks"];
-	return Array.isArray(tasks) && tasks.some(item => typeof item === "object" && item !== null && (item as Record<string, unknown>)["isolated"] === true);
-}
-
-function taskNames(input: Record<string, unknown>): string[] {
-	const names: string[] = [];
-	if (typeof input["name"] === "string" && input["name"].trim() !== "") names.push(input["name"]);
-	const tasks = input["tasks"];
-	if (Array.isArray(tasks)) {
-		for (const item of tasks) {
-			if (typeof item !== "object" || item === null) continue;
-			const name = (item as Record<string, unknown>)["name"];
-			if (typeof name === "string" && name.trim() !== "") names.push(name);
-		}
-	}
-	return names;
-}
-
-function actionName(toolName: string, input: Record<string, unknown>): string {
-	if (toolName === "lsp") {
-		const action = input["action"];
-		return `lsp:${typeof action === "string" ? action : ""}`;
-	}
-	return toolName;
 }
 
 function matchTaskBranch(
@@ -558,27 +494,17 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		host.ui.notify(`One-shot override armed for ${action}.`, "info");
 	}
 
-	function consumeOverride(toolName: string, input: Record<string, unknown>): boolean {
-		const state = campaign.state();
-		const wanted = actionName(toolName, input);
-		const match = state.overrides.find(
-			item =>
-				item.consumedAt === undefined &&
-				(item.action.toLowerCase() === wanted.toLowerCase() ||
-					item.action.toLowerCase() === toolName.toLowerCase()),
-		);
-		if (match === undefined) return false;
-		campaign.append({ type: "override", override: { ...match, consumedAt: host.now() } });
+	function applyConsumeOverride(override: Override, action: string): void {
+		campaign.append({ type: "override", override });
 		campaign.append({
 			type: "note",
 			note: {
 				at: host.now(),
 				kind: "override-used",
-				text: `${wanted} allowed by chair override.`,
+				text: `${action} allowed by chair override.`,
 				author: "director",
 			},
 		});
-		return true;
 	}
 
 	host.registerCommand("ariadne", "Enter or leave the Ariadne campaign mode; run /ariadne help for commands, tools, settings, and artifacts.", async (args, ctx) => {
@@ -659,72 +585,31 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		const state = campaign.state();
 		if (!state.mode || event.agent.kind !== "main") return undefined;
 		const { toolName, input } = event;
-		const path = writeTarget(input);
-		const observer = state.autonomy === "observer";
-		if (observer) {
-			if (OBSERVER_BLOCKED_TOOLS[toolName] === true) {
-				return { block: true, reason: "OBSERVER_BLOCKED: observer autonomy reports only." };
-			}
-			if (toolName === "write" && (path.startsWith("agent://") || /^proc:\/\/[^/]+\/kill\/?$/.test(path))) {
-				return { block: true, reason: "OBSERVER_BLOCKED: observer autonomy cannot steer or kill workers." };
-			}
-		}
-		// Ad-hoc isolation stays blocked; only a branch opened under the configured preset may request it.
-		if (toolName === "task" && taskIsIsolated(input)) {
-			const names = taskNames(input);
-			const branches = Object.values(state.branches);
-			const allowed =
-				config.isolationPreset !== undefined &&
-				names.length > 0 &&
-				names.every(name => {
-					const branch = branches.find(
-						item => item.id.toLowerCase() === name.toLowerCase(),
-					);
-					return (
-						branch !== undefined &&
-						isLive(branch) &&
-						branch.isolation === config.isolationPreset
-					);
-				});
-			if (!allowed) {
-				return {
-					block: true,
-					reason:
-						"ISOLATED_TASK_BLOCKED: isolated tasks require a live branch opened under the configured isolation preset.",
-				};
-			}
-		}
-		if (toolName === "contract" && state.autonomy === "chair") {
+		const decision = decideToolCall({
+			autonomy: state.autonomy,
+			toolName,
+			input,
+			approval: host.getToolApproval(toolName),
+			lspReadOnlyActions: host.lspReadOnlyActions,
+			readOnlyTools: config.readOnlyTools,
+			isolationPreset: config.isolationPreset,
+			branches: Object.values(state.branches),
+			overrides: state.overrides,
+			now: host.now(),
+		});
+		if (decision.confirmContract) {
 			const approved = await host.ui.confirm("Ariadne: approve this contract?");
 			if (!approved) return { block: true, reason: "CHAIR_DENIED: the chair declined the contract." };
 		}
-		const lspAction = typeof input["action"] === "string" ? input["action"] : "";
-		const approval = host.getToolApproval(toolName);
-		const writeApproved = approval === "write" || approval === "exec";
-		const allowlisted =
-			approval === undefined && config.readOnlyTools?.includes(toolName) === true;
-		const readAllowed =
-			!writeApproved &&
-			(toolName === "task" ||
-				READ_SAFE_TOOLS[toolName] === true ||
-				approval === "read" ||
-				allowlisted);
-		const blocked =
-			BLOCKED_TOOLS[toolName] === true ||
-			(toolName === "lsp" && !host.lspReadOnlyActions.has(lspAction)) ||
-			(toolName === "write" && !isAllowedWrite(path)) ||
-			(toolName !== "lsp" && toolName !== "write" && !readAllowed);
-		if (blocked) {
-			if (consumeOverride(toolName, input)) return undefined;
-			const label = actionName(toolName, input);
-			const reason = writeApproved
-				? `POLICY_BLOCKED: ${label} has ${approval} approval and is reserved for workers; the chair can use /ariadne override <action>.`
-				: BLOCKED_TOOLS[toolName] === true || toolName === "lsp" || toolName === "write"
-					? `POLICY_BLOCKED: ${label} is reserved for workers; the chair can use /ariadne override <action>.`
-					: `POLICY_BLOCKED: ${label} has no read approval; add it to readOnlyTools or use /ariadne override <action>.`;
-			return { block: true, reason };
+		switch (decision.outcome.kind) {
+			case "block":
+				return { block: true, reason: decision.outcome.reason };
+			case "consume-override":
+				applyConsumeOverride(decision.outcome.override, decision.outcome.action);
+				return undefined;
+			case "allow":
+				return undefined;
 		}
-		return undefined;
 	});
 
 	host.on("tool_result", event => {

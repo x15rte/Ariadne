@@ -1,7 +1,8 @@
 import type { Campaign } from "./campaign";
 import type { AriadneConfig } from "./config";
 import type { AriadneHost } from "./host";
-import { branchLiveness, projectCoverage } from "./coverage";
+import { projectCoverage } from "./coverage";
+import { stalledForMs } from "./findings";
 import {
 	effectiveBudget,
 	isLive,
@@ -66,11 +67,10 @@ function emptyRequiredKeys(state: AriadneState): CoverageKey[] {
 function stalledCount(state: AriadneState, host: AriadneHost, staleAfterMs: number | undefined): number {
 	if (staleAfterMs === undefined) return 0;
 	const now = host.now();
-	return Object.values(state.branches).filter(branch => {
-		if (branchLiveness(branch, host.agents.list()) !== "running") return false;
-		const last = branch.checkpoint?.stageChangedAt ?? branch.updatedAt;
-		return now - last > staleAfterMs;
-	}).length;
+	const agents = host.agents.list();
+	return Object.values(state.branches).filter(
+		branch => stalledForMs(branch, agents, now, staleAfterMs) !== undefined,
+	).length;
 }
 
 function budgetLine(state: AriadneState, config: AriadneConfig): string {

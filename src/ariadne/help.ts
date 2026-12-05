@@ -1,4 +1,4 @@
-import { TOOL_DESCRIPTIONS } from "./brief";
+import { ARIADNE_TOOL_NAMES, TOOL_CATALOG } from "./catalog";
 import { DEFAULT_CONFIG, type AriadneConfig, type Autonomy } from "./config";
 
 interface CommandHelp {
@@ -123,9 +123,8 @@ function firstSentence(text: string): string {
 
 export function renderHelp(config: AriadneConfig): string {
 	const root = config.artifactRoot;
-	const directorNames = (Object.keys(TOOL_DESCRIPTIONS) as (keyof typeof TOOL_DESCRIPTIONS)[]).filter(
-		name => name !== "suggest",
-	);
+	const directorNames = ARIADNE_TOOL_NAMES.filter(name => !TOOL_CATALOG[name].workerOnly);
+	const workerNames = ARIADNE_TOOL_NAMES.filter(name => TOOL_CATALOG[name].workerOnly);
 	return [
 		"Ariadne reference",
 		"",
@@ -136,10 +135,10 @@ export function renderHelp(config: AriadneConfig): string {
 		...AUTONOMY.map(item => `  ${item.value} — ${item.description}`),
 		"",
 		"Director tools",
-		...directorNames.map(name => `  ${name} — ${firstSentence(TOOL_DESCRIPTIONS[name])}`),
+		...directorNames.map(name => `  ${name} — ${firstSentence(TOOL_CATALOG[name].description)}`),
 		"",
 		"Worker-only tool",
-		`  suggest — ${firstSentence(TOOL_DESCRIPTIONS.suggest)}`,
+		...workerNames.map(name => `  ${name} — ${firstSentence(TOOL_CATALOG[name].description)}`),
 		"",
 		"Configuration",
 		"  Defaults are built in; 0 clears an optional positive integer, except where a minimum applies.",
