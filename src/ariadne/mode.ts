@@ -1,6 +1,7 @@
-import { artifactDirectory, writeArtifactAtomically } from "./artifacts";
+import { artifactDirectory, artifactRootPath, writeArtifactAtomically } from "./artifacts";
 import { renderDirectorPrompt } from "./brief";
 import type { Campaign } from "./campaign";
+import { completeAriadneArguments } from "./completion";
 import { authorizationPromptOptions, type Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
@@ -21,6 +22,8 @@ const UI_INTERVAL_MS = 1000;
 const RECLAIM_INTERVAL_MS = 1000;
 const EXPORT_USAGE = "Usage: /ariadne export <board|retro|seal>";
 const TELL_USAGE = "Usage: /ariadne tell <branch> <text>";
+const OBSERVER_NEEDS_CONTRACT =
+	"OBSERVER_NEEDS_CONTRACT: observer is a mid-Campaign switch; set a Contract under chair or autopilot first, or leave Ariadne with /ariadne off.";
 type ExportSource = "board" | "retro" | "seal";
 
 function formatAge(milliseconds: number): string {
@@ -198,6 +201,21 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			else host.ui.notify("Ariadne is already active.", "info");
 			return;
 		}
+		if (autonomy === "observer" && state.contract === undefined) {
+			host.ui.notify(
+				OBSERVER_NEEDS_CONTRACT,
+				"warning",
+			);
+			return;
+		}
+		let seeded = autonomy ?? state.autonomy;
+		if (seeded === "observer" && state.contract === undefined) {
+			seeded = "autopilot";
+			host.ui.notify(
+				"Ariadne: observer needs a Contract; starting in autopilot. Use chair if you wanted manual confirmation.",
+				"warning",
+			);
+		}
 		const modes = host.sessionModes;
 		if (modes === undefined) {
 			host.ui.notify("Ariadne: Vibe check skipped because mode state is unavailable.", "warning");
@@ -206,7 +224,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			return;
 		}
 		await activateTools();
-		campaign.append({ type: "mode", mode: true, autonomy: autonomy ?? state.autonomy });
+		campaign.append({ type: "mode", mode: true, autonomy: seeded });
 		host.ui.notify("Ariadne active. You are the chair; the director plans and dispatches.", "info");
 		if (directive !== undefined && directive.trim() !== "") {
 			await host.sendUserMessage(directive);
@@ -391,6 +409,13 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			host.ui.notify("Usage: /ariadne autonomy <chair|autopilot|observer> [directive]", "warning");
 			return;
 		}
+		if (autonomy === "observer" && campaign.state().contract === undefined) {
+			host.ui.notify(
+				OBSERVER_NEEDS_CONTRACT,
+				"warning",
+			);
+			return;
+		}
 		if (!campaign.state().mode) {
 			await enter(directive, autonomy);
 			return;
@@ -507,6 +532,14 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		});
 	}
 
+	function templateNames(): readonly string[] {
+		const root = artifactRootPath(config.artifactRoot, "templates");
+		return host.fs
+			.list(root)
+			.filter(path => path.startsWith(`${root}/`) && path.endsWith(".json"))
+			.map(path => path.slice(root.length + 1, -".json".length));
+	}
+
 	host.registerCommand("ariadne", "Enter or leave the Ariadne campaign mode; run /ariadne help for commands, tools, settings, and artifacts.", async (args, ctx) => {
 		const trimmed = args.trim();
 		if (trimmed === "help") {
@@ -573,7 +606,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			return;
 		}
 		await enter(trimmed);
-	});
+	}, args => completeAriadneArguments(args, campaign.state(), templateNames));
 
 	host.on("before_agent_start", event => {
 		if (event.agent.kind !== "main" || event.reason !== "prompt") return undefined;

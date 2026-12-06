@@ -159,11 +159,20 @@ export interface AriadneMessage {
 	display?: boolean;
 }
 
+export interface CommandCompletion {
+	label: string;
+	value: string;
+	description?: string;
+}
+
+export type CommandCompletions = (args: string) => readonly CommandCompletion[] | null;
+
 export interface AriadneHost {
 	registerCommand(
 		name: string,
 		description: string,
 		handler: (args: string, ctx: CommandContext) => Promise<void> | void,
+		getArgumentCompletions?: CommandCompletions,
 	): void;
 	registerTool(tool: AriadneTool): void;
 	getAllTools(): string[];

@@ -40,13 +40,14 @@ reference on or off a Campaign.
 ## How a Campaign runs
 
 1. **Contract** — one falsifiable goal, the Coverage keys that must be proven or
-   explicitly retired, constraints, and an optional budget.
+   explicitly retired, constraints, and an optional budget. Each Coverage key may
+   declare a `parallel` bound.
 2. **Intents** — the Director promotes observed items and worker suggestions
    into Intents. An Intent with no live Branch sits on the Intent frontier.
 3. **Branches** — `open_attempt` claims one Intent and opens its Branch;
    `open_branch` and `open_wave` create the Intent first. One live Branch per
-   Intent, one angle per Branch, up to `maxParallelPerKey` Branches per Coverage
-   key.
+   Intent, one angle per Branch, up to the Coverage key's declared `parallel`
+   bound, capped by the global `maxParallelPerKey`.
 4. **Attempts** — a recorded Worker report is an Attempt. A `progress` report is
    a Checkpoint: it holds the claim and can be resumed.
 5. **Verify** — `verify` hashes the covering Attempt's path evidence; only then
@@ -67,19 +68,29 @@ reference on or off a Campaign.
 | `/ariadne stop` | Cancel every live Branch atomically. |
 | `/ariadne done [note]` | Run the Seal and post the report; the note is journaled. |
 | `/ariadne new [--template <name>]` | New session and Campaign, optionally from a contract template. |
-| `/ariadne autonomy <chair\|autopilot\|observer> [directive]` | Set the posture, entering Ariadne with it when off. |
+| `/ariadne autonomy <chair\|autopilot\|observer> [directive]` | Set the Autonomy preset, entering Ariadne with it when off. |
 | `/ariadne override <action>` | Arm a one-shot chair override for one worker-reserved action. |
 | `/ariadne off` | Leave Ariadne; workers stay alive. |
 
 ## Autonomy
 
-The default is `autopilot`: the Director fixes the Contract and its additive
-revisions, and the Ledger journals each skipped confirmation. `chair` waits for
-confirmation on the Contract and every revision, and a denial blocks.
-`observer` reports only: no Contract, no Branches, no dispatch, no steering.
+Autonomy is a three-value preset over two axes: whether a Contract change waits
+for the Chair, and whether the Director participates.
+
+- `autopilot` (default) — auto-confirm the Contract and every revision; the Ledger
+  journals each skipped confirmation. Active participation.
+- `chair` — confirm the Contract and every revision; a denial blocks. Active
+  participation.
+- `observer` — reports only. It is a mid-Campaign switch and needs an existing
+  Contract: no Contract, no Branches, no dispatch, no steering. Allowed tools are
+  `report`, `verify`, `hint`, `board`, `retro`, and `seal`; refused are
+  `contract`, `add_intents`, `open_attempt`, `open_branch`, `open_wave`,
+  `attach`, `adopt`, `cancel`, `correct`, `resume`, `tell`, and kill.
 
 A persisted Campaign replays the Autonomy recorded in its `mode` event, so
-upgrading never flips a recorded posture. The setting seeds only a new Campaign.
+upgrading never flips a recorded value. The setting seeds only a new Campaign. A
+new Campaign seeded with `observer` starts in `autopilot` with a warning, because
+`observer` cannot fix a Contract.
 
 ## Authorization
 
@@ -135,7 +146,9 @@ Attempt.
   verified cover in place.
 - A required key with no verified cover and no open or claimed Intent triggers a
   recovery round: a new Intent with a new angle or evidence, a validated wait, or
-  retirement. Three unchanged rounds back off and raise `CHAIR_ATTENTION`.
+  retirement. Three unchanged rounds back off and raise a `CHAIR_ATTENTION`
+  notice for four patrol intervals; it is advisory, does not stop Workers, and
+  does not gate the Seal.
 - Patrol wakes the Director in the main session with a code-computed digest;
   workers keep running until they report, the chair cancels them, or a lost claim
   ends their turn.
@@ -148,7 +161,11 @@ Attempt.
 - Budgets are opt-in and unset by default. A cap gates new work only: a terminal
   outcome is always recorded, a running worker keeps running, and `BUDGET_OVERRUN`
   shows on the board and in the Seal.
-- `maxParallelPerKey` defaults to 2; `0` removes the per-key cap.
+- Every Coverage key may declare a `parallel` bound. `maxParallelPerKey` is the
+  global hard cap and defaults to `0` (no global cap). The effective bound is the
+  key value when the global is `0`, the smaller value when both are set, and the
+  global value when the key omits one. A per-key `0` means no per-key limit; a
+  non-zero global cap still applies.
 - A Checkpoint records stage, evidence, and usage, holds the claim, and resumes
   without replaying an old transcript. `effortMs` and `checkpointEveryMs` are
   advisory brief windows; neither stops a worker.
@@ -162,20 +179,23 @@ Attempt.
 
 ## Configuration
 
-`ARIADNE_CONFIG` takes a JSON object; the plugin settings page under `/settings`
-→ Extensions exposes the same keys. Settings are read once at session start, so a
-change applies to the next session, and `ARIADNE_CONFIG` wins for one process.
+Persist settings on the `/settings` → Extensions page for Ariadne. The page holds
+the plugin's configuration; `ARIADNE_CONFIG` is a JSON object that overrides the
+page for one process. Settings are read once at session start, so a change applies
+to the next session.
 
 ```sh
+# One-process override, not persistence.
 ARIADNE_CONFIG='{"maxParallelPerKey":3,"patrolIntervalMs":300000,"staleAfterMs":900000}' \
   omp -e src/ariadne.ts
 ```
 
-- **Posture and models**: `autonomy` (`autopilot`), `defaultTier` (`unset`,
+- **Autonomy and models**: `autonomy` (`autopilot`), `defaultTier` (`unset`,
   `fast`, `good`), `isolationPreset`, `readOnlyTools` (comma-separated allowlist)
 - **Authorization**: `authorization` (`true`), `authorizationStatement` (unset;
   replaces the premise)
-- **Work limits**: `maxParallelPerKey` (`2`; `0` = no per-key cap), `maxBranches`,
+- **Work limits**: `maxParallelPerKey` (`0`; global hard cap on active Intents
+  per key; `0` = no global cap), `maxBranches`,
   `maxActiveBranches`, `maxAttemptsPerKey` (counts delivered Attempts),
   `minAttempts`, `maxWallClockMs`, `maxCandidateIntents`
 - **Time and liveness**: `patrolIntervalMs` (`600000`; `0` disables; below `60000`

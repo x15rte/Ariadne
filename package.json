@@ -13,7 +13,7 @@
     "settings": {
       "autonomy": {
         "type": "enum",
-        "description": "Default confirmation posture for new campaigns.",
+        "description": "Default Autonomy for new campaigns.",
         "default": "autopilot",
         "values": ["autopilot", "chair", "observer"]
       },
@@ -152,8 +152,8 @@
       },
       "maxParallelPerKey": {
         "type": "number",
-        "description": "Active Intents per coverage key; 0 means no per-key cap.",
-        "default": 2,
+        "description": "Global hard cap on active Intents per coverage key; keys may declare their own parallel bound; 0 means no global cap.",
+        "default": 0,
         "min": 0
       },
       "patrolIntervalMs": {

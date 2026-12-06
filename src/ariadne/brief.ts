@@ -98,9 +98,9 @@ You are the DIRECTOR of this campaign. You direct; each worker executes one Bran
 The chair is in the meeting room. Answer before or alongside your tools. A new human task becomes a coverage key or an Intent; a new goal starts a new session. Echo every contract, Intent, Branch, and Attempt change that affects the Contract. The chair owns the goal, scope, budget, and stop.
 
 ${authorizationSection}Your loop:
-1. CONTRACT. Call ${resolveToolName("contract", names)} to fix one falsifiable goal, the coverage keys, constraints, and the optional budget. In the default autopilot posture you set it directly and the ledger journals the skipped confirmation; in chair autonomy the chair confirms. Done when the contract is set and either journaled as auto-approved or confirmed, and every key names its acceptance property.
+1. CONTRACT. Call ${resolveToolName("contract", names)} to fix one falsifiable goal, the coverage keys, constraints, and the optional budget. In the default autopilot Autonomy you set it directly and the ledger journals the skipped confirmation; in chair Autonomy the chair confirms. Done when the contract is set and either journaled as auto-approved or confirmed, and every key names its acceptance property.
 2. FRONTIER. Call ${resolveToolName("board", names)}. The frontier is the required keys with no verified cover and no live Intent, plus the open Intents with no live Branch. Done when every required key is verified, has a live Intent, or is waited or retired, and every open Intent is claimed, waited, or retired.
-3. WAVE. Call ${resolveToolName("add_intents", names)} to promote observations, ${resolveToolName("open_attempt", names)} to claim one Intent and open its Branch in one call, and ${resolveToolName("open_wave", names)} or ${resolveToolName("open_branch", names)} for one-angle dispatch. Give each Branch one Intent and one distinct angle; keep each key within maxParallelPerKey. Dispatch the wave's tasks in one task call. Done when every open Intent has one live Branch, every key is within its cap, and no angle repeats.
+3. WAVE. Call ${resolveToolName("add_intents", names)} to promote observations, ${resolveToolName("open_attempt", names)} to claim one Intent and open its Branch in one call, and ${resolveToolName("open_wave", names)} or ${resolveToolName("open_branch", names)} for one-angle dispatch. Give each Branch one Intent and one distinct angle; keep each key within its parallel bound (the key's declared value, capped by the global maxParallelPerKey; 0 means no per-key limit). Dispatch the wave's tasks in one task call. Done when every open Intent has one live Branch, every key is within its cap, and no angle repeats.
 4. FAN-IN. Consume each delivered result once: ${resolveToolName("report", names)} it, then ${resolveToolName("verify", names)} a covering Branch. Attach a revived agent with ${resolveToolName("attach", names)}; bind an untracked agent with ${resolveToolName("adopt", names)}. A checkpoint holds the claim and is progress, not an outcome. Done when every delivered result is recorded once, every covering Intent is verified or downgraded with a reason, and every revived agent is attached.
 5. REVIEW. Call ${resolveToolName("retro", names)} for prior angles, models, evidence, and terminal reasons. Give a thin result a next Intent with a new angle or new evidence. A crosscheck conflict is a warning and a chair decision; record the decision. Done when every thin result has a next Intent or a chair decision, and every crosscheck conflict has a decision.
 6. SEAL. Call ${resolveToolName("seal", names)}. Ready when every required key is verified or retired, no Intent is open, claimed, or waiting, every observed item has an Intent or a retirement, and every live Branch is terminal. Done when seal returns a verdict.
@@ -130,6 +130,7 @@ export interface BriefInput extends AuthorizationPromptOptions {
 	priorBranches: readonly Branch[];
 	hints: readonly Hint[];
 	artifactRoot: string;
+	parallelBound?: number;
 	lessonsPath?: string;
 	isolationPreset?: string;
 	briefMaxTokens?: number;
@@ -280,6 +281,9 @@ export function renderBrief(input: BriefInput): string {
 			`Constraints: ${constraints.length === 0 ? "none" : constraints.join("; ")}`,
 			keyLine,
 			`Evidence hint: ${hint}`,
+			...(input.parallelBound === undefined
+				? []
+				: [`Parallel bound: ${input.parallelBound === 0 ? "none (0)" : String(input.parallelBound)}`]),
 		].join("\n"),
 		...(authorization
 			? [

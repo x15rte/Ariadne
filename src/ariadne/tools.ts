@@ -189,6 +189,15 @@ function intentList(state: AriadneState): Intent[] {
 	);
 }
 
+function effectiveParallelBound(state: AriadneState, config: AriadneConfig, keyId: string): number {
+	const declared =
+		keyId === "" ? undefined : state.contract?.covers.find(item => item.id === keyId)?.parallel;
+	if (declared === undefined) return config.maxParallelPerKey;
+	if (config.maxParallelPerKey === 0) return declared;
+	if (declared === 0) return config.maxParallelPerKey;
+	return Math.min(declared, config.maxParallelPerKey);
+}
+
 function assertParallelSlot(
 	state: AriadneState,
 	config: AriadneConfig,
@@ -197,7 +206,7 @@ function assertParallelSlot(
 	pending: readonly Pick<Intent, "id" | "key" | "angle" | "status">[] = [],
 	ignoreIntentId?: string,
 ): void {
-	const cap = config.maxParallelPerKey;
+	const cap = effectiveParallelBound(state, config, key);
 	const normalized = angle.trim().toLowerCase();
 	const intents = [...intentList(state), ...pending].filter(
 		intent => intent.id !== ignoreIntentId && (intent.key ?? "") === key,
@@ -214,7 +223,7 @@ function assertParallelSlot(
 	if (active >= cap) {
 		throw new AriadneError(
 			"PARALLEL_LIMIT",
-			`Key ${key === "" ? "(exploratory)" : key} already has ${active} active Intent(s); maxParallelPerKey is ${cap}.`,
+			`Key ${key === "" ? "(exploratory)" : key} already has ${active} active Intent(s); the parallel bound is ${cap}.`,
 		);
 	}
 }
@@ -805,6 +814,9 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 								...(key["minAttempts"] === undefined
 									? {}
 									: { minAttempts: key["minAttempts"] as number }),
+								...(key["parallel"] === undefined
+									? {}
+									: { parallel: key["parallel"] as number }),
 							};
 						})
 					: [],
@@ -1240,6 +1252,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					);
 				}
 				if (covers !== "") assertKeySlot(state, covers);
+				assertParallelSlot(state, campaign.config(), covers, existing.angle, [], existing.id);
 				scope = existing.scope;
 				angle = existing.angle;
 				intent = { ...existing, status: "claimed", updatedAt: now, branchId: id };
@@ -1294,6 +1307,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				priorBranches: prior,
 				hints: state.hints,
 				artifactRoot: campaign.config().artifactRoot,
+				parallelBound: effectiveParallelBound(state, campaign.config(), key?.id ?? ""),
 				...(isolation === undefined ? {} : { isolationPreset: isolation }),
 				...(campaign.config().lessons
 					? { lessonsPath: lessonsPathFor(campaign.config().artifactRoot) }
@@ -1398,6 +1412,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				priorBranches: prior,
 				hints: state.hints,
 				artifactRoot: campaign.config().artifactRoot,
+				parallelBound: effectiveParallelBound(state, campaign.config(), key?.id ?? ""),
 				...(isolation === undefined ? {} : { isolationPreset: isolation }),
 				...(campaign.config().lessons
 					? { lessonsPath: lessonsPathFor(campaign.config().artifactRoot) }
@@ -1562,6 +1577,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 						priorBranches: prior,
 						hints: state.hints,
 						artifactRoot: campaign.config().artifactRoot,
+						parallelBound: effectiveParallelBound(state, campaign.config(), key?.id ?? ""),
 						...(isolation === undefined ? {} : { isolationPreset: isolation }),
 						...(campaign.config().lessons
 							? { lessonsPath: lessonsPathFor(campaign.config().artifactRoot) }
@@ -2058,6 +2074,7 @@ Ask ${sibling.id} to checkpoint or deliver a partial result; the crosscheck reco
 				priorBranches: prior,
 				hints: state.hints,
 				artifactRoot: campaign.config().artifactRoot,
+				parallelBound: effectiveParallelBound(state, campaign.config(), key?.id ?? ""),
 				...(isolation === undefined ? {} : { isolationPreset: isolation }),
 				...(checkpointPath === undefined ? {} : { checkpointPath, checkpoint }),
 				...(campaign.config().lessons

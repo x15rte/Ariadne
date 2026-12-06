@@ -12,7 +12,7 @@ import {
 
 const TEMPLATE_NAME = /^[A-Za-z0-9._-]+$/;
 const TEMPLATE_KEYS = ["goal", "covers", "constraints", "budget"] as const;
-const COVER_KEYS = ["id", "description", "required", "evidenceHint", "minAttempts"] as const;
+const COVER_KEYS = ["id", "description", "required", "evidenceHint", "minAttempts", "parallel"] as const;
 const BUDGET_KEYS = ["maxBranches", "maxAttemptsPerKey", "maxWallClockMs"] as const;
 
 export function templatePathFor(artifactRoot: string, name: string): string {

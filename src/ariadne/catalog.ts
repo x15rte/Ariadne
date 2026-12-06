@@ -51,7 +51,7 @@ export const ARIADNE_TOOL_NAMES: readonly AriadneToolName[] = [
 export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	contract: {
 		description:
-			"Fix the campaign frame: one falsifiable goal, coverage keys, constraints, optional budget. Call it before the first branch; on revision, send the complete key set. Additive revisions run beside live work; destructive ones need no live work. Done when the contract is set and either confirmed by the chair or journaled as auto-approved.",
+			"Fix the campaign frame: one falsifiable goal, coverage keys (each may declare a parallel bound), constraints, optional budget. Call it before the first branch; on revision, send the complete key set. Additive revisions run beside live work; destructive ones need no live work. Done when the contract is set and either confirmed by the chair or journaled as auto-approved.",
 		parameters: (schema) =>
 			schema.object({
 				goal: schema.string(),
@@ -62,6 +62,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 						required: schema.boolean(),
 						evidenceHint: schema.optional(schema.string()),
 						minAttempts: schema.optional(schema.number()),
+						parallel: schema.optional(schema.number()),
 					}),
 				),
 				constraints: schema.optional(schema.array(schema.string())),
@@ -149,7 +150,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	open_branch: {
 		description:
-			"Open one branch for one coverage key and one angle. It creates and claims an Intent, so several Intents may serve one key with distinct angles up to maxParallelPerKey. Returns a self-contained brief and the next call shape. Done when the brief has one key, one angle, one objective, one falsifiable hypothesis, and the envelope.",
+			"Open one branch for one coverage key and one angle. It creates and claims an Intent, so several Intents may serve one key with distinct angles up to the coverage key's parallel bound. Returns a self-contained brief and the next call shape. Done when the brief has one key, one angle, one objective, one falsifiable hypothesis, and the envelope.",
 		parameters: (schema) =>
 			schema.object({
 				id: schema.string(),
@@ -173,7 +174,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	open_wave: {
 		description:
-			"Open several one-angle branches as one wave in a single atomic call. Intents may share a coverage key with distinct angles up to maxParallelPerKey; the whole wave is validated before anything is recorded. Returns every brief and one task-batch call shape. Done when every branch has one Intent, one angle, and the wave id.",
+			"Open several one-angle branches as one wave in a single atomic call. Intents may share a coverage key with distinct angles up to the coverage key's parallel bound; the whole wave is validated before anything is recorded. Returns every brief and one task-batch call shape. Done when every branch has one Intent, one angle, and the wave id.",
 		parameters: (schema) =>
 			schema.object({
 				branches: schema.array(

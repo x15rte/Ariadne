@@ -201,7 +201,7 @@ describe("help", () => {
 		expect(content).toContain("Worker-only tool");
 		for (const key of Object.keys(CONFIG_HELP)) expect(content).toContain(`${key}=`);
 		expect(content).toContain("autonomy=autopilot");
-		expect(content).toContain("maxParallelPerKey=2");
+		expect(content).toContain("maxParallelPerKey=0");
 		expect(content).toContain("patrolIntervalMs=600000");
 		expect(content).toContain("artifactRoot=.omp/ariadne");
 		expect(content).toContain("defaultTier=unset");
@@ -211,7 +211,7 @@ describe("help", () => {
 		expect(content).toContain("authorizationStatement=unset");
 		expect(content).toContain("empty = built-in premise");
 		expect(content).toContain("0 = unset");
-		expect(content).toContain("0 = no per-key cap");
+		expect(content).toContain("0 = no global cap");
 		expect(content).toContain("0 = disabled");
 		expect(content).toContain(".omp/ariadne/<campaign-id>/report-<timestamp>.md");
 		expect(content).toContain(".omp/ariadne/<campaign-id>/exports/{board,retro,seal}.{md,json}");
@@ -1122,7 +1122,7 @@ describe("multi-key wave", () => {
 	});
 
 	test("duplicate angles, per-key caps, and ids reject the whole wave atomically", async () => {
-		const host = await makeHost();
+		const host = await makeHost({ config: { maxParallelPerKey: 2 } });
 		await enter(host);
 		await setContract(host, keys(["a", "b"]));
 		const before = host.branchEntries.length;
@@ -3158,6 +3158,7 @@ describe("policy guard and autonomy", () => {
 	test("observer autonomy blocks an isolated task even with a configured preset", async () => {
 		const host = await makeHost({ config: { isolationPreset: "worktree" } });
 		await enter(host);
+		await setContract(host);
 		await host.runCommand("ariadne", "autonomy observer");
 		const result = await host.fire("tool_call", { agent: MAIN, toolName: "task", input: { isolated: true } });
 		expect(result?.block).toBe(true);
@@ -3181,6 +3182,7 @@ describe("policy guard and autonomy", () => {
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} }))?.block).not.toBe(true);
 		expect(host.confirmMessages.length).toBe(before);
 
+		await setContract(host);
 		await host.runCommand("ariadne", "autonomy observer");
 		for (const toolName of [
 			"contract",
@@ -3206,7 +3208,7 @@ describe("policy guard and autonomy", () => {
 	});
 });
 
-describe("default autonomy posture", () => {
+describe("default Autonomy", () => {
 	test("a new campaign defaults to autopilot and creates the contract without confirmation", async () => {
 		const host = await makeHost();
 		await enter(host);
@@ -4087,12 +4089,12 @@ describe("warning and display coverage", () => {
 
 describe("plugin settings", () => {
 	test("plugin settings sit below the ARIADNE_CONFIG override", async () => {
-		const plugin = await makeHost({ pluginSettings: { autonomy: "observer" } });
+		const plugin = await makeHost({ pluginSettings: { autonomy: "autopilot" } });
 		await enter(plugin);
-		expect(details<BoardDetails>(await ok(plugin, "board", {})).autonomy).toBe("observer");
+		expect(details<BoardDetails>(await ok(plugin, "board", {})).autonomy).toBe("autopilot");
 
 		const overridden = await makeHost({
-			pluginSettings: { autonomy: "observer" },
+			pluginSettings: { autonomy: "autopilot" },
 			config: { autonomy: "chair" },
 		});
 		await enter(overridden);
@@ -4176,17 +4178,22 @@ describe("plugin settings", () => {
 		}
 		await setContract(host);
 		expect(host.intervalCount()).toBe(2);
-		await open(host, "b1", "a");
-		await open(host, "b2", "a");
-		expect(
-			await failed(host, "open_branch", {
-				id: "b3",
-				role: "explore",
-				scope: "Third",
-				covers: "a",
-				angle: "angle-b3",
-			}),
-		).toContain("PARALLEL_LIMIT");
+	});
+});
+
+describe("director prompt", () => {
+	test("states the per-key parallel rule", async () => {
+		const host = await makeHost();
+		await enter(host);
+		const prompt =
+			(
+				await host.fire("before_agent_start", {
+					agent: MAIN,
+					reason: "prompt",
+					systemPrompt: ["base"],
+				})
+			)?.systemPrompt?.[1] ?? "";
+		expect(prompt).toContain("keep each key within its parallel bound");
 	});
 });
 
@@ -4257,6 +4264,25 @@ function legacyMode(seq = 1, autonomy = "autopilot"): SessionEntryLike {
 }
 
 describe("replay gate rows", () => {
+	test("a replayed Contract without parallel uses the global cap", async () => {
+		const host = await makeHost({ config: { maxParallelPerKey: 1 } });
+		host.seedBranch([
+			legacyMode(),
+			legacyEvent(2, "contract", { contract: legacyContract(), retired: [] }),
+		]);
+		await host.fire("session_start", { agent: MAIN });
+		await open(host, "b1", "a");
+		expect(
+			await failed(host, "open_branch", {
+				id: "b2",
+				role: "explore",
+				scope: "Second",
+				covers: "a",
+				angle: "angle-b2",
+			}),
+		).toContain("PARALLEL_LIMIT");
+	});
+
 	test("missing dispositions and superseded covers are visible", async () => {
 		const host = await makeHost();
 		host.seedBranch([

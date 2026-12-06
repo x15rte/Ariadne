@@ -17,6 +17,7 @@ import type {
 	AriadneMessage,
 	AriadneSchemaBuilder,
 	AriadneTool,
+	CommandCompletions,
 	CommandContext,
 	SendUserMessageOptions,
 	SessionEntryLike,
@@ -36,6 +37,7 @@ export interface FakeNotification {
 export interface FakeCommand {
 	description: string;
 	handler: (args: string, ctx: CommandContext) => Promise<void> | void;
+	getArgumentCompletions?: CommandCompletions;
 }
 
 export interface FakeHostOptions {
@@ -235,8 +237,17 @@ export class FakeHost implements AriadneHost {
 		};
 	}
 
-	registerCommand(name: string, description: string, handler: FakeCommand["handler"]): void {
-		this.commands.set(name, { description, handler });
+	registerCommand(
+		name: string,
+		description: string,
+		handler: FakeCommand["handler"],
+		getArgumentCompletions?: CommandCompletions,
+	): void {
+		this.commands.set(name, {
+			description,
+			handler,
+			...(getArgumentCompletions === undefined ? {} : { getArgumentCompletions }),
+		});
 	}
 
 	registerTool(tool: AriadneTool): void {

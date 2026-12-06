@@ -33,7 +33,13 @@ function keys(ids: readonly string[], required = true): { id: string; descriptio
 
 async function setContract(
 	host: FakeHost,
-	covers: { id: string; description: string; required: boolean; evidenceHint?: string }[] = keys(["a", "b"]),
+	covers: {
+		id: string;
+		description: string;
+		required: boolean;
+		evidenceHint?: string;
+		parallel?: number;
+	}[] = keys(["a", "b"]),
 	overrides: Record<string, unknown> = {},
 ): Promise<ToolResult> {
 	return ok(host, "contract", {
@@ -457,6 +463,217 @@ describe("parallel Intents per coverage key", () => {
 				],
 			}),
 		).toContain("DUPLICATE_INTENT");
+	});
+});
+
+describe("contract-declared parallel bounds", () => {
+	function keyWith(id: string, parallel?: number) {
+		return {
+			id,
+			description: `Description for ${id}`,
+			required: true,
+			...(parallel === undefined ? {} : { parallel }),
+		};
+	}
+
+	async function openOn(host: FakeHost, key: string, id: string): Promise<ToolResult> {
+		return ok(host, "open_attempt", {
+			id,
+			role: "explore",
+			scope: `Probe ${id}`,
+			covers: key,
+			angle: `angle-${id}`,
+		});
+	}
+
+	test("a key's declared bound sets the parallel width", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host, [keyWith("a", 3), keyWith("b")]);
+		for (const id of ["x1", "x2", "x3"]) await openOn(host, "a", id);
+		expect(await failed(host, "open_attempt", {
+			id: "x4",
+			role: "explore",
+			scope: "Probe x4",
+			covers: "a",
+			angle: "angle-x4",
+		})).toContain("PARALLEL_LIMIT");
+	});
+
+	test("the global cap bounds a wider key value", async () => {
+		const host = await makeHost({ maxParallelPerKey: 2 });
+		await enter(host);
+		await setContract(host, [keyWith("a", 3), keyWith("b")]);
+		for (const id of ["x1", "x2"]) await openOn(host, "a", id);
+		expect(await failed(host, "open_attempt", {
+			id: "x3",
+			role: "explore",
+			scope: "Probe x3",
+			covers: "a",
+			angle: "angle-x3",
+		})).toContain("PARALLEL_LIMIT");
+	});
+
+	test("a key without a declared bound uses the global cap", async () => {
+		const host = await makeHost({ maxParallelPerKey: 1 });
+		await enter(host);
+		await setContract(host, [keyWith("a"), keyWith("b")]);
+		await openOn(host, "a", "x1");
+		expect(await failed(host, "open_attempt", {
+			id: "x2",
+			role: "explore",
+			scope: "Probe x2",
+			covers: "a",
+			angle: "angle-x2",
+		})).toContain("PARALLEL_LIMIT");
+	});
+
+	test("a per-key 0 removes the per-key limit but keeps the global hard cap", async () => {
+		const host = await makeHost({ maxParallelPerKey: 2 });
+		await enter(host);
+		await setContract(host, [keyWith("a", 0), keyWith("b")]);
+		for (const id of ["x1", "x2"]) await openOn(host, "a", id);
+		expect(await failed(host, "open_attempt", {
+			id: "x3",
+			role: "explore",
+			scope: "Probe x3",
+			covers: "a",
+			angle: "angle-x3",
+		})).toContain("PARALLEL_LIMIT");
+	});
+
+	test("a per-key 0 with no global cap is unbounded", async () => {
+		const host = await makeHost({ maxParallelPerKey: 0 });
+		await enter(host);
+		await setContract(host, [keyWith("a", 0), keyWith("b")]);
+		for (const id of ["x1", "x2", "x3", "x4"]) await openOn(host, "a", id);
+	});
+
+	test("exploratory Intents use the global cap", async () => {
+		const host = await makeHost({ maxParallelPerKey: 1 });
+		await enter(host);
+		await setContract(host);
+		await ok(host, "open_attempt", { id: "e1", role: "explore", scope: "Probe e1", angle: "e1" });
+		expect(await failed(host, "open_attempt", {
+			id: "e2",
+			role: "explore",
+			scope: "Probe e2",
+			angle: "e2",
+		})).toContain("PARALLEL_LIMIT");
+	});
+
+	test("lowering the bound on a revision gates new claims without killing live Branches", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host, [keyWith("a", 3), keyWith("b")]);
+		await openOn(host, "a", "x1");
+		await openOn(host, "a", "x2");
+		await ok(host, "contract", {
+			goal: "Prove the campaign",
+			covers: [keyWith("a", 1), keyWith("b")],
+			revise: true,
+			reason: "tighten the bound",
+		});
+		const board = details<IntentBoardDetails>(await ok(host, "board", {}));
+		expect(board.branches.filter(branch => branch.covers === "a")).toHaveLength(2);
+		expect(await failed(host, "open_attempt", {
+			id: "x3",
+			role: "explore",
+			scope: "Probe x3",
+			covers: "a",
+			angle: "angle-x3",
+		})).toContain("PARALLEL_LIMIT");
+	});
+
+	test("raising the bound on a revision accepts a new claim", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host, [keyWith("a", 1), keyWith("b")]);
+		await openOn(host, "a", "x1");
+		expect(await failed(host, "open_attempt", {
+			id: "x2",
+			role: "explore",
+			scope: "Probe x2",
+			covers: "a",
+			angle: "angle-x2",
+		})).toContain("PARALLEL_LIMIT");
+		await ok(host, "contract", {
+			goal: "Prove the campaign",
+			covers: [keyWith("a", 3), keyWith("b")],
+			revise: true,
+			reason: "widen the bound",
+		});
+		await openOn(host, "a", "x2");
+		await openOn(host, "a", "x3");
+	});
+
+	test("a Contract template carries the parallel bound", async () => {
+		const host = await makeHost();
+		await host.fs.write(
+			".omp/ariadne/templates/three.json",
+			JSON.stringify({
+				goal: "Template goal",
+				covers: [{ id: "a", description: "Description for a", required: true, parallel: 3 }],
+			}),
+		);
+		await host.runCommand("ariadne", "new --template three");
+		for (const id of ["x1", "x2", "x3"]) await openOn(host, "a", id);
+		expect(await failed(host, "open_attempt", {
+			id: "x4",
+			role: "explore",
+			scope: "Probe x4",
+			covers: "a",
+			angle: "angle-x4",
+		})).toContain("PARALLEL_LIMIT");
+	});
+
+	test("the brief carries the effective bound", async () => {
+		const host = await makeHost({ maxParallelPerKey: 2 });
+		await enter(host);
+		await setContract(host, [keyWith("a", 3), keyWith("b")]);
+		const opened = await openOn(host, "a", "x1");
+		expect(opened.content).toContain("Parallel bound: 2");
+	});
+
+	test("a lowered bound gates claims of already-open Intents", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host, [keyWith("a", 3), keyWith("b")]);
+		const added = details<{ intents: IntentView[] }>(
+			await ok(host, "add_intents", {
+				intents: [
+					{ scope: "Probe one", key: "a", provenance: "director", angle: "one" },
+					{ scope: "Probe two", key: "a", provenance: "director", angle: "two" },
+				],
+			}),
+		);
+		const [first, second] = added.intents;
+		if (first === undefined || second === undefined) throw new Error("missing intents");
+		await ok(host, "contract", {
+			goal: "Prove the campaign",
+			covers: [keyWith("a", 1), keyWith("b")],
+			revise: true,
+			reason: "tighten the bound",
+		});
+		expect(
+			await failed(host, "open_attempt", { id: "x1", role: "explore", intentId: first.id }),
+		).toContain("PARALLEL_LIMIT");
+		expect(
+			await failed(host, "open_attempt", { id: "x2", role: "explore", intentId: second.id }),
+		).toContain("PARALLEL_LIMIT");
+	});
+
+	test("a negative or fractional parallel bound is rejected", async () => {
+		const host = await makeHost();
+		await enter(host);
+		expect(await failed(host, "contract", {
+			goal: "Prove the campaign",
+			covers: [keyWith("a", -1)],
+		})).toContain("PARALLEL_INVALID");
+		expect(await failed(host, "contract", {
+			goal: "Prove the campaign",
+			covers: [{ id: "a", description: "Description for a", required: true, parallel: 1.5 }],
+		})).toContain("PARALLEL_INVALID");
 	});
 });
 

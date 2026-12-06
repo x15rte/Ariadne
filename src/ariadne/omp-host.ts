@@ -128,6 +128,9 @@ interface OmpToolDefinition {
 interface OmpCommandOptions {
 	description: string;
 	handler(args: string, ctx: OmpCommandContext): Promise<void>;
+	getArgumentCompletions?(
+		args: string,
+	): readonly { label: string; value: string; description?: string }[] | null;
 }
 
 interface OmpToolInfo {
@@ -375,9 +378,10 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 	};
 
 	const host: AriadneHost = {
-		registerCommand(name, description, handler) {
+		registerCommand(name, description, handler, getArgumentCompletions) {
 			pi.registerCommand(name, {
 				description,
+				...(getArgumentCompletions === undefined ? {} : { getArgumentCompletions }),
 				handler: async (args, ctx) => {
 					lastContext = ctx;
 					await handler(args, {

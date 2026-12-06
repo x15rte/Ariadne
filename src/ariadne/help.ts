@@ -44,7 +44,7 @@ const COMMANDS: readonly CommandHelp[] = [
 	},
 	{
 		usage: "/ariadne autonomy <chair|autopilot|observer> [directive]",
-		description: "Set the posture, entering Ariadne with it when Ariadne is off.",
+		description: "Set the Autonomy preset, entering Ariadne with it when Ariadne is off.",
 	},
 	{
 		usage: "/ariadne override <action>",
@@ -57,17 +57,16 @@ const AUTONOMY: readonly AutonomyHelp[] = [
 	{
 		value: "autopilot",
 		description:
-			"The Director fixes the Contract without confirmation and journals each skipped confirmation. This is the default.",
+			"Auto-confirm the Contract and every revision; the ledger journals each skipped confirmation. Active participation. This is the default.",
 	},
 	{
 		value: "chair",
-		description:
-			"Manual posture: the Contract and every revision wait for chair confirmation, and a denial blocks.",
+		description: "Confirm the Contract and every revision; a denial blocks. Active participation.",
 	},
 	{
 		value: "observer",
 		description:
-			"Reports only: the Director cannot fix a Contract, open Branches, dispatch tasks, steer, or kill workers.",
+			"Reports only, and a mid-Campaign switch that needs an existing Contract. Allowed: report, verify, hint, board, retro, seal. Refused: contract, add_intents, open_attempt, open_branch, open_wave, attach, adopt, cancel, correct, resume, tell, kill.",
 	},
 ];
 
@@ -111,7 +110,11 @@ export const CONFIG_HELP: Record<keyof AriadneConfig, ConfigHelpEntry> = {
 		description: "Tool allowlist usable without approval metadata.",
 		special: "comma-separated; empty = none",
 	},
-	maxParallelPerKey: { description: "Live branches allowed per coverage key.", special: "0 = no per-key cap" },
+	maxParallelPerKey: {
+		description:
+			"Global hard cap on active Intents per coverage key. The key's parallel applies when this is 0; the smaller value applies when both are set; this value applies when the key omits it.",
+		special: "0 = no global cap; per-key 0 = no per-key limit",
+	},
 	patrolIntervalMs: {
 		description: "Patrol wake interval in milliseconds.",
 		special: "0 = disabled; non-zero below 60000 falls back to 600000",
@@ -141,6 +144,10 @@ export function renderHelp(config: AriadneConfig): string {
 		"",
 		"Autonomy",
 		...AUTONOMY.map(item => `  ${item.value} — ${item.description}`),
+		"  chair and autopilot differ only in whether a Contract change waits for confirmation; observer is the participation axis.",
+		"",
+		"Notices",
+		"  CHAIR_ATTENTION — advisory. Reports an unchanged recovery round and backs off for four patrol intervals; it does not stop Workers or gate the Seal.",
 		"",
 		"Director tools",
 		...directorNames.map(name => `  ${name} — ${firstSentence(TOOL_CATALOG[name].description)}`),
@@ -150,6 +157,7 @@ export function renderHelp(config: AriadneConfig): string {
 		"",
 		"Configuration",
 		"  Defaults are built in; 0 clears an optional positive integer, except where a minimum applies.",
+		"  Persist settings on /settings → Extensions. ARIADNE_CONFIG is a one-process override; settings apply on the next session.",
 		...Object.entries(CONFIG_HELP).map(([key, entry]) => {
 			const fallback = DEFAULT_CONFIG[key as keyof AriadneConfig];
 			const value = fallback === undefined ? "unset" : String(fallback);

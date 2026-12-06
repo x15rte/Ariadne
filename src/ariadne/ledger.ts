@@ -38,6 +38,8 @@ export interface CoverageKey {
 	required: boolean;
 	evidenceHint?: string;
 	minAttempts?: number;
+	/** Director-declared parallel bound for this key; 0 means no per-key limit. */
+	parallel?: number;
 }
 
 export interface Budget {
@@ -1095,12 +1097,16 @@ function validateKey(key: CoverageKey, index: number): CoverageKey {
 	if (key.minAttempts !== undefined && (!Number.isInteger(key.minAttempts) || key.minAttempts <= 0)) {
 		throw new AriadneError("MIN_ATTEMPTS_INVALID", `covers[${index}].minAttempts must be a positive integer.`);
 	}
+	if (key.parallel !== undefined && (!Number.isInteger(key.parallel) || key.parallel < 0)) {
+		throw new AriadneError("PARALLEL_INVALID", `covers[${index}].parallel must be a non-negative integer.`);
+	}
 	return {
 		id,
 		description,
 		required: key.required,
 		...(evidenceHint === undefined ? {} : { evidenceHint }),
 		...(key.minAttempts === undefined ? {} : { minAttempts: key.minAttempts }),
+		...(key.parallel === undefined ? {} : { parallel: key.parallel }),
 	};
 }
 

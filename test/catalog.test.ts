@@ -69,7 +69,7 @@ const SUGGEST_SENTENCE =
 const DIRECTOR_HELP_LINES: readonly (readonly [AriadneToolName, string])[] = [
 	[
 		"contract",
-		"Fix the campaign frame: one falsifiable goal, coverage keys, constraints, optional budget.",
+		"Fix the campaign frame: one falsifiable goal, coverage keys (each may declare a parallel bound), constraints, optional budget.",
 	],
 	[
 		"add_intents",

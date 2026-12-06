@@ -55,7 +55,7 @@ export const DEFAULT_CONFIG: AriadneConfig = {
 	boardSnapshot: false,
 	compactionDigest: true,
 	lessons: false,
-	maxParallelPerKey: 2,
+	maxParallelPerKey: 0,
 	patrolIntervalMs: 600000,
 };
 
