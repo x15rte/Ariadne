@@ -17,6 +17,16 @@
         "default": "autopilot",
         "values": ["autopilot", "chair", "observer"]
       },
+      "authorization": {
+        "type": "boolean",
+        "description": "Inject the authorized-campaign block into Director and Worker prompts.",
+        "default": true
+      },
+      "authorizationStatement": {
+        "type": "string",
+        "description": "Replace only the authorization premise in prompts; empty uses the built-in premise.",
+        "default": ""
+      },
       "minAttempts": {
         "type": "number",
         "description": "Attempt floor: independent attempts that avoid a seal warning; 0 leaves it unset.",

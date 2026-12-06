@@ -6,7 +6,7 @@ import {
 } from "./brief";
 import type { Campaign } from "./campaign";
 import { ARIADNE_TOOL_NAMES, TOOL_CATALOG, type AriadneToolName } from "./catalog";
-import type { AriadneConfig, Tier } from "./config";
+import { authorizationPromptOptions, type AriadneConfig, type Tier } from "./config";
 import { artifactDirectory, writeArtifactAtomically } from "./artifacts";
 import { rankCandidates } from "./candidates";
 import { attemptsForKey, branchLiveness, isStale, projectCoverage } from "./coverage";
@@ -1287,6 +1287,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				.slice(-3);
 			const brief = renderBrief({
 				campaignId: state.campaignId,
+				...authorizationPromptOptions(campaign.config()),
 				contract: requireContract(state),
 				...(key === undefined ? {} : { key }),
 				branch,
@@ -1390,6 +1391,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				.slice(-3);
 			const brief = renderBrief({
 				campaignId: state.campaignId,
+				...authorizationPromptOptions(campaign.config()),
 				contract: requireContract(state),
 				key,
 				branch,
@@ -1553,6 +1555,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					id: branch.id,
 					brief: renderBrief({
 						campaignId: state.campaignId,
+						...authorizationPromptOptions(campaign.config()),
 						contract: requireContract(state),
 						key,
 						branch,
@@ -2048,6 +2051,7 @@ Ask ${sibling.id} to checkpoint or deliver a partial result; the crosscheck reco
 			const isolation = newBranch.isolation;
 			const brief = renderBrief({
 				campaignId: state.campaignId,
+				...authorizationPromptOptions(campaign.config()),
 				contract: requireContract(state),
 				...(key === undefined ? {} : { key }),
 				branch: newBranch,

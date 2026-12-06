@@ -73,6 +73,14 @@ const AUTONOMY: readonly AutonomyHelp[] = [
 
 export const CONFIG_HELP: Record<keyof AriadneConfig, ConfigHelpEntry> = {
 	autonomy: { description: "Default Autonomy for a new campaign.", special: "autopilot | chair | observer" },
+	authorization: {
+		description: "Inject the authorized-campaign block into Director and Worker prompts.",
+		special: "true | false; false removes the block",
+	},
+	authorizationStatement: {
+		description: "Replace only the authorization premise carried into prompts.",
+		special: "empty = built-in premise",
+	},
 	minAttempts: { description: "Floor on attempts recorded for a required key.", special: "0 = unset" },
 	maxAttemptsPerKey: { description: "Cap on attempts recorded for one coverage key.", special: "0 = unset" },
 	maxBranches: { description: "Cap on branches in the campaign.", special: "0 = unset" },

@@ -1,7 +1,7 @@
 import { artifactDirectory, writeArtifactAtomically } from "./artifacts";
 import { renderDirectorPrompt } from "./brief";
 import type { Campaign } from "./campaign";
-import type { Autonomy } from "./config";
+import { authorizationPromptOptions, type Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
 import { decideToolCall } from "./guard";
@@ -578,7 +578,15 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	host.on("before_agent_start", event => {
 		if (event.agent.kind !== "main" || event.reason !== "prompt") return undefined;
 		if (!campaign.state().mode) return undefined;
-		return { systemPrompt: [...event.systemPrompt, renderDirectorPrompt(tools.names, config.isolationPreset)] };
+		return {
+			systemPrompt: [
+				...event.systemPrompt,
+				renderDirectorPrompt(tools.names, {
+					...(config.isolationPreset === undefined ? {} : { isolationPreset: config.isolationPreset }),
+					...authorizationPromptOptions(config),
+				}),
+			],
+		};
 	});
 
 	host.on("tool_call", async event => {

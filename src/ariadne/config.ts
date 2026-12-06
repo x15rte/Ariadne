@@ -1,8 +1,17 @@
 export type Autonomy = "chair" | "autopilot" | "observer";
 export type Tier = "fast" | "good";
 
+export interface AuthorizationPromptOptions {
+	authorization?: boolean;
+	authorizationStatement?: string;
+}
+
 export interface AriadneConfig {
 	autonomy: Autonomy;
+	/** Inject the authorized-campaign block into Director and Worker prompts. */
+	authorization: boolean;
+	/** Replaces only the premise paragraph of the authorization block. */
+	authorizationStatement?: string;
 	minAttempts?: number;
 	maxAttemptsPerKey?: number;
 	maxBranches?: number;
@@ -36,6 +45,7 @@ export interface AriadneConfig {
 
 export const DEFAULT_CONFIG: AriadneConfig = {
 	autonomy: "autopilot",
+	authorization: true,
 	autoReclaim: false,
 	boardCompactTokens: 2000,
 	retroRecentAttempts: 10,
@@ -70,6 +80,7 @@ const POSITIVE_INT_FIELDS = [
 export type ConfigWarning = (message: string) => void;
 
 const BOOLEAN_FIELDS = [
+	"authorization",
 	"sealReport",
 	"boardSnapshot",
 	"compactionDigest",
@@ -178,9 +189,29 @@ export function sanitizeConfig(raw: unknown, warn: ConfigWarning): Partial<Ariad
 		if (typeof value === "boolean") result[field] = value;
 		else warnInvalid(warn, field, `using ${String(DEFAULT_CONFIG[field])}`);
 	}
+	if (present("authorizationStatement")) {
+		const value = input["authorizationStatement"];
+		if (typeof value !== "string") {
+			warnInvalid(warn, "authorizationStatement", "leaving the statement unset");
+		} else {
+			const statement = value.replace(/<\/?ariadne-authorization>/g, "").trim();
+			if (statement !== "") result.authorizationStatement = statement;
+		}
+	}
 	return result;
 }
 
 export function resolveConfig(partial: unknown, warn: ConfigWarning): AriadneConfig {
 	return { ...DEFAULT_CONFIG, ...sanitizeConfig(partial, warn) };
+}
+
+export function authorizationPromptOptions(
+	config: Pick<AriadneConfig, "authorization" | "authorizationStatement">,
+): AuthorizationPromptOptions {
+	return {
+		authorization: config.authorization,
+		...(config.authorizationStatement === undefined
+			? {}
+			: { authorizationStatement: config.authorizationStatement }),
+	};
 }

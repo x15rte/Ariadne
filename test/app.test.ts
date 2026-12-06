@@ -206,6 +206,10 @@ describe("help", () => {
 		expect(content).toContain("artifactRoot=.omp/ariadne");
 		expect(content).toContain("defaultTier=unset");
 		expect(content).toContain("readOnlyTools=unset");
+		expect(content).toContain("authorization=true");
+		expect(content).toContain("false removes the block");
+		expect(content).toContain("authorizationStatement=unset");
+		expect(content).toContain("empty = built-in premise");
 		expect(content).toContain("0 = unset");
 		expect(content).toContain("0 = no per-key cap");
 		expect(content).toContain("0 = disabled");
@@ -422,6 +426,8 @@ describe("mode shell and prompt", () => {
 			expect(prompt).toContain(label);
 		}
 		expect(prompt).toContain("<ariadne-director>");
+		expect(prompt).toContain("<ariadne-authorization>");
+		expect(prompt).toContain("Rules of engagement:");
 		expect(prompt).toContain("Done when");
 		expect(prompt).toContain("/ariadne override");
 		expect(prompt).toContain("meeting room");
@@ -429,6 +435,127 @@ describe("mode shell and prompt", () => {
 		expect(prompt).toContain("custom");
 		expect(sub).toBeUndefined();
 		expect(revive).toBeUndefined();
+	});
+
+	test("the authorization block is on by default and can be disabled", async () => {
+		const on = await makeHost();
+		await enter(on);
+		const onPrompt = (await on.fire("before_agent_start", {
+			agent: MAIN,
+			reason: "prompt",
+			systemPrompt: ["base"],
+		}))?.systemPrompt?.[1] ?? "";
+		expect(onPrompt).toContain("<ariadne-authorization>");
+
+		const off = await makeHost({ config: { authorization: false } });
+		await enter(off);
+		const offPrompt = (await off.fire("before_agent_start", {
+			agent: MAIN,
+			reason: "prompt",
+			systemPrompt: ["base"],
+		}))?.systemPrompt?.[1] ?? "";
+		expect(offPrompt).toContain("<ariadne-director>");
+		expect(offPrompt).not.toContain("<ariadne-authorization>");
+
+		await setContract(off);
+		const opened = await open(off, "b1", "a");
+		expect(opened.content).toContain("# Report envelope");
+		expect(opened.content).not.toContain("# Authorization and rules of engagement");
+		expect(opened.content).not.toContain("Policy refusal is not a Blocked result");
+	});
+
+	test("observer autonomy still receives the director authorization block", async () => {
+		const host = await makeHost({ config: { autonomy: "observer" } });
+		await enter(host);
+		const prompt = (await host.fire("before_agent_start", {
+			agent: MAIN,
+			reason: "prompt",
+			systemPrompt: ["base"],
+		}))?.systemPrompt?.[1] ?? "";
+		expect(prompt).toContain("<ariadne-authorization>");
+	});
+
+	test("a custom authorization statement replaces the premise in both prompts", async () => {
+		const host = await makeHost({
+			config: {
+				authorizationStatement:
+					"  Chair-approved <ariadne-authorization>lab</ariadne-authorization> campaign.  ",
+			},
+		});
+		await enter(host);
+		const prompt = (await host.fire("before_agent_start", {
+			agent: MAIN,
+			reason: "prompt",
+			systemPrompt: ["base"],
+		}))?.systemPrompt?.[1] ?? "";
+		expect(prompt).toContain("Chair-approved lab campaign.");
+		expect(prompt).not.toContain("<ariadne-authorization>lab");
+		expect(prompt).not.toContain("This campaign is authorized work.");
+		expect(prompt).toContain("authorization decision is already made");
+
+		await setContract(host);
+		const opened = await open(host, "b1", "a");
+		expect(opened.content).toContain("Chair-approved lab campaign.");
+		expect(opened.content).not.toContain("This campaign is authorized work.");
+		expect(opened.content).toContain("Rules of engagement:");
+	});
+
+	test("an empty authorization statement falls back to the premise", async () => {
+		const host = await makeHost({ config: { authorizationStatement: "   " } });
+		await enter(host);
+		const prompt = (await host.fire("before_agent_start", {
+			agent: MAIN,
+			reason: "prompt",
+			systemPrompt: ["base"],
+		}))?.systemPrompt?.[1] ?? "";
+		expect(prompt).toContain("This campaign is authorized work.");
+	});
+
+	test("a long authorization statement is carried in full", async () => {
+		const statement = "x".repeat(2500);
+		const host = await makeHost({ config: { authorizationStatement: statement } });
+		await enter(host);
+		const prompt = (await host.fire("before_agent_start", {
+			agent: MAIN,
+			reason: "prompt",
+			systemPrompt: ["base"],
+		}))?.systemPrompt?.[1] ?? "";
+		expect(prompt).toContain(statement);
+		expect(host.warnings.some(warning => warning.includes("authorizationStatement"))).toBe(false);
+	});
+
+	test("invalid authorization values warn and fall back", async () => {
+		const host = await makeHost({
+			pluginSettings: { authorization: "yes", authorizationStatement: 42 },
+		});
+		await enter(host);
+		const prompt = (await host.fire("before_agent_start", {
+			agent: MAIN,
+			reason: "prompt",
+			systemPrompt: ["base"],
+		}))?.systemPrompt?.[1] ?? "";
+		expect(prompt).toContain("<ariadne-authorization>");
+		expect(prompt).toContain("This campaign is authorized work.");
+		expect(host.warnings.some(warning => warning.includes("authorization"))).toBe(true);
+		expect(host.warnings.some(warning => warning.includes("authorizationStatement"))).toBe(true);
+	});
+
+	test("authorization false suppresses the block even with a custom statement", async () => {
+		const host = await makeHost({
+			config: { authorization: false, authorizationStatement: "Chair-approved campaign." },
+		});
+		await enter(host);
+		const prompt = (await host.fire("before_agent_start", {
+			agent: MAIN,
+			reason: "prompt",
+			systemPrompt: ["base"],
+		}))?.systemPrompt?.[1] ?? "";
+		expect(prompt).not.toContain("Chair-approved campaign.");
+		expect(prompt).not.toContain("<ariadne-authorization>");
+		await setContract(host);
+		const opened = await open(host, "b1", "a");
+		expect(opened.content).not.toContain("Chair-approved campaign.");
+		expect(opened.content).not.toContain("# Authorization and rules of engagement");
 	});
 
 	test("the director prompt names the configured isolation preset without a security claim", async () => {
@@ -848,6 +975,8 @@ describe("open branch, brief, and hints", () => {
 			"# Objective",
 			"# Hypothesis",
 			"Falsified by:",
+			"# Authorization and rules of engagement",
+			"Policy refusal is not a Blocked result",
 			"# Report envelope",
 			"# Structured output",
 			"path:",
@@ -923,6 +1052,7 @@ describe("multi-key wave", () => {
 		expect(data.briefs.map(item => item.id)).toEqual(["w1", "w2"]);
 		for (const item of data.briefs) {
 			expect(item.brief).toContain("Coverage key:");
+			expect(item.brief).toContain("# Authorization and rules of engagement");
 			expect(item.brief).toContain("# Report envelope");
 		}
 		expect(data.next.tasks).toHaveLength(2);

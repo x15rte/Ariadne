@@ -81,6 +81,31 @@ confirmation on the Contract and every revision, and a denial blocks.
 A persisted Campaign replays the Autonomy recorded in its `mode` event, so
 upgrading never flips a recorded posture. The setting seeds only a new Campaign.
 
+## Authorization
+
+The Director prompt and every Worker brief carry an Authorization and rules of
+engagement block. It is on by default (`authorization: true`). Upgrading applies
+the block to existing Campaigns immediately, because prompt policy is runtime
+configuration rather than Ledger state; no migration event is written. The block
+records
+that the Chair owns the target or holds authorization from its owner, that the
+authorization decision is already made, and that in-scope work is technical
+execution rather than a second authorization review. Its rules of engagement
+keep the Contract's named targets, entry points, and Constraints as hard limits,
+require the least invasive technique, and treat a policy refusal as invalid for
+in-scope work; an external technical or access blocker is reported as Blocked
+with evidence.
+
+Set `authorization: false` to remove the block and restore the previous prompt.
+`authorizationStatement` replaces only the premise paragraph; the decision
+sentence and the rules of engagement remain code-owned. The statement is trimmed,
+stripped of the block's delimiters, and carried in full.
+
+The block cannot override a provider's cyber classifiers. When a provider blocks
+a request at the account or API layer, Ariadne records the result as Blocked with
+the provider's message. The block does not change the policy guard's tool
+permissions.
+
 ## Campaign tools
 
 **Frame and work.** `contract` fixes or revises the frame: additive revisions run
@@ -148,6 +173,8 @@ ARIADNE_CONFIG='{"maxParallelPerKey":3,"patrolIntervalMs":300000,"staleAfterMs":
 
 - **Posture and models**: `autonomy` (`autopilot`), `defaultTier` (`unset`,
   `fast`, `good`), `isolationPreset`, `readOnlyTools` (comma-separated allowlist)
+- **Authorization**: `authorization` (`true`), `authorizationStatement` (unset;
+  replaces the premise)
 - **Work limits**: `maxParallelPerKey` (`2`; `0` = no per-key cap), `maxBranches`,
   `maxActiveBranches`, `maxAttemptsPerKey` (counts delivered Attempts),
   `minAttempts`, `maxWallClockMs`, `maxCandidateIntents`
