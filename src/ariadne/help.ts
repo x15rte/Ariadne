@@ -66,7 +66,7 @@ const AUTONOMY: readonly AutonomyHelp[] = [
 	{
 		value: "observer",
 		description:
-			"Reports only, and a mid-Campaign switch that needs an existing Contract. Allowed: report, verify, hint, board, retro, seal. Refused: contract, add_intents, open_attempt, open_branch, open_wave, attach, adopt, cancel, correct, resume, tell, kill.",
+			"Reports only, and a mid-Campaign switch that needs an existing Contract. Allowed: report, verify, hint, board, retro, seal. Refused: contract, add_intents, open_branch_for_intent, open_branch, open_wave, attach, adopt, cancel, correct, resume, record_decision, tell, kill.",
 	},
 ];
 

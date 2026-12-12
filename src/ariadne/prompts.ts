@@ -1,3 +1,5 @@
+import { renderUntrusted } from "./untrusted";
+
 export interface PatrolMessageInput {
 	/** A compact, code-computed digest. Never the full board. */
 	digest: string;
@@ -26,9 +28,25 @@ export interface SuggestionMessageInput {
 	evidence: readonly string[];
 }
 
-function list(values: readonly string[], empty = "none"): string {
+export interface CrosscheckMessageInput {
+	branchId: string;
+	siblingId: string;
+	keyId: string;
+}
+
+export interface EffortWindowMessageInput {
+	branchId: string;
+	effortMs: number;
+}
+
+export interface ChairAttentionMessageInput {
+	keyId: string;
+	rounds: number;
+}
+
+function untrustedList(label: string, values: readonly string[], empty = "none"): string {
 	if (values.length === 0) return empty;
-	return values.map(value => `- ${value}`).join("\n");
+	return renderUntrusted(label, values);
 }
 
 /**
@@ -42,7 +60,7 @@ Patrol. The digest below is code-computed; read it before acting.
 ${input.digest}
 
 Steps:
-1. Read the digest. Name each exception: coverage frontier, Intent frontier, owned/running/stalled Branch, crosscheck, budget, recovery, chair attention.
+1. Read the digest. Name each exception: coverage frontier; Intent frontier; owned/running/stalled Branch; recent outcomes; budget; recovery; chair attention.
 2. Inspect an exception only when the digest lacks the detail; use board or retro for detail.
 3. Act within the existing brief: correct a drifting Branch, ask for a checkpoint or partial result, open an Intent for a frontier gap, or record a reason.
 4. Leave a productive Branch running; the patrol never stops a worker.
@@ -65,7 +83,7 @@ Drift: ${input.drift}
 
 Stay inside the objective and boundary. A different scope or angle becomes a new Intent; this Branch keeps its brief.
 
-Done when the worker checkpoints or reports a terminal result inside this brief.
+Done when the worker checkpoints or reports a terminal outcome inside this brief.
 </ariadne-correction>`;
 }
 
@@ -76,22 +94,22 @@ Done when the worker checkpoints or reports a terminal result inside this brief.
  */
 export function renderRecoveryMessage(input: RecoveryMessageInput): string {
 	return `<ariadne-recovery>
-Recovery for coverage key ${input.keyId}. No verified cover and no open or claimed Intent.
+Recovery for coverage key ${input.keyId}. There is no verified cover and no open, claimed, or waiting Intent.
 
 Prior angles:
-${list(input.priorAngles)}
+${untrustedList("prior-angles", input.priorAngles)}
 
 Candidate intents:
-${list(input.candidateIntents)}
+${untrustedList("candidate-intent", input.candidateIntents)}
 
-Unpromoted observations:
-${list(input.unpromotedObservations)}
+Unpromoted observed items:
+${untrustedList("observed-item", input.unpromotedObservations)}
 
 Closed hypotheses:
-${list(input.closedHypotheses)}
+${untrustedList("closed-hypothesis", input.closedHypotheses)}
 
 Open questions:
-${list(input.openQuestions)}
+${untrustedList("open-question", input.openQuestions)}
 
 Steps:
 1. Read the prior paths. Find an omission or a new angle with new evidence.
@@ -107,14 +125,15 @@ Done when the key has a live Intent, a validated wait, or a retirement with a re
  * duplicate, or ignores it; the worker never gains Contract authority.
  */
 export function renderSuggestionMessage(input: SuggestionMessageInput): string {
-	const evidence = list(input.evidence);
+	const suggestion = renderUntrusted("suggestion", {
+		scope: input.scope,
+		angle: input.angle,
+		evidence: input.evidence,
+	});
 	return `<ariadne-suggestion>
 Suggestion from Branch ${input.branchId}.
 
-Scope: ${input.scope}
-Angle: ${input.angle}
-Evidence:
-${evidence}
+${suggestion}
 
 Steps:
 1. Check the suggestion against open Intents and the current frontier.
@@ -123,4 +142,35 @@ Steps:
 
 Done when a decision is recorded. A duplicate sends a Correction.
 </ariadne-suggestion>`;
+}
+
+/**
+ * A crosscheck window is a narrow trigger: one sibling has been outrun by a
+ * verified cover and is asked to checkpoint. It never stops the worker.
+ */
+export function renderCrosscheckMessage(input: CrosscheckMessageInput): string {
+	return `<ariadne-crosscheck>
+CROSSCHECK window for Branch ${input.siblingId} on coverage key ${input.keyId}. Branch ${input.branchId} already holds the verified cover.
+Ask ${input.siblingId} to checkpoint or deliver a partial result; the crosscheck records agreement, conflict, or unknown. This alert never stops the worker.
+</ariadne-crosscheck>`;
+}
+
+/**
+ * An effort window is advisory. The director asks for a checkpoint or partial
+ * result; the worker keeps running.
+ */
+export function renderEffortWindowMessage(input: EffortWindowMessageInput): string {
+	return `EFFORT_WINDOW: Branch ${input.branchId} passed its ${input.effortMs}ms advisory window; ask for a checkpoint or partial result. The worker is not stopped.`;
+}
+
+/**
+ * Chair attention is advisory. A recovery round has not changed and the
+ * patrol backs off; it does not block work.
+ */
+export function renderChairAttentionNote(input: ChairAttentionMessageInput): string {
+	return `CHAIR_ATTENTION: recovery for coverage key ${input.keyId} is unchanged after ${input.rounds} rounds.`;
+}
+
+export function renderChairAttentionMessage(input: ChairAttentionMessageInput): string {
+	return `${renderChairAttentionNote(input)} It is advisory and does not block work.`;
 }

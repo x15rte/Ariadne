@@ -45,7 +45,7 @@ describe("observer autonomy", () => {
 	test("blocks campaign-mutating tools", () => {
 		for (const toolName of [
 			"contract",
-			"open_attempt",
+			"open_branch_for_intent",
 			"open_branch",
 			"open_wave",
 			"add_intents",
@@ -54,6 +54,7 @@ describe("observer autonomy", () => {
 			"correct",
 			"attach",
 			"adopt",
+			"record_decision",
 			"task",
 		]) {
 			expect(decide({ autonomy: "observer", toolName, approval: "read" }).outcome).toEqual({

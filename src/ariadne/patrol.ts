@@ -10,7 +10,13 @@ import {
 	type AriadneState,
 	type CoverageKey,
 } from "./ledger";
-import { renderPatrolMessage, renderRecoveryMessage } from "./prompts";
+import {
+	renderChairAttentionMessage,
+	renderChairAttentionNote,
+	renderEffortWindowMessage,
+	renderPatrolMessage,
+	renderRecoveryMessage,
+} from "./prompts";
 import { listSuggestions } from "./suggestions";
 
 interface RecoveryState {
@@ -175,7 +181,7 @@ export function createPatrol(host: AriadneHost, campaign: Campaign): Patrol {
 				"warning",
 			);
 			await host.sendUserMessage(
-				`EFFORT_WINDOW: Branch ${branch.id} passed its ${branch.effortMs}ms advisory window; ask for a checkpoint or partial result. The worker is not stopped.`,
+				renderEffortWindowMessage({ branchId: branch.id, effortMs: branch.effortMs }),
 				{ attribution: "agent" },
 			);
 		}
@@ -223,13 +229,13 @@ export function createPatrol(host: AriadneHost, campaign: Campaign): Patrol {
 					note: {
 						at: now,
 						kind: "chair",
-						text: `CHAIR_ATTENTION: recovery for ${key.id} is unchanged after ${current.rounds} rounds.`,
+						text: renderChairAttentionNote({ keyId: key.id, rounds: current.rounds }),
 						author: "director",
 					},
 				});
 				host.ui.notify(`Ariadne: CHAIR_ATTENTION recovery for ${key.id} is unchanged.`, "warning");
 				await host.sendUserMessage(
-					`CHAIR_ATTENTION: recovery for coverage key ${key.id} is unchanged after ${current.rounds} rounds.`,
+					renderChairAttentionMessage({ keyId: key.id, rounds: current.rounds }),
 					{ attribution: "agent" },
 				);
 				continue;

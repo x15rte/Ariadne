@@ -140,10 +140,20 @@ describe("patrol digest", () => {
 		await host.runCommand("ariadne");
 		await contract(host, ["a", "b"]);
 		await prove(host, "b1", "a");
+		await open(host, "b2", "b", "angle-b2");
+		await host.runTool("report", {
+			id: "b2",
+			outcome: "exhausted",
+			summary: "no further angle",
+			candidateIntents: ["inspect the admin port"],
+		});
 		await host.tick();
 		const message = lastUserMessage(host);
 		expect(message).toContain("Recovery for coverage key b");
 		expect(message).toContain("Prior angles:");
+		expect(message).toContain('<ariadne-untrusted label="prior-angles">');
+		expect(message).toContain('<ariadne-untrusted label="candidate-intent">');
+		expect(message).toContain("inspect the admin port");
 		expect(message).toContain("Done when the key has a live Intent");
 		expect(host.kills).toEqual([]);
 	});
@@ -180,7 +190,9 @@ describe("worker suggestions", () => {
 		);
 		expect(suggested.isError).not.toBe(true);
 		expect(host.entries.length).toBe(before);
-		expect(host.sentUserMessages.some(item => item.includes("inspect the admin service"))).toBe(true);
+		const message = host.sentUserMessages.find(item => item.includes("inspect the admin service"));
+		expect(message).toContain('<ariadne-untrusted label="suggestion">');
+		expect(message).toContain('"scope":"inspect the admin service"');
 	});
 
 	test("a duplicate suggestion sends a correction and keeps the worker brief unchanged", async () => {

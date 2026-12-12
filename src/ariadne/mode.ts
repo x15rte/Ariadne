@@ -695,15 +695,11 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			const patchPath = settled.patchPath ?? branch.spawn?.patchPath;
 			const branchName = settled.branchName ?? branch.spawn?.branchName;
 			const now = host.now();
-			const output = record["output"];
-			const draftSource = {
-				...(settled.structuredOutput === undefined ? {} : { structuredOutput: settled.structuredOutput }),
-				...(typeof output === "string" ? { output } : {}),
-			};
-			const draft = parseReportDraft({ ...draftSource, branchKey: branch.covers, at: now });
+			const draftSource = { structuredOutput: settled.structuredOutput };
+			const draft = parseReportDraft({ ...draftSource, at: now });
 			if (draft === undefined && hasReportDraftSource(draftSource)) {
 				host.ui.notify(
-					`Ariadne: ENVELOPE_INVALID for ${branch.id}; no report draft was created.`,
+					`Ariadne: REPORT_DRAFT_INVALID for ${branch.id}; no report draft was created.`,
 					"warning",
 				);
 			}

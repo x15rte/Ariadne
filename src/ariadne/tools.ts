@@ -18,9 +18,14 @@ import { optionalText, requiredText } from "./input";
 import { reportIntake, verifyIntake } from "./intake";
 import { appendLesson, lessonsPathFor } from "./lessons";
 import { repeatedModelWarnings } from "./models";
-import { renderCorrectionMessage, renderSuggestionMessage } from "./prompts";
+import {
+	renderCorrectionMessage,
+	renderCrosscheckMessage,
+	renderSuggestionMessage,
+} from "./prompts";
 import { reclaimStale } from "./reclaim";
 import { rehashEvidence } from "./rehash";
+import { renderUntrusted } from "./untrusted";
 import { addSuggestion, listSuggestions, resolveSuggestion } from "./suggestions";
 import {
 	AriadneError,
@@ -30,6 +35,7 @@ import {
 	isClaimExpired,
 	isLive,
 	newClaim,
+	noteReferences,
 	renewClaim,
 	validateContract,
 	type Attempt,
@@ -361,14 +367,13 @@ function renderCoverage(state: AriadneState, host: AriadneHost): string[] {
 	});
 }
 
-function renderBranches(state: AriadneState, host: AriadneHost): string[] {
+function renderBranches(state: AriadneState, host: AriadneHost, includeDisposition: boolean): string[] {
 	const agents = host.agents.list();
 	const branches = branchList(state);
 	if (branches.length === 0) return ["- none"];
 	return branches.map(branch => {
 		const liveness = branchLiveness(branch, agents);
 		const stale = isStale(branch, host.now(), host.getConfig().staleAfterMs) ? " stale" : "";
-		const disposition = branch.disposition === undefined ? "" : ` disposition=${branch.disposition}`;
 		const parent = branch.parentId === undefined ? "" : ` parent=${branch.parentId}`;
 		const isolation = branch.isolation === undefined ? "" : ` isolation=${branch.isolation}`;
 		const spawn =
@@ -378,7 +383,10 @@ function renderBranches(state: AriadneState, host: AriadneHost): string[] {
 		const draft = branch.draft === undefined ? "" : ` draft=${branch.draft.outcome}`;
 		const crosscheck =
 			branch.crosscheck === undefined ? "" : ` crosscheck=${branch.crosscheck.agreement}`;
-		return `- ${branch.id} ${branch.status}${stale} key=${branch.covers} angle=${branch.angle}${branch.wave === undefined ? "" : ` wave=${branch.wave}`}${isolation} live=${liveness}${parent}${spawn}${draft}${crosscheck}${disposition}`;
+		const line = `- ${branch.id} ${branch.status}${stale} key=${branch.covers} angle=${branch.angle}${branch.wave === undefined ? "" : ` wave=${branch.wave}`}${isolation} live=${liveness}${parent}${spawn}${draft}${crosscheck}`;
+		return !includeDisposition || branch.disposition === undefined
+			? line
+			: `${line}\n${renderUntrusted("branch-summary", { summary: branch.disposition })}`;
 	});
 }
 
@@ -436,8 +444,12 @@ function renderFullFacts(state: AriadneState): string[] {
 		for (const attempt of branch.attempts) {
 			if (attempt.facts.length === 0 && attempt.candidateIntents.length === 0) continue;
 			lines.push(`- ${branch.id} ${attempt.angle} ${attempt.outcome}`);
-			for (const fact of attempt.facts) lines.push(`  fact: ${fact.text}`);
-			for (const intent of attempt.candidateIntents) lines.push(`  candidate: ${intent}`);
+			if (attempt.facts.length > 0) {
+				lines.push(renderUntrusted("facts", attempt.facts.map(fact => fact.text)));
+			}
+			if (attempt.candidateIntents.length > 0) {
+				lines.push(renderUntrusted("candidate-intent", attempt.candidateIntents));
+			}
 		}
 	}
 	return lines;
@@ -448,7 +460,7 @@ function renderCandidateRanking(state: AriadneState): string[] {
 	if (ranked.length === 0) return ["- none"];
 	return ranked.map(
 		rank =>
-			`- ${rank.text} · count=${rank.count} · latest=${new Date(rank.latestAt).toISOString()} · keys=${rank.keyIds.join(", ")}`,
+			`- count=${rank.count} · latest=${new Date(rank.latestAt).toISOString()} · keys=${rank.keyIds.join(", ")}\n${renderUntrusted("candidate-intent", { text: rank.text })}`,
 	);
 }
 
@@ -457,7 +469,7 @@ function renderDrafts(state: AriadneState): string[] {
 		const draft = branch.draft;
 		if (draft === undefined) return [];
 		return [
-			`- ${branch.id} draft=${draft.outcome} source=${draft.source} evidence=${draft.evidence.length}: ${draft.summary}`,
+			`- ${branch.id} draft=${draft.outcome} evidence=${draft.evidence.length}\n${renderUntrusted("draft", { summary: draft.summary })}`,
 		];
 	});
 }
@@ -465,7 +477,7 @@ function renderDrafts(state: AriadneState): string[] {
 function renderSteers(state: AriadneState): string[] {
 	return state.steers.map(
 		steer =>
-			`- ${steer.branchId} · agent=${steer.agentId} · ${new Date(steer.at).toISOString()} · ${steer.text}`,
+			`- ${steer.branchId} · agent=${steer.agentId} · ${new Date(steer.at).toISOString()}\n${renderUntrusted("steer", { text: steer.text })}`,
 	);
 }
 
@@ -478,14 +490,28 @@ function renderIntents(state: AriadneState): string[] {
 	});
 }
 
-function renderObservations(state: AriadneState): string[] {
+function renderObservations(state: AriadneState, includeText: boolean): string[] {
 	if (state.observations.length === 0) return ["- none"];
 	return [...state.observations]
 		.sort((a, b) => a.attemptAt - b.attemptAt || a.id.localeCompare(b.id))
-		.map(
-			item =>
-				`- ${item.id} ${item.status} branch=${item.branchId}${item.intentId === undefined ? "" : ` intent=${item.intentId}`}${item.reason === undefined ? "" : ` reason=${item.reason}`}: ${item.text}`,
-		);
+		.map(item => {
+			const line = `- ${item.id} ${item.status} branch=${item.branchId}${item.intentId === undefined ? "" : ` intent=${item.intentId}`}`;
+			if (!includeText) return line;
+			const observed = {
+				text: item.text,
+				...(item.reason === undefined ? {} : { reason: item.reason }),
+			};
+			return `${line}\n${renderUntrusted("observed-item", observed)}`;
+		});
+}
+
+function renderDecisions(state: AriadneState): string[] {
+	const decisions = state.notes.filter(note => note.kind === "decision");
+	if (decisions.length === 0) return ["- none"];
+	return decisions.map(note => {
+		const refs = noteReferences(note).map(ref => `${ref.kind}=${ref.id}`);
+		return `- ${note.text}${refs.length === 0 ? "" : ` (${refs.join(", ")})`}`;
+	});
 }
 
 function renderBoard(
@@ -517,7 +543,7 @@ function renderBoard(
 		lines.push("Coverage:");
 		lines.push(...renderCoverage(state, host));
 		lines.push("Branches:");
-		lines.push(...renderBranches(state, host));
+		lines.push(...renderBranches(state, host, detail === "full"));
 		const intentFrontier = intentList(state).filter(intent => intent.status === "open");
 		lines.push(
 			`Intent frontier: ${intentFrontier.length === 0 ? "none" : intentFrontier.map(intent => intent.id).join(", ")}`,
@@ -525,7 +551,9 @@ function renderBoard(
 		lines.push("Intents:");
 		lines.push(...renderIntents(state));
 		lines.push("Observed:");
-		lines.push(...renderObservations(state));
+		lines.push(...renderObservations(state, detail === "full"));
+		lines.push("Decisions:");
+		lines.push(...renderDecisions(state));
 		if (detail === "full") {
 			lines.push("Untracked agents:");
 			lines.push(...renderUntrackedAgents(state, host.agents.list()));
@@ -619,20 +647,28 @@ function renderRetro(
 		for (const { branch, attempt } of keyRows) {
 			const evidence = attempt.evidence.map(item => `${item.kind}:${item.value}`).join(", ");
 			lines.push(
-				`- ${branch.id} · ${attempt.angle} · ${attempt.outcome} · agent=${branch.spawn?.agentId ?? "none"} · ${attempt.model ?? "model?"}/${attempt.tier ?? "tier?"} · review=${attempt.review ?? "none"} · next=${attempt.nextAngle ?? "none"} · disposition=${branch.disposition ?? "none"} · usage=${formatUsage(attempt.usage, false)}`,
+				`- ${branch.id} · ${attempt.angle} · ${attempt.outcome} · agent=${branch.spawn?.agentId ?? "none"} · ${attempt.model ?? "model?"}/${attempt.tier ?? "tier?"} · review=${attempt.review ?? "none"} · usage=${formatUsage(attempt.usage, false)}`,
 			);
+			if (attempt.nextAngle !== undefined) {
+				lines.push(renderUntrusted("attempt-next-angle", { nextAngle: attempt.nextAngle }));
+			}
+			if (branch.disposition !== undefined) {
+				lines.push(renderUntrusted("branch-summary", { summary: branch.disposition }));
+			}
 			for (const model of repeated.get(attempt) ?? []) {
 				lines.push(`  warning: REPEATED_MODEL key=${key.id} model=${model}`);
 			}
 			if (evidence !== "") lines.push(`  evidence: ${evidence}`);
 			for (const fact of attempt.facts) {
 				const factEvidence = fact.evidence.map(item => `${item.kind}:${item.value}`).join(", ");
-				lines.push(`  fact: ${fact.text}`);
+				lines.push(renderUntrusted("fact", { text: fact.text }));
 				lines.push(
 					`  fact provenance: branch=${branch.id} attempt=${attempt.angle} at=${new Date(attempt.at).toISOString()} evidence=${factEvidence}`,
 				);
 			}
-			for (const intent of attempt.candidateIntents) lines.push(`  candidate: ${intent}`);
+			for (const intent of attempt.candidateIntents) {
+				lines.push(renderUntrusted("candidate-intent", { text: intent }));
+			}
 		}
 	}
 	if (state.hints.length > 0) {
@@ -651,8 +687,11 @@ function renderRetro(
 			if (crosscheck === undefined) continue;
 			const evidence = crosscheck.evidence.map(item => `${item.kind}:${item.value}`).join(", ");
 			lines.push(
-				`- ${branch.id} · ${crosscheck.agreement}${crosscheck.siblingBranchId === undefined ? "" : ` · sibling=${crosscheck.siblingBranchId}`}${evidence === "" ? "" : ` · evidence=${evidence}`}${crosscheck.note === undefined ? "" : ` · ${crosscheck.note}`}`,
+				`- ${branch.id} · ${crosscheck.agreement}${crosscheck.siblingBranchId === undefined ? "" : ` · sibling=${crosscheck.siblingBranchId}`}${evidence === "" ? "" : ` · evidence=${evidence}`}`,
 			);
+			if (crosscheck.note !== undefined) {
+				lines.push(renderUntrusted("crosscheck-note", { note: crosscheck.note }));
+			}
 		}
 	}
 	lines.push("## Candidate ranking");
@@ -1207,7 +1246,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				suggestions: listSuggestions(campaign),
 			});
 		},
-		async open_attempt(params, call) {
+		async open_branch_for_intent(params, call) {
 			requireDirector(call);
 			const state = campaign.state();
 			requireMode(state);
@@ -1293,7 +1332,6 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				claim,
 				...windows,
 			};
-			campaign.append({ type: "open", branch, intent });
 			const key = covers === "" ? undefined : keyFor(state, covers);
 			const prior = branchList(state)
 				.filter(item => item.covers === covers && !isLive(item))
@@ -1317,6 +1355,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					: { briefMaxTokens: campaign.config().briefMaxTokens }),
 				countTokens: text => host.countTokens(text),
 			});
+			campaign.append({ type: "open", branch, intent });
 			const worker = tier === "fast" ? "sonic" : "task";
 			const schemaJson = JSON.stringify(REPORT_OUTPUT_SCHEMA);
 			const isolationCall = isolation === undefined ? "" : ", isolated: true";
@@ -1399,7 +1438,6 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				claim,
 				...windows,
 			};
-			campaign.append({ type: "open", branch, intent });
 			const prior = branchList(state)
 				.filter(item => item.covers === covers && !isLive(item))
 				.slice(-3);
@@ -1422,6 +1460,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					: { briefMaxTokens: campaign.config().briefMaxTokens }),
 				countTokens: text => host.countTokens(text),
 			});
+			campaign.append({ type: "open", branch, intent });
 			const worker = tier === "fast" ? "sonic" : "task";
 			const schemaJson = JSON.stringify(REPORT_OUTPUT_SCHEMA);
 			const isolationCall = isolation === undefined ? "" : ", isolated: true";
@@ -1555,11 +1594,6 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					claim,
 				};
 			});
-			for (const [index, branch] of branches.entries()) {
-				const intent = intents[index];
-				if (intent === undefined) throw new Error(`Internal: no intent for ${branch.id}.`);
-				campaign.append({ type: "open", branch, intent });
-			}
 			const briefs = branches.map(branch => {
 				const key = keys.get(branch.id);
 				if (key === undefined) throw new Error(`Internal: no key for ${branch.id}.`);
@@ -1589,6 +1623,11 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					}),
 				};
 			});
+			for (const [index, branch] of branches.entries()) {
+				const intent = intents[index];
+				if (intent === undefined) throw new Error(`Internal: no intent for ${branch.id}.`);
+				campaign.append({ type: "open", branch, intent });
+			}
 			const tasks = branches.map((branch, index) => ({
 				name: branch.id,
 				agent: branch.tier === "fast" ? "sonic" : "task",
@@ -1711,10 +1750,11 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 							"warning",
 						);
 						void host.sendUserMessage(
-							`<ariadne-crosscheck>
-CROSSCHECK window for Branch ${sibling.id} on coverage key ${branch.covers}. Branch ${branch.id} already holds the verified cover.
-Ask ${sibling.id} to checkpoint or deliver a partial result; the crosscheck records agreement, conflict, or unknown. This alert never stops the worker.
-</ariadne-crosscheck>`,
+							renderCrosscheckMessage({
+								branchId: branch.id,
+								siblingId: sibling.id,
+								keyId: branch.covers,
+							}),
 							{ attribution: "agent" },
 						);
 					}, window);
@@ -2008,11 +2048,6 @@ Ask ${sibling.id} to checkpoint or deliver a partial result; the crosscheck reco
 			};
 			delete closed.claim;
 			const agentId = branch.spawn?.agentId;
-			campaign.append({
-				type: "cancel",
-				branch: closed,
-				cancel: { at: now, reason, ...(agentId === undefined ? {} : { agentId }) },
-			});
 			const claim = freshClaim(host, campaign.config(), now);
 			const newBranch: Branch = {
 				id: newId,
@@ -2045,18 +2080,6 @@ Ask ${sibling.id} to checkpoint or deliver a partial result; the crosscheck reco
 				updatedAt: now,
 				branchId: newId,
 			};
-			campaign.append({
-				type: "resume",
-				intent: nextIntent,
-				branch: newBranch,
-				resume: {
-					at: now,
-					intentId: intent.id,
-					fromBranchId: branch.id,
-					toBranchId: newId,
-					...(checkpointPath === undefined ? {} : { checkpointPath }),
-				},
-			});
 			const key = branch.covers === "" ? undefined : keyFor(state, branch.covers);
 			const prior = [
 				...branchList(state).filter(
@@ -2085,6 +2108,23 @@ Ask ${sibling.id} to checkpoint or deliver a partial result; the crosscheck reco
 					: { briefMaxTokens: campaign.config().briefMaxTokens }),
 				countTokens: text => host.countTokens(text),
 			});
+			campaign.append({
+				type: "cancel",
+				branch: closed,
+				cancel: { at: now, reason, ...(agentId === undefined ? {} : { agentId }) },
+			});
+			campaign.append({
+				type: "resume",
+				intent: nextIntent,
+				branch: newBranch,
+				resume: {
+					at: now,
+					intentId: intent.id,
+					fromBranchId: branch.id,
+					toBranchId: newId,
+					...(checkpointPath === undefined ? {} : { checkpointPath }),
+				},
+			});
 			const worker = newBranch.tier === "fast" ? "sonic" : "task";
 			const schemaJson = JSON.stringify(REPORT_OUTPUT_SCHEMA);
 			const isolationCall = isolation === undefined ? "" : ", isolated: true";
@@ -2103,6 +2143,40 @@ Ask ${sibling.id} to checkpoint or deliver a partial result; the crosscheck reco
 						...(isolation === undefined ? {} : { isolated: true }),
 					},
 				},
+			);
+		},
+		async record_decision(params, call) {
+			requireDirector(call);
+			const state = campaign.state();
+			requireMode(state);
+			const decision = requiredText(params["text"], "text");
+			const branchId = optionalText(params["branchId"], "branchId");
+			if (branchId !== undefined) branchFor(state, branchId);
+			const intentId = optionalText(params["intentId"], "intentId");
+			if (intentId !== undefined) intentFor(state, intentId);
+			const keyId = optionalText(params["keyId"], "keyId");
+			if (keyId !== undefined) {
+				const known =
+					state.contract?.covers.some(key => key.id === keyId) === true ||
+					state.retiredKeys.includes(keyId);
+				if (!known) {
+					throw new AriadneError("UNKNOWN_KEY", `Coverage key ${keyId} is not in the contract.`);
+				}
+			}
+			const note = {
+				at: host.now(),
+				kind: "decision" as const,
+				text: decision,
+				author: "director" as const,
+				...(branchId === undefined ? {} : { branchId }),
+				...(intentId === undefined ? {} : { intentId }),
+				...(keyId === undefined ? {} : { keyId }),
+			};
+			campaign.append({ type: "note", note });
+			const refs = noteReferences(note).map(ref => `${ref.kind}=${ref.id}`);
+			return text(
+				`Decision recorded${refs.length === 0 ? "" : ` (${refs.join(", ")})`}: ${decision}`,
+				{ note },
 			);
 		},
 		async seal(params, call) {

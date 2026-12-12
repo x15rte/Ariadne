@@ -128,8 +128,6 @@ export interface ReportDraft {
 	evidence: string[];
 	facts: { text: string; evidence: string[] }[];
 	candidateIntents: string[];
-	covers?: string;
-	source: "structured" | "envelope";
 }
 
 export interface Branch {
@@ -252,13 +250,35 @@ export interface Override {
 	consumedAt?: number;
 }
 
-export type NoteKind = "override-used" | "correction" | "self-operation" | "handoff" | "chair";
+export type NoteKind =
+	| "override-used"
+	| "correction"
+	| "self-operation"
+	| "handoff"
+	| "chair"
+	| "decision";
 
 export interface Note {
 	at: number;
 	kind: NoteKind;
 	text: string;
 	author: "director" | "human";
+	branchId?: string;
+	intentId?: string;
+	keyId?: string;
+}
+
+export interface NoteReference {
+	kind: "branch" | "intent" | "key";
+	id: string;
+}
+
+export function noteReferences(note: Note): NoteReference[] {
+	return [
+		...(note.branchId === undefined ? [] : [{ kind: "branch" as const, id: note.branchId }]),
+		...(note.intentId === undefined ? [] : [{ kind: "intent" as const, id: note.intentId }]),
+		...(note.keyId === undefined ? [] : [{ kind: "key" as const, id: note.keyId }]),
+	];
 }
 
 export interface RetiredKey {

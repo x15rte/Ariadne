@@ -71,7 +71,7 @@ describe("end-to-end fan-out and convergence", () => {
 		const bash = await host.fire("tool_call", { agent: MAIN, toolName: "bash", input: {} });
 		expect(bash?.block).toBe(true);
 
-		await ok(host, "open_attempt", {
+		await ok(host, "open_branch_for_intent", {
 			id: "recon",
 			role: "recon",
 			scope: "Recon the surface",
@@ -124,9 +124,9 @@ describe("end-to-end fan-out and convergence", () => {
 		const intentB = second.intents[1];
 		if (intentA2 === undefined || intentB === undefined) throw new Error("missing Intent");
 
-		await ok(host, "open_attempt", { id: "a1", role: "explore", intentId: intentA.id });
-		await ok(host, "open_attempt", { id: "a2", role: "explore", intentId: intentA2.id });
-		await ok(host, "open_attempt", { id: "b1", role: "explore", intentId: intentB.id });
+		await ok(host, "open_branch_for_intent", { id: "a1", role: "explore", intentId: intentA.id });
+		await ok(host, "open_branch_for_intent", { id: "a2", role: "explore", intentId: intentA2.id });
+		await ok(host, "open_branch_for_intent", { id: "b1", role: "explore", intentId: intentB.id });
 
 		await host.fs.write("a.txt", "proof a");
 		await ok(host, "report", { id: "a1", outcome: "covered", summary: "a proven", evidence: ["path:a.txt"] });
@@ -153,7 +153,8 @@ describe("end-to-end fan-out and convergence", () => {
 		const retro = await ok(host, "retro", {});
 		expect(retro.content).toContain("## a (required)");
 		expect(retro.content).toContain("## b (required)");
-		expect(retro.content).toContain("disposition=a proven");
+		expect(retro.content).toContain('<ariadne-untrusted label="branch-summary">');
+		expect(retro.content).toContain('"summary":"a proven"');
 		expect(retro.content).toContain("## Crosschecks");
 
 		const seal = (await ok(host, "seal", {})).details as SealView;
@@ -179,7 +180,7 @@ describe("end-to-end fan-out and convergence", () => {
 		});
 
 		await host.fs.write("a.txt", "proof a");
-		await ok(host, "open_attempt", { id: "a1", role: "explore", scope: "Probe service a", angle: "probe-a", covers: "a" });
+		await ok(host, "open_branch_for_intent", { id: "a1", role: "explore", scope: "Probe service a", angle: "probe-a", covers: "a" });
 		await ok(host, "report", { id: "a1", outcome: "covered", summary: "a proven", evidence: ["path:a.txt"] });
 		await ok(host, "verify", { id: "a1" });
 
@@ -212,7 +213,7 @@ describe("end-to-end fan-out and convergence", () => {
 		expect(recovered.blockers.map(item => item.code)).toContain("UNCOVERED_KEY");
 
 		await host.fs.write("b.txt", "proof b");
-		await ok(host, "open_attempt", {
+		await ok(host, "open_branch_for_intent", {
 			id: "b1",
 			role: "explore",
 			scope: "Probe service b after the wait",

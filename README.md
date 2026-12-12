@@ -42,13 +42,14 @@ reference on or off a Campaign.
 1. **Contract** — one falsifiable goal, the Coverage keys that must be proven or
    explicitly retired, constraints, and an optional budget. Each Coverage key may
    declare a `parallel` bound.
-2. **Intents** — the Director promotes observed items and worker suggestions
+2. **Intents** — the Director promotes observed items and candidate Intents
    into Intents. An Intent with no live Branch sits on the Intent frontier.
-3. **Branches** — `open_attempt` claims one Intent and opens its Branch;
+3. **Branches** — `open_branch_for_intent` claims one Intent and opens its Branch;
    `open_branch` and `open_wave` create the Intent first. One live Branch per
    Intent, one angle per Branch, up to the Coverage key's declared `parallel`
    bound, capped by the global `maxParallelPerKey`.
-4. **Attempts** — a recorded Worker report is an Attempt. A `progress` report is
+4. **Attempts** — a recorded Worker report is an Attempt; it carries `status`,
+   `summary`, `facts`, `evidence`, and `candidateIntents`. A `progress` report is
    a Checkpoint: it holds the claim and can be resumed.
 5. **Verify** — `verify` hashes the covering Attempt's path evidence; only then
    does a Coverage key count as covered.
@@ -60,7 +61,7 @@ reference on or off a Campaign.
 | --- | --- |
 | `/ariadne [<goal>]` | Enter Ariadne; the optional goal becomes the Director's opening directive. |
 | `/ariadne help` | Print the reference — commands, Autonomy values, tools, settings, artifacts. |
-| `/ariadne board [overlay]` | Campaign digest: coverage, both frontiers, branch states, observations, blockers; `overlay` opens the read-only TUI. |
+| `/ariadne board [overlay]` | Campaign digest: coverage, both frontiers, branch states, observed items, decisions, blockers; `overlay` opens the read-only TUI. |
 | `/ariadne retro` | Attempts by key with angle, model, outcome, and review. |
 | `/ariadne export board\|retro\|seal` | Write Markdown and JSON under the Campaign's `exports` directory; `seal` needs a receipt. |
 | `/ariadne hint <text>` | Append durable guidance carried into every later brief. |
@@ -84,8 +85,9 @@ for the Chair, and whether the Director participates.
 - `observer` — reports only. It is a mid-Campaign switch and needs an existing
   Contract: no Contract, no Branches, no dispatch, no steering. Allowed tools are
   `report`, `verify`, `hint`, `board`, `retro`, and `seal`; refused are
-  `contract`, `add_intents`, `open_attempt`, `open_branch`, `open_wave`,
-  `attach`, `adopt`, `cancel`, `correct`, `resume`, `tell`, and kill.
+  `contract`, `add_intents`, `open_branch_for_intent`, `open_branch`, `open_wave`,
+  `attach`, `adopt`, `cancel`, `correct`, `resume`, `record_decision`, `tell`, and
+  kill.
 
 A persisted Campaign replays the Autonomy recorded in its `mode` event, so
 upgrading never flips a recorded value. The setting seeds only a new Campaign. A
@@ -122,20 +124,24 @@ permissions.
 **Frame and work.** `contract` fixes or revises the frame: additive revisions run
 beside live work, destructive ones need no live Branch. `add_intents` promotes or
 retires observed items in one batch and settles worker suggestions.
-`open_attempt`, `open_branch`, and `open_wave` open work and return the brief and
-the next call shape.
+`open_branch_for_intent` opens a Branch for one Intent, records no Attempt, and
+returns the brief and the next call shape; `open_branch` and `open_wave` create
+the Intent first.
 
-**Report and reconcile.** `report` records one Attempt from the Worker envelope;
-`verify` hashes path evidence. `attach` rebinds a revived parked agent, `adopt`
-binds an untracked one. `cancel` kills the worker, records a canceled Attempt,
-releases the claim, and resolves the Intent in one transition. `correct`
-redirects a live Branch inside its brief; `resume` continues an interrupted
-Branch from its Checkpoint.
+**Report and reconcile.** `report` records one Attempt from the Worker's
+structured report: `status`, `summary`, `facts`, `evidence`, and
+`candidateIntents`; `verify` hashes path evidence. `attach` rebinds a revived
+parked agent, `adopt` binds an untracked one. `cancel` kills the worker, records
+a canceled Attempt, releases the claim, and resolves the Intent in one
+transition. `correct` redirects a live Branch inside its brief; `resume`
+continues an interrupted Branch from its Checkpoint.
 
-**Read and close.** `hint` carries chair guidance forward. `board`, `retro`, and
-`seal` are read-only. `suggest` is worker-only and advisory: the Director
-promotes, marks duplicate, or ignores it, and it writes no Intent, Branch, or
-Attempt.
+**Decide and close.** `record_decision` records one crosscheck or chair decision,
+optionally tied to a Branch, Intent, or Coverage key; the board and the Seal
+report show it, and it changes no coverage, claim, or verdict. `hint` carries
+chair guidance forward. `board`, `retro`, and `seal` are read-only. `suggest` is
+worker-only and advisory: the Director promotes, marks duplicate, or ignores it,
+and it writes no Intent, Branch, or Attempt.
 
 ## Convergence
 
@@ -144,11 +150,11 @@ Attempt.
   then stop cooperatively.
 - A conflicting crosscheck is a warning and a chair decision; it leaves the
   verified cover in place.
-- A required key with no verified cover and no open or claimed Intent triggers a
-  recovery round: a new Intent with a new angle or evidence, a validated wait, or
-  retirement. Three unchanged rounds back off and raise a `CHAIR_ATTENTION`
-  notice for four patrol intervals; it is advisory, does not stop Workers, and
-  does not gate the Seal.
+- A required key with no verified cover and no open, claimed, or waiting Intent
+  triggers a recovery round: a new Intent with a new angle or evidence, a
+  validated wait, or retirement. Three unchanged rounds back off and raise a
+  `CHAIR_ATTENTION` notice for four patrol intervals; it is advisory, does not
+  stop Workers, and does not gate the Seal.
 - Patrol wakes the Director in the main session with a code-computed digest;
   workers keep running until they report, the chair cancels them, or a lost claim
   ends their turn.

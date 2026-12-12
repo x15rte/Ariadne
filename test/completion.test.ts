@@ -97,7 +97,7 @@ describe("/ariadne argument completion", () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
-		await host.runTool("open_attempt", {
+		await host.runTool("open_branch_for_intent", {
 			id: "x1",
 			role: "explore",
 			scope: "Probe x1",

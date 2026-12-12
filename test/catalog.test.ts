@@ -23,7 +23,7 @@ const minimalSchema: AriadneSchemaBuilder = {
 const TOOL_ORDER: readonly AriadneToolName[] = [
 	"contract",
 	"add_intents",
-	"open_attempt",
+	"open_branch_for_intent",
 	"open_branch",
 	"open_wave",
 	"report",
@@ -36,6 +36,7 @@ const TOOL_ORDER: readonly AriadneToolName[] = [
 	"cancel",
 	"correct",
 	"resume",
+	"record_decision",
 	"seal",
 	"suggest",
 ];
@@ -43,7 +44,7 @@ const TOOL_ORDER: readonly AriadneToolName[] = [
 const OBSERVER_BLOCKED: readonly AriadneToolName[] = [
 	"contract",
 	"add_intents",
-	"open_attempt",
+	"open_branch_for_intent",
 	"open_branch",
 	"open_wave",
 	"resume",
@@ -51,6 +52,7 @@ const OBSERVER_BLOCKED: readonly AriadneToolName[] = [
 	"correct",
 	"attach",
 	"adopt",
+	"record_decision",
 ];
 
 const OBSERVER_ALLOWED: readonly AriadneToolName[] = [
@@ -73,18 +75,18 @@ const DIRECTOR_HELP_LINES: readonly (readonly [AriadneToolName, string])[] = [
 	],
 	[
 		"add_intents",
-		"Promote observed items into Intents in one batch, retire Intents or observations with a reason, or declare a validated wait.",
+		"Promote observed items into Intents in one batch, retire Intents or observed items with a reason, or declare a validated wait.",
 	],
 	[
-		"open_attempt",
-		"Claim one Intent and open its Branch in one call; without an intentId, create the Intent first.",
+		"open_branch_for_intent",
+		"Claim one Intent and open its Branch; when intentId is absent, scope and angle are required, and the call creates and claims the Intent from them and the Coverage key.",
 	],
 	["open_branch", "Open one branch for one coverage key and one angle."],
-	["open_wave", "Open several one-angle branches as one wave in a single atomic call."],
-	["report", "Record one result for a branch."],
+	["open_wave", "Open several one-angle branches as one Wave in a single atomic call."],
+	["report", "Record one Attempt for a Branch."],
 	[
 		"verify",
-		"Hash the covering attempt's path evidence; set verified when at least one regular file hashes and no path in that attempt is missing.",
+		'Verify the covering Attempt\'s evidence: hash path: and manifest: entries and re-check recorded cmd:<command> => {"expect":{...},"observed":{...}} assertions without executing a command.',
 	],
 	["hint", "Append durable chair guidance; every later brief carries it."],
 	[
@@ -93,7 +95,7 @@ const DIRECTOR_HELP_LINES: readonly (readonly [AriadneToolName, string])[] = [
 	],
 	[
 		"retro",
-		"Return attempts by key with angle, model/tier, outcome, evidence, review, and terminal reason.",
+		"Return Attempts by key with angle, model/tier, outcome, evidence, review, and terminal reason.",
 	],
 	[
 		"attach",
@@ -113,8 +115,12 @@ const DIRECTOR_HELP_LINES: readonly (readonly [AriadneToolName, string])[] = [
 		"Close an interrupted Branch as canceled with its Checkpoint as evidence, then open a new Branch for the same Intent with a fresh claim and a brief that continues from the checkpoint.",
 	],
 	[
+		"record_decision",
+		"Record one crosscheck or chair decision for the campaign audit trail.",
+	],
+	[
 		"seal",
-		"Run the seal and return a short verdict plus the report path: proven, closed with gaps, or incomplete.",
+		"Run the seal and return a short verdict plus the report path: proven, closed_with_gaps, or incomplete.",
 	],
 ];
 
@@ -132,15 +138,21 @@ const GUARD_FACTS: GuardFacts = {
 };
 
 describe("Ariadne tool catalog", () => {
-	test("registers exactly seventeen unique tools", () => {
-		expect(ARIADNE_TOOL_NAMES).toHaveLength(17);
-		expect(new Set(ARIADNE_TOOL_NAMES).size).toBe(17);
+	test("registers exactly eighteen unique tools", () => {
+		expect(ARIADNE_TOOL_NAMES).toHaveLength(18);
+		expect(new Set(ARIADNE_TOOL_NAMES).size).toBe(18);
 		expect(Object.keys(TOOL_CATALOG).sort()).toEqual([...ARIADNE_TOOL_NAMES].sort());
 	});
 
 	test("keeps the registration order", () => {
-		expect(TOOL_ORDER).toHaveLength(17);
+		expect(TOOL_ORDER).toHaveLength(18);
 		expect([...ARIADNE_TOOL_NAMES]).toEqual([...TOOL_ORDER]);
+	});
+
+	test("exposes the renamed tool with no old alias", () => {
+		expect(ARIADNE_TOOL_NAMES).toContain("open_branch_for_intent");
+		expect(ARIADNE_TOOL_NAMES as readonly string[]).not.toContain("open_attempt");
+		expect(Object.keys(TOOL_CATALOG)).not.toContain("open_attempt");
 	});
 
 	test("every tool describes itself and builds its parameters", () => {
@@ -151,6 +163,42 @@ describe("Ariadne tool catalog", () => {
 			expect(() => entry.parameters(minimalSchema)).not.toThrow();
 			expect(entry.parameters(minimalSchema)).toBeDefined();
 		}
+	});
+
+	test("the report description names structured fields and no envelope labels", () => {
+		const description = TOOL_CATALOG.report.description;
+		for (const field of ["status", "summary", "facts", "evidence", "candidateIntents", "acceptDraft"]) {
+			expect(description).toContain(field);
+		}
+		for (const label of ["STATUS", "HYPOTHESIS", "SUMMARY", "FACTS", "EVIDENCE", "COVERS"]) {
+			expect(description).not.toContain(label);
+		}
+		expect(description).toContain("path or manifest");
+		expect(description).toContain("names the falsifier");
+	});
+
+	test("the catalog uses observed item, Attempt, Wave, and the verdict literal", () => {
+		expect(TOOL_CATALOG.add_intents.description).toContain("observed item");
+		expect(TOOL_CATALOG.report.description).toContain("Attempt");
+		expect(TOOL_CATALOG.retro.description).toContain("Attempts");
+		expect(TOOL_CATALOG.open_wave.description).toContain("Wave");
+		expect(TOOL_CATALOG.seal.description).toContain("closed_with_gaps");
+		expect(TOOL_CATALOG.report.description).not.toContain("one result");
+		for (const name of ARIADNE_TOOL_NAMES) {
+			expect(TOOL_CATALOG[name].description).not.toContain("acceptance property");
+		}
+	});
+
+	test("record_decision is a director-only narrow note tool", () => {
+		const entry = TOOL_CATALOG.record_decision;
+		expect(entry.observerBlocked).toBe(true);
+		expect(entry.workerOnly).toBe(false);
+		expect(entry.defaultInactive).toBe(true);
+		expect(entry.description).toContain("decision note");
+		expect(entry.description).toContain("Branch, Intent, or Coverage key references");
+		expect(entry.description).toContain("changes no coverage, claim, or verdict");
+		const parameters = entry.parameters(minimalSchema) as Record<string, unknown>;
+		expect(Object.keys(parameters)).toEqual(["text", "branchId", "intentId", "keyId"]);
 	});
 
 	test("suggest is the only worker tool and the only active one", () => {
@@ -182,11 +230,11 @@ describe("tool registration seam", () => {
 		);
 
 		expect(host.tools.get("hint")?.description).toBe(
-			"Append durable chair guidance; every later brief carries it. Done when appended.",
+			"Append durable chair guidance; every later brief carries it.",
 		);
 		expect(host.tools.get("hint")?.parameters).toEqual({ text: "string" });
 		expect(host.tools.get("suggest")?.description).toBe(
-			`${SUGGEST_SENTENCE} It never writes an Intent, Branch, or Attempt. Send a scope, an angle, and optional evidence; the director promotes, marks duplicate, or ignores it. Done when the suggestion is recorded.`,
+			`${SUGGEST_SENTENCE} It never writes an Intent, Branch, or Attempt. Send a scope, an angle, and optional evidence; the director promotes, marks duplicate, or ignores it.`,
 		);
 	});
 });
@@ -204,6 +252,107 @@ describe("help seam", () => {
 		}
 		expect(directorSection).not.toContain("  suggest — ");
 		expect(workerSection).toContain(`  suggest — ${SUGGEST_SENTENCE}`);
+	});
+});
+
+describe("catalog promises", () => {
+	const KEY = { id: "a", description: "Description for a", required: true };
+
+	async function start(): Promise<FakeHost> {
+		const host = new FakeHost();
+		await createAriadne(host);
+		await host.runCommand("ariadne");
+		return host;
+	}
+
+	test("a contract revision without revise is rejected and succeeds with revise", async () => {
+		const host = await start();
+		const created = await host.runTool("contract", {
+			goal: "Prove the campaign",
+			covers: [KEY],
+		});
+		expect(created.isError).not.toBe(true);
+		const missingRevise = await host.runTool("contract", {
+			goal: "Prove the campaign",
+			covers: [KEY],
+		});
+		expect(missingRevise.isError).toBe(true);
+		expect(missingRevise.content).toContain("CONTRACT_REVISION_REQUIRED");
+		const revised = await host.runTool("contract", {
+			goal: "Prove the campaign",
+			covers: [KEY],
+			revise: true,
+		});
+		expect(revised.isError).not.toBe(true);
+		expect(revised.content).toContain("Contract rev 2");
+	});
+
+	test("acceptDraft records a delivered structured report without retyping it", async () => {
+		const host = await start();
+		await host.runTool("contract", { goal: "Prove the campaign", covers: [KEY] });
+		await host.runTool("open_branch_for_intent", {
+			id: "b1",
+			role: "explore",
+			scope: "Probe service a",
+			angle: "probe-a",
+		});
+		await host.fire("tool_result", {
+			agent: { kind: "main", id: "Main", name: "main", depth: 0 },
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-2",
+						status: "completed",
+						structuredOutput: {
+							data: {
+								status: "covered",
+								summary: "Structured proof of a.",
+								evidence: ["path:proof.txt"],
+							},
+						},
+					},
+				],
+			},
+			isError: false,
+		});
+		const accepted = await host.runTool("report", { id: "b1", acceptDraft: true });
+		expect(accepted.isError).not.toBe(true);
+		expect(accepted.content).toContain("Reported covered");
+		// Tool details are produced by reportIntake; narrow the one field the test reads.
+		const details = accepted.details as { attempt?: { outcome: string; summary: string } };
+		expect(details.attempt?.outcome).toBe("covered");
+		expect(details.attempt?.summary).toBe("Structured proof of a.");
+	});
+
+	test("open_branch_for_intent needs scope and angle when intentId is absent", async () => {
+		const host = await start();
+		await host.runTool("contract", { goal: "Prove the campaign", covers: [KEY] });
+		const missingScope = await host.runTool("open_branch_for_intent", {
+			id: "x1",
+			role: "explore",
+		});
+		expect(missingScope.isError).toBe(true);
+		expect(missingScope.content).toContain("scope must be non-empty");
+		const missingAngle = await host.runTool("open_branch_for_intent", {
+			id: "x1",
+			role: "explore",
+			scope: "Probe service x",
+		});
+		expect(missingAngle.isError).toBe(true);
+		expect(missingAngle.content).toContain("angle must be non-empty");
+		const opened = await host.runTool("open_branch_for_intent", {
+			id: "x1",
+			role: "explore",
+			scope: "Probe service x",
+			angle: "probe-x",
+		});
+		expect(opened.isError).not.toBe(true);
+		// Tool details are produced by the open_branch_for_intent handler.
+		const details = opened.details as { intent?: { status: string }; branch?: { intentId: string } };
+		expect(details.intent?.status).toBe("claimed");
+		expect(details.branch?.intentId).toBeDefined();
 	});
 });
 

@@ -1,12 +1,13 @@
 import type { AriadneConfig } from "./config";
 import type { CoverageProjection } from "./coverage";
 import { scanFindings, toSealFinding, type SealFinding } from "./findings";
-import type {
-	AriadneState,
-	Attempt,
-	Branch,
-	Evidence,
-	SealVerdict,
+import {
+	noteReferences,
+	type AriadneState,
+	type Attempt,
+	type Branch,
+	type Evidence,
+	type SealVerdict,
 } from "./ledger";
 import type { AgentLiveness } from "./types";
 import { campaignUsage, formatUsage, formatUsageTotal, type UsageTotal } from "./usage";
@@ -148,6 +149,19 @@ function renderReport(
 		for (const item of input.state.observations) {
 			lines.push(
 				`- id: \`${item.id}\`; branch: \`${item.branchId}\`; status: ${item.status}; text: ${inline(item.text)}${item.reason === undefined ? "" : `; reason: ${inline(item.reason)}`}`,
+			);
+		}
+	}
+
+	lines.push("", "## Decisions", "");
+	const decisions = input.state.notes.filter(note => note.kind === "decision");
+	if (decisions.length === 0) {
+		lines.push("None.");
+	} else {
+		for (const note of decisions) {
+			const refs = noteReferences(note).map(ref => `${ref.kind}: \`${ref.id}\``);
+			lines.push(
+				`- at: ${note.at}; author: ${note.author}${refs.length === 0 ? "" : `; ${refs.join("; ")}`}; text: ${inline(note.text)}`,
 			);
 		}
 	}

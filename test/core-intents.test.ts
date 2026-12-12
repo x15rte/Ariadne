@@ -167,9 +167,14 @@ describe("observed items from recon", () => {
 		expect(intent?.status).toBe("claimed");
 		expect(intent?.key).toBe("a");
 
-		const content = (await ok(host, "board", {})).content;
+		const content = (await ok(host, "board", { detail: "full" })).content;
 		expect(content).toContain("Observed:");
-		expect(content).toContain("probe service x");
+		expect(content).toContain('<ariadne-untrusted label="observed-item">');
+		expect(content).toContain('{"text":"probe service x"}');
+
+		const compact = (await ok(host, "board", {})).content;
+		expect(compact).toContain("Observed:");
+		expect(compact).not.toContain("<ariadne-untrusted");
 		expect(codes(sealDetails(await ok(host, "seal", {})).blockers)).toContain(
 			"UNRECORDED_OBSERVATION",
 		);
@@ -288,13 +293,13 @@ describe("observed items from recon", () => {
 	});
 });
 
-describe("open_attempt", () => {
+describe("open_branch_for_intent", () => {
 	test("creates an Intent and its Branch in one call and the brief names the Intent", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		const opened = details<AttemptResultDetails>(
-			await ok(host, "open_attempt", {
+			await ok(host, "open_branch_for_intent", {
 				id: "x1",
 				role: "explore",
 				scope: "Probe service x",
@@ -312,7 +317,7 @@ describe("open_attempt", () => {
 		expect(board.branches.find(branch => branch.id === "x1")?.intentId).toBe(opened.intent?.id);
 		expect(board.branches.find(branch => branch.id === "x1")?.covers).toBe("a");
 		// The brief is returned by the call itself.
-		const result = await ok(host, "open_attempt", {
+		const result = await ok(host, "open_branch_for_intent", {
 			id: "x2",
 			role: "explore",
 			scope: "Probe service a differently",
@@ -337,14 +342,14 @@ describe("open_attempt", () => {
 		if (intent === undefined) throw new Error("missing intent");
 
 		const opened = details<AttemptResultDetails>(
-			await ok(host, "open_attempt", { id: "y1", intentId: intent.id, role: "explore" }),
+			await ok(host, "open_branch_for_intent", { id: "y1", intentId: intent.id, role: "explore" }),
 		);
 		expect(opened.intent?.status).toBe("claimed");
 		expect(opened.intent?.branchId).toBe("y1");
 		expect(opened.branch.id).toBe("y1");
 		expect(opened.branch.status).toBe("open");
 		expect(
-			await failed(host, "open_attempt", {
+			await failed(host, "open_branch_for_intent", {
 				id: "y2",
 				intentId: intent.id,
 				role: "explore",
@@ -352,11 +357,11 @@ describe("open_attempt", () => {
 		).toContain("INTENT_NOT_OPEN");
 	});
 
-	test("open_attempt respects the branch budget", async () => {
+	test("open_branch_for_intent respects the branch budget", async () => {
 		const host = await makeHost({ maxBranches: 1 });
 		await enter(host);
 		await setContract(host);
-		await ok(host, "open_attempt", {
+		await ok(host, "open_branch_for_intent", {
 			id: "x1",
 			role: "explore",
 			scope: "Probe x",
@@ -364,7 +369,7 @@ describe("open_attempt", () => {
 			angle: "angle-x",
 		});
 		expect(
-			await failed(host, "open_attempt", {
+			await failed(host, "open_branch_for_intent", {
 				id: "x2",
 				role: "explore",
 				scope: "Probe y",
@@ -382,14 +387,14 @@ describe("parallel Intents per coverage key", () => {
 		const host = await makeHost({ maxParallelPerKey: 2 });
 		await enter(host);
 		await setContract(host);
-		await ok(host, "open_attempt", {
+		await ok(host, "open_branch_for_intent", {
 			id: "x1",
 			role: "explore",
 			scope: "Probe x",
 			covers: "a",
 			angle: "angle-x",
 		});
-		await ok(host, "open_attempt", {
+		await ok(host, "open_branch_for_intent", {
 			id: "x2",
 			role: "explore",
 			scope: "Probe y",
@@ -403,7 +408,7 @@ describe("parallel Intents per coverage key", () => {
 		expect(board.branches.filter(branch => branch.covers === "a")).toHaveLength(2);
 
 		expect(
-			await failed(host, "open_attempt", {
+			await failed(host, "open_branch_for_intent", {
 				id: "x3",
 				role: "explore",
 				scope: "Probe z",
@@ -412,7 +417,7 @@ describe("parallel Intents per coverage key", () => {
 			}),
 		).toContain("PARALLEL_LIMIT");
 		expect(
-			await failed(host, "open_attempt", {
+			await failed(host, "open_branch_for_intent", {
 				id: "x4",
 				role: "explore",
 				scope: "Repeat x",
@@ -427,7 +432,7 @@ describe("parallel Intents per coverage key", () => {
 		await enter(host);
 		await setContract(host);
 		for (const id of ["x1", "x2", "x3", "x4"]) {
-			await ok(host, "open_attempt", {
+			await ok(host, "open_branch_for_intent", {
 				id,
 				role: "explore",
 				scope: `Probe ${id}`,
@@ -477,7 +482,7 @@ describe("contract-declared parallel bounds", () => {
 	}
 
 	async function openOn(host: FakeHost, key: string, id: string): Promise<ToolResult> {
-		return ok(host, "open_attempt", {
+		return ok(host, "open_branch_for_intent", {
 			id,
 			role: "explore",
 			scope: `Probe ${id}`,
@@ -491,7 +496,7 @@ describe("contract-declared parallel bounds", () => {
 		await enter(host);
 		await setContract(host, [keyWith("a", 3), keyWith("b")]);
 		for (const id of ["x1", "x2", "x3"]) await openOn(host, "a", id);
-		expect(await failed(host, "open_attempt", {
+		expect(await failed(host, "open_branch_for_intent", {
 			id: "x4",
 			role: "explore",
 			scope: "Probe x4",
@@ -505,7 +510,7 @@ describe("contract-declared parallel bounds", () => {
 		await enter(host);
 		await setContract(host, [keyWith("a", 3), keyWith("b")]);
 		for (const id of ["x1", "x2"]) await openOn(host, "a", id);
-		expect(await failed(host, "open_attempt", {
+		expect(await failed(host, "open_branch_for_intent", {
 			id: "x3",
 			role: "explore",
 			scope: "Probe x3",
@@ -519,7 +524,7 @@ describe("contract-declared parallel bounds", () => {
 		await enter(host);
 		await setContract(host, [keyWith("a"), keyWith("b")]);
 		await openOn(host, "a", "x1");
-		expect(await failed(host, "open_attempt", {
+		expect(await failed(host, "open_branch_for_intent", {
 			id: "x2",
 			role: "explore",
 			scope: "Probe x2",
@@ -533,7 +538,7 @@ describe("contract-declared parallel bounds", () => {
 		await enter(host);
 		await setContract(host, [keyWith("a", 0), keyWith("b")]);
 		for (const id of ["x1", "x2"]) await openOn(host, "a", id);
-		expect(await failed(host, "open_attempt", {
+		expect(await failed(host, "open_branch_for_intent", {
 			id: "x3",
 			role: "explore",
 			scope: "Probe x3",
@@ -553,8 +558,8 @@ describe("contract-declared parallel bounds", () => {
 		const host = await makeHost({ maxParallelPerKey: 1 });
 		await enter(host);
 		await setContract(host);
-		await ok(host, "open_attempt", { id: "e1", role: "explore", scope: "Probe e1", angle: "e1" });
-		expect(await failed(host, "open_attempt", {
+		await ok(host, "open_branch_for_intent", { id: "e1", role: "explore", scope: "Probe e1", angle: "e1" });
+		expect(await failed(host, "open_branch_for_intent", {
 			id: "e2",
 			role: "explore",
 			scope: "Probe e2",
@@ -576,7 +581,7 @@ describe("contract-declared parallel bounds", () => {
 		});
 		const board = details<IntentBoardDetails>(await ok(host, "board", {}));
 		expect(board.branches.filter(branch => branch.covers === "a")).toHaveLength(2);
-		expect(await failed(host, "open_attempt", {
+		expect(await failed(host, "open_branch_for_intent", {
 			id: "x3",
 			role: "explore",
 			scope: "Probe x3",
@@ -590,7 +595,7 @@ describe("contract-declared parallel bounds", () => {
 		await enter(host);
 		await setContract(host, [keyWith("a", 1), keyWith("b")]);
 		await openOn(host, "a", "x1");
-		expect(await failed(host, "open_attempt", {
+		expect(await failed(host, "open_branch_for_intent", {
 			id: "x2",
 			role: "explore",
 			scope: "Probe x2",
@@ -618,7 +623,7 @@ describe("contract-declared parallel bounds", () => {
 		);
 		await host.runCommand("ariadne", "new --template three");
 		for (const id of ["x1", "x2", "x3"]) await openOn(host, "a", id);
-		expect(await failed(host, "open_attempt", {
+		expect(await failed(host, "open_branch_for_intent", {
 			id: "x4",
 			role: "explore",
 			scope: "Probe x4",
@@ -656,10 +661,10 @@ describe("contract-declared parallel bounds", () => {
 			reason: "tighten the bound",
 		});
 		expect(
-			await failed(host, "open_attempt", { id: "x1", role: "explore", intentId: first.id }),
+			await failed(host, "open_branch_for_intent", { id: "x1", role: "explore", intentId: first.id }),
 		).toContain("PARALLEL_LIMIT");
 		expect(
-			await failed(host, "open_attempt", { id: "x2", role: "explore", intentId: second.id }),
+			await failed(host, "open_branch_for_intent", { id: "x2", role: "explore", intentId: second.id }),
 		).toContain("PARALLEL_LIMIT");
 	});
 

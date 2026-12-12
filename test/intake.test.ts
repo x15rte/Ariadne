@@ -186,7 +186,6 @@ describe("report intake", () => {
 				evidence: [],
 				facts: [],
 				candidateIntents: [],
-				source: "structured",
 			},
 			evidence: [{ kind: "command", value: "old-check" }],
 		});
@@ -454,7 +453,6 @@ describe("report intake", () => {
 				evidence: ["path:proof.txt"],
 				facts: [{ text: "proof exists", evidence: [] }],
 				candidateIntents: ["inspect proof.txt"],
-				source: "structured",
 			},
 		});
 		const context = makeReportContext(makeState([branch]));
