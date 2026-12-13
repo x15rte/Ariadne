@@ -397,6 +397,31 @@ describe("dynamic frontier ledger", () => {
 		expect(data.branches.find(item => item.id === "b1")?.intentId).toBe(intents[0]?.id);
 	});
 
+	test("a persisted override event replays as unknown and permits nothing", async () => {
+		const host = await makeHost();
+		await start(host, [
+			event(1, "mode", { mode: true, autonomy: "observer" }),
+			event(2, "override", { override: { id: "o1", action: "task", at: BASE + 2 } }),
+			event(3, "override", { override: { id: "o2", action: "bash", at: BASE + 3 } }),
+		]);
+
+		const warning = host.notifications.find(item => item.level === "warning" && item.text.startsWith("Ariadne replay:"));
+		expect(warning?.text.match(/Skipped unknown event type override\./g) ?? []).toHaveLength(2);
+		expect(host.entries).toHaveLength(0);
+		expect(details<LedgerBoardDetails>(await ok(host, "board", {})).branches).toEqual([]);
+
+		const blocked = await host.fire("tool_call", { agent: MAIN, toolName: "task", input: {} });
+		expect(blocked?.block).toBe(true);
+		expect(blocked?.reason).toContain("OBSERVER_BLOCKED");
+		const used = host.entries.some(entry => {
+			const data = entry.data;
+			if (typeof data !== "object" || data === null) return false;
+			const record = data as { type?: unknown; note?: { kind?: unknown } };
+			return record.type === "note" && record.note?.kind === "override-used";
+		});
+		expect(used).toBe(false);
+	});
+
 	test("replay ignores an identical duplicate, warns on conflict, and skips unknown versions", async () => {
 		const baseEntries = (campaignId: string): SessionEntryLike[] => [
 			event(1, "mode", { mode: true, autonomy: "autopilot" }, 3, campaignId),

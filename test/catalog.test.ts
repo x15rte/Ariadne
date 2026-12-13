@@ -128,13 +128,8 @@ const GUARD_FACTS: GuardFacts = {
 	autonomy: "observer",
 	toolName: "board",
 	input: {},
-	approval: "read",
-	lspReadOnlyActions: new Set(),
-	readOnlyTools: undefined,
 	isolationPreset: undefined,
 	branches: [],
-	overrides: [],
-	now: 0,
 };
 
 describe("Ariadne tool catalog", () => {

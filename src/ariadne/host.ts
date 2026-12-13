@@ -176,8 +176,6 @@ export interface AriadneHost {
 	): void;
 	registerTool(tool: AriadneTool): void;
 	getAllTools(): string[];
-	/** Returns the declared approval of a tool known to the host; host built-ins may be unknown. */
-	getToolApproval(name: string): "read" | "write" | "exec" | undefined;
 	getPluginSettings(): Promise<Record<string, unknown>>;
 	getActiveTools(): string[];
 	setActiveTools(names: string[]): Promise<void>;
@@ -194,7 +192,6 @@ export interface AriadneHost {
 	/** Logs a non-fatal configuration warning without touching the TUI. */
 	warn(message: string): void;
 	countTokens(text: string): number;
-	lspReadOnlyActions: ReadonlySet<string>;
 	now(): number;
 	setInterval(callback: () => void, ms: number): () => void;
 	newId(): string;

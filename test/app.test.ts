@@ -177,6 +177,8 @@ function untrustedPayloads(content: string, label: string): unknown[] {
 const HELP_SUBCOMMANDS = [
 	"/ariadne [<goal>]",
 	"/ariadne help",
+	"/ariadne config",
+	"/ariadne config reset",
 	"/ariadne board [overlay]",
 	"/ariadne retro",
 	"/ariadne export board|retro|seal",
@@ -186,7 +188,6 @@ const HELP_SUBCOMMANDS = [
 	"/ariadne done [note]",
 	"/ariadne new [--template <name>]",
 	"/ariadne autonomy <chair|autopilot|observer> [directive]",
-	"/ariadne override <action>",
 	"/ariadne off",
 ] as const;
 
@@ -204,6 +205,7 @@ describe("help", () => {
 		const content = message.content;
 
 		for (const usage of HELP_SUBCOMMANDS) expect(content).toContain(usage);
+		expect(content).not.toContain("/ariadne override");
 		for (const autonomy of ["autopilot", "chair", "observer"]) expect(content).toContain(autonomy);
 		for (const name of TOOL_NAMES) expect(content).toContain(name);
 		expect(content).toContain("Director tools");
@@ -214,7 +216,8 @@ describe("help", () => {
 		expect(content).toContain("patrolIntervalMs=600000");
 		expect(content).toContain("artifactRoot=.omp/ariadne");
 		expect(content).toContain("defaultTier=unset");
-		expect(content).toContain("readOnlyTools=unset");
+		expect(content).not.toContain("readOnlyTools");
+		expect(content).toContain("Tool discipline is prompt-level");
 		expect(content).toContain("authorization=true");
 		expect(content).toContain("false removes the block");
 		expect(content).toContain("authorizationStatement=unset");
@@ -436,10 +439,18 @@ describe("mode shell and prompt", () => {
 		expect(prompt).toContain("<ariadne-authorization>");
 		expect(prompt).toContain("Rules of engagement:");
 		expect(prompt).toContain("Done when");
-		expect(prompt).toContain("/ariadne override");
+		expect(prompt).toContain(
+			"Your surface is directing: read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp), the campaign tools, task, wait, todo, the worker channel (write agent://<id>, write proc://<id>/kill), and out:// for reports.",
+		);
+		expect(prompt).toContain(
+			"Execution and file edits need the chair's go-ahead: ask before taking one on.",
+		);
+		expect(prompt).toContain(
+			"Unclassified tools (MCP, custom, computer, debug, github) are read-only for you unless the chair says otherwise.",
+		);
+		expect(prompt).not.toContain("policy guard");
+		expect(prompt).not.toContain("/ariadne override");
 		expect(prompt).toContain("meeting room");
-		expect(prompt).toContain("MCP");
-		expect(prompt).toContain("custom");
 		expect(sub).toBeUndefined();
 		expect(revive).toBeUndefined();
 	});
@@ -3228,84 +3239,39 @@ describe("model rotation hint", () => {
 });
 
 describe("policy guard and autonomy", () => {
-	test("main execution is blocked, allowed writes and workers pass, and override is one-shot", async () => {
+	test("the main director may call every tool while the isolated-task gate and workers are unchanged", async () => {
 		const host = await makeHost();
 		await enter(host);
-		for (const toolName of ["bash", "edit", "eval", "browser", "ast_edit"]) {
-			const result = await host.fire("tool_call", { agent: MAIN, toolName, input: {} });
-			expect(result?.block).toBe(true);
-		}
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "lsp", input: { action: "rename" } }))?.block).toBe(true);
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "lsp", input: { action: "hover" } }))?.block).not.toBe(true);
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path: "notes.txt" } }))?.block).toBe(true);
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path: "local://x" } }))?.block).toBe(true);
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path: "out://report" } }))?.block).not.toBe(true);
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path: "agent://b1" } }))?.block).not.toBe(true);
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path: "proc://b1/kill" } }))?.block).not.toBe(true);
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "read", input: {} }))?.block).not.toBe(true);
-		for (const toolName of ["grep", "glob", "find", "web_search"]) {
+		for (const toolName of [
+			"bash",
+			"edit",
+			"eval",
+			"browser",
+			"ast_edit",
+			"ast_grep",
+			"wait",
+			"todo",
+			"read",
+			"grep",
+			"glob",
+			"find",
+			"web_search",
+			"mcp__server__tool",
+			"computer",
+			"debug",
+			"github",
+			"unknown_tool",
+		]) {
 			expect((await host.fire("tool_call", { agent: MAIN, toolName, input: {} }))?.block).not.toBe(true);
+		}
+		for (const action of ["hover", "rename"]) {
+			expect((await host.fire("tool_call", { agent: MAIN, toolName: "lsp", input: { action } }))?.block).not.toBe(true);
+		}
+		for (const path of ["notes.txt", "local://x", "vault://x", "file://x", "out://report", "agent://b1", "proc://b1/kill"]) {
+			expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path } }))?.block).not.toBe(true);
 		}
 		expect((await host.fire("tool_call", { agent: SUB, toolName: "bash", input: {} }))?.block).not.toBe(true);
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "task", input: { isolated: true } }))?.block).toBe(true);
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path: "vault://x" } }))?.block).toBe(true);
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path: "file://x" } }))?.block).toBe(true);
-		for (const toolName of ["mcp__server__tool", "computer", "debug", "github"]) {
-			const blocked = await host.fire("tool_call", { agent: MAIN, toolName, input: {} });
-			expect(blocked?.block).toBe(true);
-			expect(blocked?.reason).toContain("readOnlyTools");
-			expect(blocked?.reason).toContain("/ariadne override");
-		}
-
-		await host.runCommand("ariadne", "override bash");
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "bash", input: {} }))?.block).not.toBe(true);
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "bash", input: {} }))?.block).toBe(true);
-		const overrides = host.entries
-			.map(entry => entry.data as Record<string, unknown>)
-			.filter(event => event["type"] === "override");
-		expect(overrides.some(event => (event["override"] as { consumedAt?: number }).consumedAt !== undefined)).toBe(true);
-	});
-
-	test("read-approved and allowlisted tools pass the guard", async () => {
-		const host = await makeHost();
-		await enter(host);
-		host.registerTool({
-			name: "analysis-read",
-			description: "read analysis",
-			parameters: {},
-			approval: "read",
-			execute: async () => ({ content: "read result" }),
-		});
-		host.registerTool({
-			name: "analysis-write",
-			description: "write analysis",
-			parameters: {},
-			approval: "write",
-			execute: async () => ({ content: "write result" }),
-		});
-		host.registerTool({
-			name: "analysis-plain",
-			description: "unclassified analysis",
-			parameters: {},
-			execute: async () => ({ content: "plain result" }),
-		});
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "analysis-read", input: {} }))?.block).not.toBe(true);
-		expect((await host.fire("tool_call", { agent: MAIN, toolName: "analysis-write", input: {} }))?.block).toBe(true);
-		const unknown = await host.fire("tool_call", { agent: MAIN, toolName: "analysis-plain", input: {} });
-		expect(unknown?.block).toBe(true);
-		expect(unknown?.reason).toContain("readOnlyTools");
-
-		const allowlisted = await makeHost({ config: { readOnlyTools: ["analysis-plain"] } });
-		await enter(allowlisted);
-		allowlisted.registerTool({
-			name: "analysis-plain",
-			description: "unclassified analysis",
-			parameters: {},
-			execute: async () => ({ content: "plain result" }),
-		});
-		expect(
-			(await allowlisted.fire("tool_call", { agent: MAIN, toolName: "analysis-plain", input: {} }))?.block,
-		).not.toBe(true);
 	});
 
 	test("a configured isolation preset allows an isolated task", async () => {
@@ -4346,7 +4312,7 @@ describe("plugin settings", () => {
 		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("chair");
 	});
 
-	test("comma-separated readOnlyTools from plugin settings allows a tool", async () => {
+	test("a stale readOnlyTools plugin setting resolves without effect", async () => {
 		const host = await makeHost({
 			pluginSettings: { readOnlyTools: " analysis-plain , other , analysis-plain " },
 		});
@@ -4357,6 +4323,7 @@ describe("plugin settings", () => {
 			parameters: {},
 			execute: async () => ({ content: "plain result" }),
 		});
+		expect(host.warnings.join("\n")).not.toContain("readOnlyTools");
 		expect(
 			(await host.fire("tool_call", { agent: MAIN, toolName: "analysis-plain", input: {} }))?.block,
 		).not.toBe(true);
@@ -4399,17 +4366,164 @@ describe("plugin settings", () => {
 				maxParallelPerKey: -1,
 				patrolIntervalMs: 1000,
 				boardCompactTokens: 0,
-				readOnlyTools: 42,
 			},
 		});
 		await enter(host);
 		const board = details<BoardDetails>(await ok(host, "board", {}));
 		expect(board.autonomy).toBe("autopilot");
-		for (const key of ["autonomy", "defaultTier", "maxParallelPerKey", "patrolIntervalMs", "boardCompactTokens", "readOnlyTools"]) {
+		for (const key of ["autonomy", "defaultTier", "maxParallelPerKey", "patrolIntervalMs", "boardCompactTokens"]) {
 			expect(host.warnings.join("\n")).toContain(key);
 		}
 		await setContract(host);
 		expect(host.intervalCount()).toBe(2);
+	});
+
+	test("the plugin manifest exposes the same 29 settings as help", () => {
+		const manifest = JSON.parse(readFileSync("package.json", "utf8")) as {
+			omp?: { settings?: Record<string, unknown> };
+		};
+		const settings = manifest.omp?.settings ?? {};
+		expect(Object.keys(settings)).toHaveLength(29);
+		expect(Object.keys(settings).sort()).toEqual(Object.keys(CONFIG_HELP).sort());
+		expect(settings).not.toHaveProperty("readOnlyTools");
+	});
+});
+
+describe("config view", () => {
+	test("lists only differing keys alphabetically with their winning layer and persistence guidance", async () => {
+		const host = await makeHost({
+			pluginSettings: { boardSnapshot: true, staleAfterMs: 900000 },
+			config: { artifactRoot: "work", patrolIntervalMs: 300000 },
+		});
+
+		await host.runCommand("ariadne", "config");
+
+		expect(host.sentMessages).toHaveLength(1);
+		const message = host.sentMessages[0]!;
+		expect(message.customType).toBe("ariadne.config");
+		expect(message.display).toBe(true);
+		const content = message.content;
+		expect(content.split("\n").slice(0, 4)).toEqual([
+			"  artifactRoot=work — ARIADNE_CONFIG",
+			"  boardSnapshot=true — plugin settings",
+			"  patrolIntervalMs=300000 — ARIADNE_CONFIG",
+			"  staleAfterMs=900000 — plugin settings",
+		]);
+		expect(content).not.toContain("autonomy=autopilot");
+		expect(content).toContain("/settings → Extensions");
+		expect(content).toContain("omp plugin config delete ariadne <key>");
+		expect(content).toContain("ARIADNE_CONFIG is a one-process override");
+		expect(content).toContain("applies to the next session");
+		expect(content).toContain("after a reset, it does not apply for the rest of this session");
+		expect(host.notifications).toHaveLength(0);
+		expect(host.entries).toHaveLength(0);
+	});
+
+	test("prints one all-defaults line when an invalid stored value falls back", async () => {
+		const host = await makeHost({ pluginSettings: { patrolIntervalMs: 1000, defaultTier: "slow" } });
+
+		await host.runCommand("ariadne", "config");
+
+		const content = host.sentMessages[0]!.content;
+		expect(content.split("\n")[0]).toBe("  All settings are at their built-in defaults.");
+		expect(content).not.toContain("patrolIntervalMs=");
+		expect(content).not.toContain("defaultTier=");
+		expect(host.warnings.join("\n")).toContain("patrolIntervalMs");
+	});
+});
+
+describe("config reset", () => {
+	test("resets the session while off, ignores stored and environment layers, and warns it is session-only", async () => {
+		const host = await makeHost({
+			pluginSettings: { artifactRoot: "stored-root", boardSnapshot: true },
+			config: { artifactRoot: "env-root", patrolIntervalMs: 300000 },
+		});
+
+		await host.runCommand("ariadne", "config reset");
+
+		expect(host.entries).toHaveLength(0);
+		expect(host.notifications).toHaveLength(1);
+		const warning = host.notifications[0]!;
+		expect(warning.level).toBe("warning");
+		expect(warning.text).toContain("session-only");
+		expect(warning.text).toContain("stored plugin settings");
+		expect(warning.text).toContain("ARIADNE_CONFIG");
+		expect(warning.text).toContain("apply again next session");
+		expect(host.status.has("ariadne")).toBe(false);
+		expect(host.widgets.has("ariadne")).toBe(false);
+
+		await host.runCommand("ariadne", "config");
+		expect(host.sentMessages[0]!.content).toContain("All settings are at their built-in defaults.");
+
+		await enter(host);
+		await setContract(host);
+		await host.runCommand("ariadne", "export board");
+		expect(host.fs.list("stored-root")).toEqual([]);
+		expect(host.fs.list("env-root")).toEqual([]);
+		expect(host.fs.list(".omp/ariadne").length).toBeGreaterThan(0);
+	});
+
+	test("preserves the recorded Autonomy and re-renders the live widget", async () => {
+		const host = await makeHost({
+			pluginSettings: { autonomy: "chair", staleAfterMs: 1000 },
+		});
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+
+		host.advance(1500);
+		await host.tick();
+		expect((host.widgets.get("ariadne") ?? []).join("\n")).toContain("b1 · open stale");
+
+		const entriesBefore = host.entries.length;
+		await host.runCommand("ariadne", "config reset");
+
+		expect(host.entries.length).toBe(entriesBefore);
+		expect((host.widgets.get("ariadne") ?? []).join("\n")).not.toContain("stale");
+		expect(host.status.get("ariadne")).toContain("ARIADNE ·");
+		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("chair");
+
+		host.setConfirm(false);
+		const denied = await host.fire("tool_call", {
+			agent: MAIN,
+			toolName: "contract",
+			input: {},
+		});
+		expect(denied).toEqual({ block: true, reason: "CHAIR_DENIED: the chair declined the contract." });
+		expect(host.confirmMessages).toContain("Ariadne: approve this contract?");
+	});
+
+	test("leaves running patrol and reclaim timers in place", async () => {
+		const host = await makeHost({
+			config: { patrolIntervalMs: 300000, staleAfterMs: 1000, autoReclaim: true },
+		});
+		await enter(host);
+		await setContract(host);
+		expect(host.intervalCount()).toBe(3);
+
+		await host.runCommand("ariadne", "config reset");
+
+		expect(host.intervalCount()).toBe(3);
+	});
+
+	test("re-entering an unstarted session after reset uses the built-in Autonomy", async () => {
+		const host = await makeHost({ pluginSettings: { autonomy: "chair" } });
+
+		await host.runCommand("ariadne", "config reset");
+		await enter(host);
+
+		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("autopilot");
+	});
+
+	test("a new Campaign after reset seeds the built-in Autonomy", async () => {
+		const host = await makeHost({ pluginSettings: { autonomy: "chair" } });
+		await enter(host);
+		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("chair");
+
+		await host.runCommand("ariadne", "config reset");
+		await host.runCommand("ariadne", "new");
+
+		expect(details<BoardDetails>(await ok(host, "board", {})).autonomy).toBe("autopilot");
 	});
 });
 

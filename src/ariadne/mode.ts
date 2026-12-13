@@ -2,13 +2,13 @@ import { artifactDirectory, artifactRootPath, writeArtifactAtomically } from "./
 import { renderDirectorPrompt } from "./brief";
 import type { Campaign } from "./campaign";
 import { completeAriadneArguments } from "./completion";
-import { authorizationPromptOptions, type Autonomy } from "./config";
+import { authorizationPromptOptions, DEFAULT_CONFIG, type Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
 import { decideToolCall } from "./guard";
-import { renderHelp } from "./help";
+import { renderConfigView, renderHelp } from "./help";
 import type { AgentLiveness, AriadneHost, CommandContext, ToolCallContext } from "./host";
-import { isLive, newClaim, renewClaim, type Branch, type ContractDraft, type Override } from "./ledger";
+import { isLive, newClaim, renewClaim, type Branch, type ContractDraft } from "./ledger";
 import { reclaimStale } from "./reclaim";
 import { normalizeSettledTaskResult } from "./task-result";
 import { hasReportDraftSource, parseReportDraft } from "./report-draft";
@@ -99,7 +99,6 @@ function createManagedInterval(
 }
 
 export function registerMode(host: AriadneHost, campaign: Campaign, tools: RegisteredTools): void {
-	const config = campaign.config();
 	const mainCall = (): ToolCallContext => ({ agent: host.getAgentIdentity() });
 	const patrol = createPatrol(host, campaign);
 
@@ -128,8 +127,6 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		const ordered = Object.values(state.branches).sort(
 			(a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
 		);
-		const liveActivity =
-			ordered.map(branch => formatBranchActivity(branch, agents, now)).find(text => text !== "") ?? "";
 		const attention =
 			state.notes.some(note => note.text.includes("CHAIR_ATTENTION")) ||
 			state.chairNote?.includes("CHAIR_ATTENTION") === true
@@ -137,7 +134,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				: "";
 		host.ui.setStatus(
 			"ariadne",
-			`ARIADNE · ${coverage.counts.covered}/${coverage.counts.required} covered · owned ${coverage.counts.owned} · running ${coverage.counts.running} · ${coverage.counts.orphaned} orphaned · ${coverage.counts.quiet} quiet${liveActivity}${attention}`,
+			`ARIADNE · ${coverage.counts.covered}/${coverage.counts.required} covered · owned ${coverage.counts.owned} · running ${coverage.counts.running} · ${coverage.counts.orphaned} orphaned · ${coverage.counts.quiet} quiet${attention}`,
 		);
 		const branches = ordered.slice(0, 10);
 		if (branches.length === 0) {
@@ -146,14 +143,11 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		}
 		host.ui.setWidget(
 			"ariadne",
-			[
-				`${coverage.counts.covered}/${coverage.counts.required} covered · owned ${coverage.counts.owned} · running ${coverage.counts.running}`,
-				...branches.map(branch => {
-					const last = branch.attempts[branch.attempts.length - 1];
-					const stale = isStale(branch, now, config.staleAfterMs) ? " stale" : "";
-					return `${branch.id} · ${branch.status}${stale} · ${branch.covers} · ${formatAge(now - branch.updatedAt)} · review=${last?.review ?? "none"}${formatBranchActivity(branch, agents, now)}`;
-				}),
-			],
+			branches.map(branch => {
+				const last = branch.attempts[branch.attempts.length - 1];
+				const stale = isStale(branch, now, campaign.config().staleAfterMs) ? " stale" : "";
+				return `${branch.id} · ${branch.status}${stale} · ${branch.covers} · ${formatAge(now - branch.updatedAt)} · review=${last?.review ?? "none"}${formatBranchActivity(branch, agents, now)}`;
+			}),
 		);
 	}
 
@@ -177,6 +171,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	});
 
 	function syncReclaimTimer(): void {
+		const config = campaign.config();
 		reclaimTimer.sync(config.autoReclaim && config.staleAfterMs !== undefined && campaign.state().mode);
 	}
 
@@ -208,7 +203,8 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			);
 			return;
 		}
-		let seeded = autonomy ?? state.autonomy;
+		const recorded = state.campaignId !== "";
+		let seeded = autonomy ?? (recorded ? state.autonomy : campaign.config().autonomy);
 		if (seeded === "observer" && state.contract === undefined) {
 			seeded = "autopilot";
 			host.ui.notify(
@@ -240,6 +236,23 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		await deactivateTools();
 		campaign.append({ type: "mode", mode: false, autonomy: state.autonomy });
 		host.ui.notify(reason ?? "Ariadne off. Workers remain alive.", "info");
+	}
+
+	function runConfig(): void {
+		host.sendMessage({
+			customType: "ariadne.config",
+			content: renderConfigView(campaign.config(), campaign.sources()),
+			display: true,
+		});
+	}
+
+	function runConfigReset(): void {
+		campaign.swapConfiguration({ config: { ...DEFAULT_CONFIG }, sources: {} });
+		syncUi();
+		host.ui.notify(
+			"Ariadne: configuration reset to built-in defaults. This reset is session-only: stored plugin settings and ARIADNE_CONFIG are unchanged and apply again next session.",
+			"warning",
+		);
 	}
 
 	async function runBoard(overlay = false): Promise<void> {
@@ -476,7 +489,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		let template: ContractDraft | undefined;
 		if (templateName !== undefined) {
 			try {
-				template = await loadTemplate(host, config, templateName);
+				template = await loadTemplate(host, campaign.config(), templateName);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				host.ui.notify(`Ariadne: ${message}`, "error");
@@ -504,36 +517,8 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		if (result.isError) host.ui.notify(result.content, "error");
 	}
 
-	async function runOverride(value: string): Promise<void> {
-		if (!campaign.state().mode) {
-			host.ui.notify("Ariadne is not active.", "warning");
-			return;
-		}
-		const action = value.trim();
-		if (action === "") {
-			host.ui.notify("Usage: /ariadne override <action>", "warning");
-			return;
-		}
-		const override: Override = { id: host.newId(), action, at: host.now() };
-		campaign.append({ type: "override", override });
-		host.ui.notify(`One-shot override armed for ${action}.`, "info");
-	}
-
-	function applyConsumeOverride(override: Override, action: string): void {
-		campaign.append({ type: "override", override });
-		campaign.append({
-			type: "note",
-			note: {
-				at: host.now(),
-				kind: "override-used",
-				text: `${action} allowed by chair override.`,
-				author: "director",
-			},
-		});
-	}
-
 	function templateNames(): readonly string[] {
-		const root = artifactRootPath(config.artifactRoot, "templates");
+		const root = artifactRootPath(campaign.config().artifactRoot, "templates");
 		return host.fs
 			.list(root)
 			.filter(path => path.startsWith(`${root}/`) && path.endsWith(".json"))
@@ -543,7 +528,19 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	host.registerCommand("ariadne", "Enter or leave the Ariadne campaign mode; run /ariadne help for commands, tools, settings, and artifacts.", async (args, ctx) => {
 		const trimmed = args.trim();
 		if (trimmed === "help") {
-			host.sendMessage({ customType: "ariadne.help", content: renderHelp(config), display: true });
+			host.sendMessage({ customType: "ariadne.help", content: renderHelp(campaign.config()), display: true });
+			return;
+		}
+		if (trimmed === "config") {
+			runConfig();
+			return;
+		}
+		if (trimmed === "config reset") {
+			runConfigReset();
+			return;
+		}
+		if (trimmed.startsWith("config ")) {
+			host.ui.notify("Usage: /ariadne config [reset]", "warning");
 			return;
 		}
 		if (trimmed === "") {
@@ -601,16 +598,13 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			await runDone(trimmed.slice("done".length).trim());
 			return;
 		}
-		if (trimmed.startsWith("override ")) {
-			await runOverride(trimmed.slice("override ".length));
-			return;
-		}
 		await enter(trimmed);
 	}, args => completeAriadneArguments(args, campaign.state(), templateNames));
 
 	host.on("before_agent_start", event => {
 		if (event.agent.kind !== "main" || event.reason !== "prompt") return undefined;
 		if (!campaign.state().mode) return undefined;
+		const config = campaign.config();
 		return {
 			systemPrompt: [
 				...event.systemPrompt,
@@ -625,32 +619,20 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	host.on("tool_call", async event => {
 		const state = campaign.state();
 		if (!state.mode || event.agent.kind !== "main") return undefined;
+		const config = campaign.config();
 		const { toolName, input } = event;
 		const decision = decideToolCall({
 			autonomy: state.autonomy,
 			toolName,
 			input,
-			approval: host.getToolApproval(toolName),
-			lspReadOnlyActions: host.lspReadOnlyActions,
-			readOnlyTools: config.readOnlyTools,
 			isolationPreset: config.isolationPreset,
 			branches: Object.values(state.branches),
-			overrides: state.overrides,
-			now: host.now(),
 		});
 		if (decision.confirmContract) {
 			const approved = await host.ui.confirm("Ariadne: approve this contract?");
 			if (!approved) return { block: true, reason: "CHAIR_DENIED: the chair declined the contract." };
 		}
-		switch (decision.outcome.kind) {
-			case "block":
-				return { block: true, reason: decision.outcome.reason };
-			case "consume-override":
-				applyConsumeOverride(decision.outcome.override, decision.outcome.action);
-				return undefined;
-			case "allow":
-				return undefined;
-		}
+		return decision.outcome.kind === "block" ? { block: true, reason: decision.outcome.reason } : undefined;
 	});
 
 	host.on("tool_result", event => {
@@ -695,6 +677,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			const patchPath = settled.patchPath ?? branch.spawn?.patchPath;
 			const branchName = settled.branchName ?? branch.spawn?.branchName;
 			const now = host.now();
+			const config = campaign.config();
 			const draftSource = { structuredOutput: settled.structuredOutput };
 			const draft = parseReportDraft({ ...draftSource, at: now });
 			if (draft === undefined && hasReportDraftSource(draftSource)) {
@@ -737,6 +720,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		const branch = matchTaskBranch(Object.values(state.branches), event.agent.name, event.agent.id);
 		if (branch === undefined || branch.spawn !== undefined) return;
 		const now = host.now();
+		const config = campaign.config();
 		const claim =
 			branch.claim === undefined
 				? newClaim(host.newId(), now, config.staleAfterMs, event.agent.id)
@@ -793,7 +777,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		}
 	});
 	host.on("session_compacting", async event => {
-		if (event.agent.kind !== "main" || !campaign.state().mode || !config.compactionDigest) return undefined;
+		if (event.agent.kind !== "main" || !campaign.state().mode || !campaign.config().compactionDigest) return undefined;
 		const result = await tools.execute("board", { detail: "compact" }, mainCall());
 		return result.isError ? undefined : { context: [result.content] };
 	});

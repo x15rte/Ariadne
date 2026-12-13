@@ -1,5 +1,11 @@
 import { ARIADNE_TOOL_NAMES, TOOL_CATALOG } from "./catalog";
-import { DEFAULT_CONFIG, type AriadneConfig, type Autonomy } from "./config";
+import {
+	DEFAULT_CONFIG,
+	type AriadneConfig,
+	type Autonomy,
+	type ConfigSource,
+	type ConfigSources,
+} from "./config";
 
 interface CommandHelp {
 	usage: string;
@@ -23,6 +29,16 @@ const COMMANDS: readonly CommandHelp[] = [
 	},
 	{ usage: "/ariadne help", description: "Show this reference, whether Ariadne is on or off." },
 	{
+		usage: "/ariadne config",
+		description:
+			"Show settings that differ from their built-in defaults, with the winning layer and how to clear a stored key.",
+	},
+	{
+		usage: "/ariadne config reset",
+		description:
+			"Restore built-in defaults for this session only; stored settings and ARIADNE_CONFIG are untouched.",
+	},
+	{
 		usage: "/ariadne board [overlay]",
 		description: "Render the campaign digest; overlay opens the read-only view when available.",
 	},
@@ -45,10 +61,6 @@ const COMMANDS: readonly CommandHelp[] = [
 	{
 		usage: "/ariadne autonomy <chair|autopilot|observer> [directive]",
 		description: "Set the Autonomy preset, entering Ariadne with it when Ariadne is off.",
-	},
-	{
-		usage: "/ariadne override <action>",
-		description: "Arm a one-shot chair override for a worker-reserved tool action.",
 	},
 	{ usage: "/ariadne off", description: "Leave Ariadne; workers stay alive." },
 ];
@@ -106,10 +118,6 @@ export const CONFIG_HELP: Record<keyof AriadneConfig, ConfigHelpEntry> = {
 		description: "Named host isolation preset for task dispatch.",
 		special: "name, or empty = unset",
 	},
-	readOnlyTools: {
-		description: "Tool allowlist usable without approval metadata.",
-		special: "comma-separated; empty = none",
-	},
 	maxParallelPerKey: {
 		description:
 			"Global hard cap on active Intents per coverage key. The key's parallel applies when this is 0; the smaller value applies when both are set; this value applies when the key omits it.",
@@ -126,6 +134,30 @@ export const CONFIG_HELP: Record<keyof AriadneConfig, ConfigHelpEntry> = {
 		special: "0 = unset",
 	},
 };
+
+const CONFIG_SOURCE_LABELS: Record<ConfigSource, string> = {
+	env: "ARIADNE_CONFIG",
+	plugin: "plugin settings",
+	default: "built-in default",
+};
+
+export function renderConfigView(config: AriadneConfig, sources: ConfigSources): string {
+	const keys = (Object.keys(CONFIG_HELP) as (keyof AriadneConfig)[]).sort();
+	const rows = keys
+		.filter(key => config[key] !== DEFAULT_CONFIG[key])
+		.map(key => {
+			const layer = sources[key] ?? "default";
+			return `  ${key}=${String(config[key])} — ${CONFIG_SOURCE_LABELS[layer]}`;
+		});
+	if (rows.length === 0) rows.push("  All settings are at their built-in defaults.");
+	return [
+		...rows,
+		"",
+		"Persist settings on /settings → Extensions. Clear one stored key with:",
+		"  omp plugin config delete ariadne <key>",
+		"ARIADNE_CONFIG is a one-process override that applies to the next session; after a reset, it does not apply for the rest of this session.",
+	].join("\n");
+}
 
 function firstSentence(text: string): string {
 	const match = /^(.*?[.!?])(?:\s|$)/.exec(text.trim());
@@ -145,6 +177,10 @@ export function renderHelp(config: AriadneConfig): string {
 		"Autonomy",
 		...AUTONOMY.map(item => `  ${item.value} — ${item.description}`),
 		"  chair and autopilot differ only in whether a Contract change waits for confirmation; observer is the participation axis.",
+		"",
+		"Policy",
+		"  Tool discipline is prompt-level: the Director inspects read-only and asks the chair before execution or file edits; the transcript is the audit surface.",
+		"  The guard hard-blocks only observer exclusions, isolated dispatch without a live Branch under the configured isolation preset, and an unconfirmed Contract under chair Autonomy.",
 		"",
 		"Notices",
 		"  CHAIR_ATTENTION — advisory. Reports an unchanged recovery round and backs off for four patrol intervals; it does not stop Workers or gate the Seal.",

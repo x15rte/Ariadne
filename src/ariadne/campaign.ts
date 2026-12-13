@@ -1,4 +1,4 @@
-import type { AriadneConfig } from "./config";
+import type { AriadneConfig, ConfigSources, ResolvedConfiguration } from "./config";
 import type { AriadneHost } from "./host";
 import {
 	apply,
@@ -14,13 +14,17 @@ import {
 export interface Campaign {
 	state(): AriadneState;
 	config(): AriadneConfig;
+	sources(): ConfigSources;
+	/** Replace the session-effective configuration without touching campaign state. */
+	swapConfiguration(configuration: ResolvedConfiguration): void;
 	append(input: AriadneEventInput): AriadneState;
 	replay(): AriadneState;
 	reset(): AriadneState;
 	subscribe(listener: (state: AriadneState) => void): () => void;
 }
 
-export function createCampaign(host: AriadneHost, config: AriadneConfig): Campaign {
+export function createCampaign(host: AriadneHost, initial: ResolvedConfiguration): Campaign {
+	let resolved = initial;
 	let current: AriadneState | undefined;
 	const listeners = new Set<(state: AriadneState) => void>();
 
@@ -29,7 +33,7 @@ export function createCampaign(host: AriadneHost, config: AriadneConfig): Campai
 			campaignId: "",
 			sessionId: host.getSessionId(),
 			directorAgentId: host.getAgentIdentity().id,
-			autonomy: config.autonomy,
+			autonomy: resolved.config.autonomy,
 			now: host.now(),
 		});
 		return current;
@@ -47,7 +51,11 @@ export function createCampaign(host: AriadneHost, config: AriadneConfig): Campai
 
 	return {
 		state: readState,
-		config: () => config,
+		config: () => resolved.config,
+		sources: () => resolved.sources,
+		swapConfiguration(configuration) {
+			resolved = configuration;
+		},
 		append(input) {
 			const state = readState();
 			const campaignId = state.campaignId === "" ? host.newId() : state.campaignId;
@@ -71,7 +79,7 @@ export function createCampaign(host: AriadneHost, config: AriadneConfig): Campai
 			const result = replayEvents(host.getBranch(), {
 				sessionId: host.getSessionId(),
 				directorAgentId: identity.kind === "main" ? identity.id : "",
-				autonomy: config.autonomy,
+				autonomy: resolved.config.autonomy,
 				now: host.now(),
 				agents: host.agents.list(),
 			});
@@ -84,7 +92,7 @@ export function createCampaign(host: AriadneHost, config: AriadneConfig): Campai
 					campaignId: "",
 					sessionId: host.getSessionId(),
 					directorAgentId: identity.id,
-					autonomy: config.autonomy,
+					autonomy: resolved.config.autonomy,
 					now: host.now(),
 				}),
 			);

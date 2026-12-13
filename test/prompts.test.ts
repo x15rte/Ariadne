@@ -200,6 +200,12 @@ describe("director and worker prompt contracts", () => {
 		expect(first).toContain("Rules of engagement");
 		expect(first).toContain("authorization decision");
 		expect(first).toMatch(/policy refusal/i);
+		expect(first).toContain("Your surface is directing");
+		expect(first).toContain("Execution and file edits need the chair's go-ahead");
+		expect(first).toContain("A chair-granted action (\"do it yourself\") is a one-off");
+		expect(first).toContain("Unclassified tools (MCP, custom, computer, debug, github) are read-only for you");
+		expect(first).not.toContain("policy guard");
+		expect(first).not.toContain("/ariadne override");
 		expect(first.indexOf("<ariadne-authorization>")).toBeLessThan(first.indexOf("Your loop:"));
 		const disabled = renderDirectorPrompt(names, { authorization: false });
 		expect(disabled).not.toContain("<ariadne-authorization>");

@@ -152,14 +152,15 @@ describe("host seam activity and idle", () => {
 		await linkWorker(host, "b1");
 
 		const widget = (host.widgets.get("ariadne") ?? []).join("\n");
-		expect(widget).toContain("b1");
+		expect(widget).toMatch(/^b1 · running/m);
+		expect(widget).not.toContain("covered · owned");
 		expect(widget).toContain("last=12s");
 		expect(widget).toContain("activity=reading src/app.ts");
 
 		const status = host.status.get("ariadne") ?? "";
 		expect(status).toContain("0/1 covered");
-		expect(status).toContain("last=12s");
-		expect(status).toContain("activity=reading src/app.ts");
+		expect(status).not.toContain("last=");
+		expect(status).not.toContain("activity=");
 	});
 });
 
@@ -201,7 +202,7 @@ describe("live status refresh", () => {
 		await host.tick();
 
 		expect(statusOf(host)).toContain("running 1");
-		expect(statusOf(host)).toContain("last=5s");
+		expect(statusOf(host)).not.toContain("last=");
 		expect(widgetOf(host)).toContain("last=5s");
 		expect(host.branchEntries.length).toBe(entries);
 		expect(host.sentUserMessages.length).toBe(messages);

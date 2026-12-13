@@ -78,17 +78,6 @@ export class FakeHost implements AriadneHost {
 	readonly confirmMessages: string[] = [];
 	readonly overlayContents: string[] = [];
 	readonly schema = fakeSchema;
-	readonly lspReadOnlyActions = new Set([
-		"diagnostics",
-		"definition",
-		"type_definition",
-		"implementation",
-		"references",
-		"hover",
-		"symbols",
-		"status",
-		"capabilities",
-	]);
 
 	config: Partial<AriadneConfig>;
 	pluginSettings: Record<string, unknown> = {};
@@ -257,10 +246,6 @@ export class FakeHost implements AriadneHost {
 
 	getAllTools(): string[] {
 		return [...this.#allTools];
-	}
-
-	getToolApproval(name: string): "read" | "write" | "exec" | undefined {
-		return this.tools.get(name)?.approval;
 	}
 
 	getActiveTools(): string[] {

@@ -297,7 +297,6 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 	let lastContext: OmpExtensionContext | undefined;
 	let tokenizer: Tokenizer | undefined;
 	let tokenizerModel: OmpModel | undefined;
-	const approvals = new Map<string, "read" | "write" | "exec">();
 
 	const currentCwd = (): string => lastContext?.cwd ?? process.cwd();
 
@@ -395,7 +394,6 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		},
 		registerTool(tool) {
 			const approval = tool.approval ?? "read";
-			approvals.set(tool.name, approval);
 			pi.registerTool({
 				name: tool.name,
 				label: tool.name,
@@ -420,9 +418,6 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		},
 		getAllTools() {
 			return pi.getAllTools().map((tool) => tool.name);
-		},
-		getToolApproval(name) {
-			return approvals.get(name);
 		},
 		getActiveTools() {
 			return pi.getActiveTools();
@@ -633,7 +628,6 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 			}
 			return tokenizer.countTokens(text);
 		},
-		lspReadOnlyActions: pi.pi.LSP_READONLY_ACTIONS ?? new Set<string>(),
 		now() {
 			return Date.now();
 		},

@@ -61,6 +61,8 @@ reference on or off a Campaign.
 | --- | --- |
 | `/ariadne [<goal>]` | Enter Ariadne; the optional goal becomes the Director's opening directive. |
 | `/ariadne help` | Print the reference — commands, Autonomy values, tools, settings, artifacts. |
+| `/ariadne config` | List settings that differ from their built-in defaults, with the winning layer and the command that clears a stored key. |
+| `/ariadne config reset` | Restore built-in defaults for the rest of this session; stored settings and `ARIADNE_CONFIG` are untouched. |
 | `/ariadne board [overlay]` | Campaign digest: coverage, both frontiers, branch states, observed items, decisions, blockers; `overlay` opens the read-only TUI. |
 | `/ariadne retro` | Attempts by key with angle, model, outcome, and review. |
 | `/ariadne export board\|retro\|seal` | Write Markdown and JSON under the Campaign's `exports` directory; `seal` needs a receipt. |
@@ -70,7 +72,6 @@ reference on or off a Campaign.
 | `/ariadne done [note]` | Run the Seal and post the report; the note is journaled. |
 | `/ariadne new [--template <name>]` | New session and Campaign, optionally from a contract template. |
 | `/ariadne autonomy <chair\|autopilot\|observer> [directive]` | Set the Autonomy preset, entering Ariadne with it when off. |
-| `/ariadne override <action>` | Arm a one-shot chair override for one worker-reserved action. |
 | `/ariadne off` | Leave Ariadne; workers stay alive. |
 
 ## Autonomy
@@ -116,8 +117,23 @@ stripped of the block's delimiters, and carried in full.
 
 The block cannot override a provider's cyber classifiers. When a provider blocks
 a request at the account or API layer, Ariadne records the result as Blocked with
-the provider's message. The block does not change the policy guard's tool
-permissions.
+the provider's message. The block does not change the prompt-level tool
+discipline or the guard's three invariants.
+
+## Tool discipline
+
+Tool discipline is prompt-level. The Director's surface is read-only inspection
+(`read`, `grep`, `glob`, `find`, `ast_grep`, `web_search`, read-only `lsp`), the
+campaign tools, `task`, `wait`, `todo`, the worker channel, and `out://` for
+reports. Execution and file edits need the chair's go-ahead; a chair-granted
+action is a one-off. Unclassified MCP, custom, computer, debug, and github tools
+are read-only unless the chair says otherwise. The transcript is the audit
+surface: the guard writes no tool-policing record.
+
+The policy guard keeps only the invariants a prompt cannot guarantee: observer
+Autonomy reports only and cannot steer or kill; an isolated `task` requires a
+live Branch opened under the configured isolation preset; and `chair` Autonomy
+confirms the Contract.
 
 ## Campaign tools
 
@@ -179,9 +195,8 @@ and it writes no Intent, Branch, or Attempt.
   assertions with expected and observed exit code, stdout, and stderr. `verify`
   reads recorded observations only, and command evidence adds context; a covered
   claim needs a hashed path or manifest.
-- Director inspection is read-only: `bash` and write tools stay blocked, and
-  `/ariadne override <action>` arms a single scoped call. Add a read-only MCP
-  tool to `readOnlyTools` to expose it directly.
+- Director inspection is prompt-level read-only: read and analysis tools are
+  open, and execution or file edits ask the chair first (see Tool discipline).
 
 ## Configuration
 
@@ -190,6 +205,12 @@ the plugin's configuration; `ARIADNE_CONFIG` is a JSON object that overrides the
 page for one process. Settings are read once at session start, so a change applies
 to the next session.
 
+`/ariadne config` lists every key whose effective value differs from its built-in
+default with the winning layer. To clear a stored key, run
+`omp plugin config delete ariadne <key>`. `/ariadne config reset` restores the
+built-in defaults for the rest of this session without changing stored plugin
+settings or `ARIADNE_CONFIG`; both apply again next session.
+
 ```sh
 # One-process override, not persistence.
 ARIADNE_CONFIG='{"maxParallelPerKey":3,"patrolIntervalMs":300000,"staleAfterMs":900000}' \
@@ -197,7 +218,7 @@ ARIADNE_CONFIG='{"maxParallelPerKey":3,"patrolIntervalMs":300000,"staleAfterMs":
 ```
 
 - **Autonomy and models**: `autonomy` (`autopilot`), `defaultTier` (`unset`,
-  `fast`, `good`), `isolationPreset`, `readOnlyTools` (comma-separated allowlist)
+  `fast`, `good`), `isolationPreset`
 - **Authorization**: `authorization` (`true`), `authorizationStatement` (unset;
   replaces the premise)
 - **Work limits**: `maxParallelPerKey` (`0`; global hard cap on active Intents

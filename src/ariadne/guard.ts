@@ -1,34 +1,15 @@
 import { ARIADNE_TOOL_NAMES, TOOL_CATALOG } from "./catalog";
 import type { Autonomy } from "./config";
-import { isLive, type Branch, type Override } from "./ledger";
+import { isLive, type Branch } from "./ledger";
 
-const BLOCKED_TOOLS: Record<string, true> = {
-	bash: true,
-	edit: true,
-	eval: true,
-	browser: true,
-	ast_edit: true,
-};
 const OBSERVER_BLOCKED_TOOLS: Record<string, true> = { task: true };
 for (const name of ARIADNE_TOOL_NAMES) {
 	if (TOOL_CATALOG[name].observerBlocked) OBSERVER_BLOCKED_TOOLS[name] = true;
 }
-const READ_SAFE_TOOLS: Record<string, true> = {
-	read: true,
-	grep: true,
-	glob: true,
-	find: true,
-	web_search: true,
-};
 
 function writeTarget(input: Record<string, unknown>): string {
 	const value = input["path"];
 	return typeof value === "string" ? value : "";
-}
-
-function isAllowedWrite(target: string): boolean {
-	if (target.startsWith("agent://") || target.startsWith("out://")) return true;
-	return /^proc:\/\/[^/]+\/kill\/?$/.test(target);
 }
 
 function taskIsIsolated(input: Record<string, unknown>): boolean {
@@ -51,18 +32,9 @@ function taskNames(input: Record<string, unknown>): string[] {
 	return names;
 }
 
-function actionName(toolName: string, input: Record<string, unknown>): string {
-	if (toolName === "lsp") {
-		const action = input["action"];
-		return `lsp:${typeof action === "string" ? action : ""}`;
-	}
-	return toolName;
-}
-
 export type GuardOutcome =
 	| { kind: "allow" }
-	| { kind: "block"; reason: string }
-	| { kind: "consume-override"; override: Override; action: string };
+	| { kind: "block"; reason: string };
 
 export interface GuardDecision {
 	confirmContract: boolean;
@@ -73,13 +45,8 @@ export interface GuardFacts {
 	autonomy: Autonomy;
 	toolName: string;
 	input: Record<string, unknown>;
-	approval: "read" | "write" | "exec" | undefined;
-	lspReadOnlyActions: ReadonlySet<string>;
-	readOnlyTools: readonly string[] | undefined;
 	isolationPreset: string | undefined;
 	branches: readonly Branch[];
-	overrides: readonly Override[];
-	now: number;
 }
 
 function block(reason: string): GuardDecision {
@@ -112,46 +79,8 @@ export function decideToolCall(facts: GuardFacts): GuardDecision {
 			);
 		}
 	}
-	const confirmContract = toolName === "contract" && autonomy === "chair";
-	const lspAction = typeof input["action"] === "string" ? input["action"] : "";
-	const approval = facts.approval;
-	const writeApproved = approval === "write" || approval === "exec";
-	const allowlisted = approval === undefined && facts.readOnlyTools?.includes(toolName) === true;
-	const readAllowed =
-		!writeApproved &&
-		(toolName === "task" ||
-			READ_SAFE_TOOLS[toolName] === true ||
-			approval === "read" ||
-			allowlisted);
-	const blocked =
-		BLOCKED_TOOLS[toolName] === true ||
-		(toolName === "lsp" && !facts.lspReadOnlyActions.has(lspAction)) ||
-		(toolName === "write" && !isAllowedWrite(target)) ||
-		(toolName !== "lsp" && toolName !== "write" && !readAllowed);
-	if (blocked) {
-		const label = actionName(toolName, input);
-		const match = facts.overrides.find(
-			item =>
-				item.consumedAt === undefined &&
-				(item.action.toLowerCase() === label.toLowerCase() ||
-					item.action.toLowerCase() === toolName.toLowerCase()),
-		);
-		if (match !== undefined) {
-			return {
-				confirmContract,
-				outcome: {
-					kind: "consume-override",
-					override: { ...match, consumedAt: facts.now },
-					action: label,
-				},
-			};
-		}
-		const reason = writeApproved
-			? `POLICY_BLOCKED: ${label} has ${approval} approval and is reserved for workers; the chair can use /ariadne override <action>.`
-			: BLOCKED_TOOLS[toolName] === true || toolName === "lsp" || toolName === "write"
-				? `POLICY_BLOCKED: ${label} is reserved for workers; the chair can use /ariadne override <action>.`
-				: `POLICY_BLOCKED: ${label} has no read approval; add it to readOnlyTools or use /ariadne override <action>.`;
-		return { confirmContract, outcome: { kind: "block", reason } };
-	}
-	return { confirmContract, outcome: { kind: "allow" } };
+	return {
+		confirmContract: toolName === "contract" && autonomy === "chair",
+		outcome: { kind: "allow" },
+	};
 }

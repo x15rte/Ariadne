@@ -50,6 +50,7 @@ describe("/ariadne argument completion", () => {
 
 		expect(values(complete(host, ""))).toEqual([
 			"help",
+			"config",
 			"board",
 			"retro",
 			"export",
@@ -59,9 +60,9 @@ describe("/ariadne argument completion", () => {
 			"done",
 			"new",
 			"autonomy",
-			"override",
 			"off",
 		]);
+		expect(complete(host, "override ")).toBeNull();
 		expect(values(complete(host, "bo"))).toEqual(["board"]);
 	});
 
@@ -70,18 +71,11 @@ describe("/ariadne argument completion", () => {
 
 		expect(values(complete(host, "board "))).toEqual(["overlay"]);
 		expect(values(complete(host, "board o"))).toEqual(["overlay"]);
+		expect(values(complete(host, "config "))).toEqual(["reset"]);
+		expect(values(complete(host, "config r"))).toEqual(["reset"]);
+		expect(complete(host, "config reset ")).toBeNull();
 		expect(values(complete(host, "export "))).toEqual(["board", "retro", "seal"]);
 		expect(values(complete(host, "autonomy "))).toEqual(["chair", "autopilot", "observer"]);
-		expect(values(complete(host, "override "))).toEqual([
-			"bash",
-			"edit",
-			"eval",
-			"browser",
-			"ast_edit",
-			"write",
-			"lsp",
-			"task",
-		]);
 	});
 
 	test("completes template names", async () => {

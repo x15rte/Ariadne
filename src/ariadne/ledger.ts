@@ -243,15 +243,7 @@ export interface Steer {
 	author: "human";
 }
 
-export interface Override {
-	id: string;
-	action: string;
-	at: number;
-	consumedAt?: number;
-}
-
 export type NoteKind =
-	| "override-used"
 	| "correction"
 	| "self-operation"
 	| "handoff"
@@ -312,7 +304,6 @@ export interface AriadneState {
 	observations: ObservedItem[];
 	hints: Hint[];
 	steers: Steer[];
-	overrides: Override[];
 	notes: Note[];
 	chairNote?: string;
 	lastReceipt?: SealReceipt;
@@ -381,11 +372,6 @@ export interface SteerEventInput {
 	steer: Steer;
 }
 
-export interface OverrideEventInput {
-	type: "override";
-	override: Override;
-}
-
 export interface NoteEventInput {
 	type: "note";
 	note: Note;
@@ -446,7 +432,6 @@ export type AriadneEventInput =
 	| VerifyEventInput
 	| HintEventInput
 	| SteerEventInput
-	| OverrideEventInput
 	| NoteEventInput
 	| ReceiptEventInput
 	| IntentEventInput
@@ -466,7 +451,6 @@ export type AriadneEvent =
 	| (VerifyEventInput & EventEnvelope)
 	| (HintEventInput & EventEnvelope)
 	| (SteerEventInput & EventEnvelope)
-	| (OverrideEventInput & EventEnvelope)
 	| (NoteEventInput & EventEnvelope)
 	| (ReceiptEventInput & EventEnvelope)
 	| (IntentEventInput & EventEnvelope)
@@ -509,7 +493,6 @@ export function initialState(input: InitialStateInput): AriadneState {
 		observations: [],
 		hints: [],
 		steers: [],
-		overrides: [],
 		notes: [],
 		seq: 0,
 		createdAt: input.now,
@@ -628,14 +611,6 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 			return { ...next, hints: [...state.hints, event.hint] };
 		case "steer":
 			return { ...next, steers: [...state.steers, event.steer] };
-		case "override": {
-			const index = state.overrides.findIndex(item => item.id === event.override.id);
-			const overrides =
-				index === -1
-					? [...state.overrides, event.override]
-					: state.overrides.map((item, i) => (i === index ? event.override : item));
-			return { ...next, overrides };
-		}
 		case "note":
 			return {
 				...next,
@@ -732,7 +707,6 @@ const EVENT_TYPES: Record<string, true> = {
 	verify: true,
 	hint: true,
 	steer: true,
-	override: true,
 	note: true,
 	receipt: true,
 	intent: true,

@@ -3,6 +3,7 @@ import { isLive, type AriadneState } from "./ledger";
 
 const SUBCOMMANDS = [
 	"help",
+	"config",
 	"board",
 	"retro",
 	"export",
@@ -12,13 +13,11 @@ const SUBCOMMANDS = [
 	"done",
 	"new",
 	"autonomy",
-	"override",
 	"off",
 ] as const;
 
 const EXPORT_SOURCES = ["board", "retro", "seal"] as const;
 const AUTONOMY_VALUES = ["chair", "autopilot", "observer"] as const;
-const OVERRIDE_ACTIONS = ["bash", "edit", "eval", "browser", "ast_edit", "write", "lsp", "task"] as const;
 
 /** Complete `/ariadne` arguments. The editor passes the text after the command name. */
 export function completeAriadneArguments(
@@ -39,6 +38,7 @@ export function completeAriadneArguments(
 	};
 
 	if (settled.length === 0) return pick(SUBCOMMANDS);
+	if (command === "config" && settled.length === 1) return pick(["reset"]);
 	if (command === "board" && settled.length === 1) return pick(["overlay"]);
 	if (command === "export" && settled.length === 1) return pick(EXPORT_SOURCES);
 	if (command === "autonomy" && settled.length === 1) return pick(AUTONOMY_VALUES);
@@ -46,6 +46,5 @@ export function completeAriadneArguments(
 	if (command === "tell" && settled.length === 1) {
 		return pick(Object.values(state.branches).filter(isLive).map(branch => branch.id));
 	}
-	if (command === "override" && settled.length === 1) return pick(OVERRIDE_ACTIONS);
 	return null;
 }

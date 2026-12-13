@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { decideToolCall, type GuardDecision, type GuardFacts } from "../src/ariadne/guard";
-import type { Branch, Override } from "../src/ariadne/ledger";
+import type { Branch } from "../src/ariadne/ledger";
 
 function branch(overrides: Partial<Branch> = {}): Branch {
 	return {
@@ -22,19 +22,12 @@ function branch(overrides: Partial<Branch> = {}): Branch {
 	};
 }
 
-const LSP_READ_ONLY = new Set(["hover", "definition", "references"]);
-
 const FACTS: GuardFacts = {
 	autonomy: "autopilot",
 	toolName: "read",
 	input: {},
-	approval: undefined,
-	lspReadOnlyActions: LSP_READ_ONLY,
-	readOnlyTools: undefined,
 	isolationPreset: undefined,
 	branches: [],
-	overrides: [],
-	now: 100,
 };
 
 function decide(overrides: Partial<GuardFacts>): GuardDecision {
@@ -57,7 +50,7 @@ describe("observer autonomy", () => {
 			"record_decision",
 			"task",
 		]) {
-			expect(decide({ autonomy: "observer", toolName, approval: "read" }).outcome).toEqual({
+			expect(decide({ autonomy: "observer", toolName }).outcome).toEqual({
 				kind: "block",
 				reason: "OBSERVER_BLOCKED: observer autonomy reports only.",
 			});
@@ -77,6 +70,9 @@ describe("observer autonomy", () => {
 		expect(decide({ autonomy: "observer", toolName: "write", input: { path: "out://report" } }).outcome).toEqual({
 			kind: "allow",
 		});
+		expect(decide({ autonomy: "observer", toolName: "write", input: { path: "notes.txt" } }).outcome).toEqual({
+			kind: "allow",
+		});
 		expect(decide({ autonomy: "observer", toolName: "read", input: {} }).outcome).toEqual({ kind: "allow" });
 	});
 });
@@ -91,7 +87,6 @@ describe("isolated task dispatch", () => {
 		const decision = decide({
 			toolName: "task",
 			input: { tasks: [{ name: "B1", isolated: true }] },
-			approval: "read",
 			isolationPreset: "worktree",
 			branches: [branch({ id: "b1", isolation: "worktree" })],
 		});
@@ -152,153 +147,53 @@ describe("isolated task dispatch", () => {
 
 describe("contract confirmation", () => {
 	test("asks the chair before a contract call and leaves the guard unblocked", () => {
-		const decision = decide({ autonomy: "chair", toolName: "contract", approval: "read" });
+		const decision = decide({ autonomy: "chair", toolName: "contract" });
 		expect(decision).toEqual({ confirmContract: true, outcome: { kind: "allow" } });
 	});
 
 	test("does not ask in autopilot or for other tools", () => {
-		expect(decide({ autonomy: "autopilot", toolName: "contract", approval: "read" }).confirmContract).toBe(false);
-		expect(decide({ autonomy: "chair", toolName: "board", approval: "read" }).confirmContract).toBe(false);
+		expect(decide({ autonomy: "autopilot", toolName: "contract" }).confirmContract).toBe(false);
+		expect(decide({ autonomy: "chair", toolName: "board" }).confirmContract).toBe(false);
 	});
 
 	test("observer blocks the contract before any confirmation", () => {
-		expect(decide({ autonomy: "observer", toolName: "contract", approval: "read" })).toEqual({
+		expect(decide({ autonomy: "observer", toolName: "contract" })).toEqual({
 			confirmContract: false,
 			outcome: { kind: "block", reason: "OBSERVER_BLOCKED: observer autonomy reports only." },
 		});
 	});
 });
 
-function blockedReason(overrides: Partial<GuardFacts>): string {
-	const decision = decide(overrides);
-	if (decision.outcome.kind !== "block") throw new Error(`expected a block, got ${decision.outcome.kind}`);
-	return decision.outcome.reason;
-}
-
-describe("approval ladder", () => {
-	test("allows read approval and blocks write and exec approval", () => {
-		expect(decide({ toolName: "analysis-read", approval: "read" }).outcome).toEqual({ kind: "allow" });
-		expect(blockedReason({ toolName: "analysis-write", approval: "write" })).toBe(
-			"POLICY_BLOCKED: analysis-write has write approval and is reserved for workers; the chair can use /ariadne override <action>.",
-		);
-		expect(blockedReason({ toolName: "analysis-exec", approval: "exec" })).toBe(
-			"POLICY_BLOCKED: analysis-exec has exec approval and is reserved for workers; the chair can use /ariadne override <action>.",
-		);
-		expect(blockedReason({ toolName: "read", approval: "write" })).toContain("has write approval");
-	});
-
-	test("blocks built-in execution tools regardless of approval", () => {
-		for (const toolName of ["bash", "edit", "eval", "browser", "ast_edit"]) {
-			expect(blockedReason({ toolName, approval: "read" })).toBe(
-				`POLICY_BLOCKED: ${toolName} is reserved for workers; the chair can use /ariadne override <action>.`,
-			);
+describe("prompt-level tool discipline", () => {
+	test("allows read-only, campaign, and unclassified tools", () => {
+		for (const toolName of [
+			"read",
+			"grep",
+			"glob",
+			"find",
+			"ast_grep",
+			"web_search",
+			"wait",
+			"todo",
+			"lsp",
+			"board",
+			"retro",
+			"report",
+			"mcp__server__tool",
+			"custom_tool",
+			"unknown_tool",
+		]) {
+			expect(decide({ toolName, input: { action: "hover" } }).outcome).toEqual({ kind: "allow" });
 		}
 	});
 
-	test("allows lsp read-only actions and blocks the rest", () => {
-		expect(decide({ toolName: "lsp", input: { action: "hover" } }).outcome).toEqual({ kind: "allow" });
-		expect(blockedReason({ toolName: "lsp", input: { action: "rename" } })).toBe(
-			"POLICY_BLOCKED: lsp:rename is reserved for workers; the chair can use /ariadne override <action>.",
-		);
-		expect(blockedReason({ toolName: "lsp", input: {} })).toBe(
-			"POLICY_BLOCKED: lsp: is reserved for workers; the chair can use /ariadne override <action>.",
-		);
-	});
-
-	test("allows only writes to agent, out, and kill targets", () => {
-		for (const path of ["agent://b1", "out://report", "proc://b1/kill", "proc://b1/kill/"]) {
+	test("allows execution and file edits", () => {
+		for (const toolName of ["bash", "edit", "eval", "browser", "ast_edit"]) {
+			expect(decide({ toolName, input: {} }).outcome).toEqual({ kind: "allow" });
+		}
+		expect(decide({ toolName: "lsp", input: { action: "rename" } }).outcome).toEqual({ kind: "allow" });
+		for (const path of ["notes.txt", "local://x", "out://report", "agent://b1", "proc://b1/kill"]) {
 			expect(decide({ toolName: "write", input: { path } }).outcome).toEqual({ kind: "allow" });
 		}
-		for (const path of ["notes.txt", "local://x", "vault://x", "file://x", "proc://b1/steer"]) {
-			expect(blockedReason({ toolName: "write", input: { path } })).toBe(
-				"POLICY_BLOCKED: write is reserved for workers; the chair can use /ariadne override <action>.",
-			);
-		}
-	});
-
-	test("allows read-safe tools and task without approval metadata", () => {
-		for (const toolName of ["read", "grep", "glob", "find", "web_search", "task"]) {
-			expect(decide({ toolName, input: {}, approval: undefined }).outcome).toEqual({ kind: "allow" });
-		}
-	});
-
-	test("blocks an unknown tool without read approval", () => {
-		expect(blockedReason({ toolName: "mcp__analysis__unknown", approval: undefined })).toBe(
-			"POLICY_BLOCKED: mcp__analysis__unknown has no read approval; add it to readOnlyTools or use /ariadne override <action>.",
-		);
-	});
-
-	test("admits an allowlisted tool without approval metadata only", () => {
-		expect(
-			decide({
-				toolName: "mcp__analysis__inspect",
-				approval: undefined,
-				readOnlyTools: ["mcp__analysis__inspect"],
-			}).outcome,
-		).toEqual({ kind: "allow" });
-		expect(
-			blockedReason({ toolName: "mcp__analysis__inspect", approval: "write", readOnlyTools: ["mcp__analysis__inspect"] }),
-		).toContain("has write approval");
-	});
-});
-
-describe("armed overrides", () => {
-	const armed = (action: string, extra: Partial<Override> = {}): Override => ({
-		id: "o1",
-		action,
-		at: 50,
-		...extra,
-	});
-
-	test("consumes an unconsumed override matching the blocked action", () => {
-		const override = armed("Bash");
-		const decision = decide({ toolName: "bash", approval: "read", overrides: [override] });
-		expect(decision.outcome).toEqual({
-			kind: "consume-override",
-			override: { id: "o1", action: "Bash", at: 50, consumedAt: 100 },
-			action: "bash",
-		});
-		expect(override.consumedAt).toBeUndefined();
-	});
-
-	test("matches the lsp action label and the raw tool name", () => {
-		const byAction = armed("lsp:rename");
-		expect(decide({ toolName: "lsp", input: { action: "rename" }, overrides: [byAction] }).outcome).toEqual({
-			kind: "consume-override",
-			override: { ...byAction, consumedAt: 100 },
-			action: "lsp:rename",
-		});
-		const byTool = armed("LSP");
-		expect(decide({ toolName: "lsp", input: { action: "rename" }, overrides: [byTool] }).outcome).toEqual({
-			kind: "consume-override",
-			override: { ...byTool, consumedAt: 100 },
-			action: "lsp:rename",
-		});
-	});
-
-	test("ignores consumed and non-matching overrides", () => {
-		expect(
-			blockedReason({
-				toolName: "bash",
-				approval: "read",
-				overrides: [armed("bash", { consumedAt: 60 }), armed("edit")],
-			}),
-		).toContain("reserved for workers");
-	});
-
-	test("does not consume an override when the call is allowed", () => {
-		expect(decide({ toolName: "read", approval: "read", overrides: [armed("read")] }).outcome).toEqual({
-			kind: "allow",
-		});
-	});
-
-	test("an override for a blocked write consumes on the write action", () => {
-		expect(
-			decide({ toolName: "write", input: { path: "notes.txt" }, overrides: [armed("write")] }).outcome,
-		).toEqual({
-			kind: "consume-override",
-			override: { id: "o1", action: "write", at: 50, consumedAt: 100 },
-			action: "write",
-		});
 	});
 });

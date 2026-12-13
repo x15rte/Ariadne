@@ -145,11 +145,6 @@
         "description": "Host worker-isolation preset name; empty means no preset.",
         "default": ""
       },
-      "readOnlyTools": {
-        "type": "string",
-        "description": "Comma-separated tool names the Director may call without approval.",
-        "default": ""
-      },
       "maxParallelPerKey": {
         "type": "number",
         "description": "Global hard cap on active Intents per coverage key; keys may declare their own parallel bound; 0 means no global cap.",

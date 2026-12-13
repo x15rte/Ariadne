@@ -34,8 +34,6 @@ export interface AriadneConfig {
 	defaultTier?: Tier;
 	/** Named host worker-isolation preset for task dispatch; not a sandbox. */
 	isolationPreset?: string;
-	/** Extra tool names the director may call without approval metadata. */
-	readOnlyTools?: string[];
 	maxParallelPerKey: number;
 	patrolIntervalMs: number;
 	crosscheckWindowMs?: number;
@@ -168,21 +166,6 @@ export function sanitizeConfig(raw: unknown, warn: ConfigWarning): Partial<Ariad
 			warnInvalid(warn, "isolationPreset", "leaving the isolation preset unset");
 		}
 	}
-	if (present("readOnlyTools")) {
-		const readOnlyTools = input["readOnlyTools"];
-		let names: string[] | undefined;
-		if (Array.isArray(readOnlyTools)) {
-			names = readOnlyTools.filter((name): name is string => typeof name === "string");
-		} else if (typeof readOnlyTools === "string") {
-			names = readOnlyTools.split(",");
-		}
-		if (names === undefined) {
-			warnInvalid(warn, "readOnlyTools", "using no allowlist");
-		} else {
-			const tools = [...new Set(names.map(name => name.trim()).filter(name => name !== ""))];
-			if (tools.length > 0) result.readOnlyTools = tools;
-		}
-	}
 	for (const field of BOOLEAN_FIELDS) {
 		if (!present(field)) continue;
 		const value = input[field];
@@ -201,8 +184,32 @@ export function sanitizeConfig(raw: unknown, warn: ConfigWarning): Partial<Ariad
 	return result;
 }
 
+export type ConfigSource = "env" | "plugin" | "default";
+
+/** Winning layer per key; an absent key means the built-in default. */
+export type ConfigSources = Partial<Record<keyof AriadneConfig, ConfigSource>>;
+
+export interface ResolvedConfiguration {
+	config: AriadneConfig;
+	sources: ConfigSources;
+}
+
 export function resolveConfig(partial: unknown, warn: ConfigWarning): AriadneConfig {
 	return { ...DEFAULT_CONFIG, ...sanitizeConfig(partial, warn) };
+}
+
+export function resolveConfiguration(input: {
+	plugin: Record<string, unknown>;
+	env: Partial<AriadneConfig>;
+	warn: ConfigWarning;
+}): ResolvedConfiguration {
+	const config = resolveConfig({ ...input.plugin, ...input.env }, input.warn);
+	const envLayer = sanitizeConfig(input.env, () => {});
+	const pluginLayer = sanitizeConfig(input.plugin, () => {});
+	const sources: ConfigSources = {};
+	for (const key of Object.keys(pluginLayer) as (keyof AriadneConfig)[]) sources[key] = "plugin";
+	for (const key of Object.keys(envLayer) as (keyof AriadneConfig)[]) sources[key] = "env";
+	return { config, sources };
 }
 
 export function authorizationPromptOptions(
