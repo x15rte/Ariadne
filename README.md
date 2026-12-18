@@ -1,12 +1,15 @@
 # Ariadne
 
-A Campaign layer for omp. The Director works a Campaign's Coverage frontier and
-Intent frontier through Worker Branches, backed by an append-only Ledger and an
-evidence-based Seal.
+Ariadne is an omp extension that runs a larger development goal as a tracked,
+parallel Campaign: the Director (the main agent) splits the goal into Intents,
+sends Workers on separate Branches to try approaches or gather evidence,
+verifies their Attempts, and Seals the result with a Verdict (`proven`,
+`closed_with_gaps`, or `incomplete`).
 
 Ariadne is additive: it adds Campaign tools, a status line, and Director
 guidance alongside omp's built-in tools and runtime. Workers are ordinary
-`task` agents, and the Ledger is the Campaign's single source of truth.
+`task` agents, and an append-only Ledger in the session is the Campaign's
+single source of truth, so work survives restarts and can be reviewed.
 
 ## Requirements
 
