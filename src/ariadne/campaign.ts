@@ -9,6 +9,7 @@ import {
 	type AriadneEvent,
 	type AriadneEventInput,
 	type AriadneState,
+	type ReplayResult,
 } from "./ledger";
 
 export interface Campaign {
@@ -18,7 +19,7 @@ export interface Campaign {
 	/** Replace the session-effective configuration without touching campaign state. */
 	swapConfiguration(configuration: ResolvedConfiguration): void;
 	append(input: AriadneEventInput): AriadneState;
-	replay(): AriadneState;
+	replay(): ReplayResult;
 	reset(): AriadneState;
 	subscribe(listener: (state: AriadneState) => void): () => void;
 }
@@ -83,7 +84,8 @@ export function createCampaign(host: AriadneHost, initial: ResolvedConfiguration
 				now: host.now(),
 				agents: host.agents.list(),
 			});
-			return replace(result.state);
+			replace(result.state);
+			return result;
 		},
 		reset() {
 			const identity = host.getAgentIdentity();

@@ -41,6 +41,8 @@ interface OmpSessionEntry {
 	type: string;
 	customType?: string;
 	data?: unknown;
+	content?: unknown;
+	display?: boolean;
 }
 
 interface OmpSessionManager {
@@ -284,11 +286,30 @@ function toAgent(agent: OmpAgentIdentity): AgentIdentity {
 	};
 }
 
+function customMessageText(content: unknown): string | undefined {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return undefined;
+	const parts: string[] = [];
+	for (const part of content) {
+		if (typeof part !== "object" || part === null) continue;
+		const record = part as Record<string, unknown>;
+		if (record["type"] === "text" && typeof record["text"] === "string") {
+			parts.push(record["text"]);
+		}
+	}
+	return parts.length === 0 ? undefined : parts.join("\n");
+}
+
 function toSessionEntryLike(entry: OmpSessionEntry): SessionEntryLike {
 	const mapped: SessionEntryLike = { id: entry.id, type: entry.type };
 	if (entry.type === "custom") {
 		if (entry.customType !== undefined) mapped.customType = entry.customType;
 		if (entry.data !== undefined) mapped.data = entry.data;
+	} else if (entry.type === "custom_message") {
+		if (entry.customType !== undefined) mapped.customType = entry.customType;
+		const content = customMessageText(entry.content);
+		if (content !== undefined) mapped.content = content;
+		if (entry.display !== undefined) mapped.display = entry.display;
 	}
 	return mapped;
 }

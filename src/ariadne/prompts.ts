@@ -1,3 +1,4 @@
+import { renderDirectorPrompt, type DirectorPromptInput } from "./brief";
 import { renderUntrusted } from "./untrusted";
 
 export interface PatrolMessageInput {
@@ -42,6 +43,24 @@ export interface EffortWindowMessageInput {
 export interface ChairAttentionMessageInput {
 	keyId: string;
 	rounds: number;
+}
+
+export interface ModeOnMessageInput extends DirectorPromptInput {
+	toolNames: readonly string[];
+}
+
+export function renderModeOnMessage(input: ModeOnMessageInput): string {
+	return `<ariadne-mode status="on">
+${renderDirectorPrompt(input.toolNames, input)}
+</ariadne-mode>`;
+}
+
+export function renderModeOffMessage(): string {
+	return `<ariadne-mode status="off">
+Ariadne mode is off. Work as an ordinary omp agent on the Chair's request.
+Earlier Director instructions are inactive.
+The Ariadne tools remain listed and refuse calls until the Chair runs /ariadne.
+</ariadne-mode>`;
 }
 
 function untrustedList(label: string, values: readonly string[], empty = "none"): string {

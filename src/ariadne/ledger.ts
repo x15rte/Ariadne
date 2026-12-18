@@ -693,6 +693,8 @@ export interface ReplayResult {
 	state: AriadneState;
 	warnings: string[];
 	corruption?: string;
+	/** True when validated Ledger events on the branch include entering Ariadne mode. */
+	entered: boolean;
 }
 
 const READABLE_VERSIONS: Record<number, true> = { 1: true, 2: true, [EVENT_VERSION]: true };
@@ -991,6 +993,8 @@ export function replayEvents(entries: readonly SessionEntryLike[], options: Repl
 		valid.push(candidate);
 	}
 
+	const entered = valid.some(event => event.type === "mode" && event.mode === true);
+
 	if (valid.length === 0) {
 		return {
 			state: initialState({
@@ -1001,6 +1005,7 @@ export function replayEvents(entries: readonly SessionEntryLike[], options: Repl
 				now: options.now,
 			}),
 			warnings,
+			entered: false,
 		};
 	}
 
@@ -1056,7 +1061,7 @@ export function replayEvents(entries: readonly SessionEntryLike[], options: Repl
 		replayWarnings: warnings,
 		...(corruption === undefined ? {} : { corruption }),
 	};
-	return { state, warnings, ...(corruption === undefined ? {} : { corruption }) };
+	return { state, warnings, entered, ...(corruption === undefined ? {} : { corruption }) };
 }
 
 export interface ContractDraft {

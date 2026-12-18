@@ -365,9 +365,14 @@ describe("dynamic frontier ledger", () => {
 		expect(branches.get("b4")?.intentId).toBe("legacy-b4");
 		expect(branches.get("b3")?.status).toBe("covered");
 		expect(branches.get("b3")?.attempts[0]?.outcome).toBe("covered");
-		expect(host.branchEntries.map(entry => JSON.stringify(entry))).toEqual(
+		expect(host.branchEntries.slice(0, entries.length).map(entry => JSON.stringify(entry))).toEqual(
 			entries.map(entry => JSON.stringify(entry)),
 		);
+		const appended = host.branchEntries.slice(entries.length);
+		expect(appended).toHaveLength(1);
+		expect(appended[0]?.type).toBe("custom_message");
+		expect(appended[0]?.customType).toBe("ariadne.mode");
+		expect(appended[0]?.content).toContain('<ariadne-mode status="on">');
 	});
 
 	test("a v3 tool append records the new envelope version", async () => {

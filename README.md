@@ -68,7 +68,7 @@ phases below; `/ariadne help` prints the live reference on or off a Campaign.
 | `/ariadne done [note]` | Run the Seal and post the report; the note is journaled. |
 | `/ariadne new [--template <name>]` | New session and Campaign, optionally from a Contract template. |
 | `/ariadne autonomy <chair\|autopilot\|observer> [directive]` | Set the Autonomy preset, entering Ariadne with it when off. |
-| `/ariadne off` | Leave Ariadne; Workers stay alive. |
+| `/ariadne off` | Leave Ariadne mode; the Campaign tools stay listed but refuse calls until `/ariadne`; Workers stay alive. |
 
 ## Autonomy
 

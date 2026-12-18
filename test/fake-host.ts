@@ -71,6 +71,10 @@ export class FakeHost implements AriadneHost {
 	readonly sentUserMessages: string[] = [];
 	readonly sentUserMessageAttributions: ("agent" | "user")[] = [];
 	readonly sentMessages: AriadneMessage[] = [];
+	readonly outbound: (
+		| { kind: "message"; message: AriadneMessage }
+		| { kind: "user"; text: string }
+	)[] = [];
 	readonly deliveries: { agentId: string; text: string }[] = [];
 	readonly kills: string[] = [];
 	readonly renames: { from: string; to: string }[] = [];
@@ -98,6 +102,7 @@ export class FakeHost implements AriadneHost {
 	#nextId = 1;
 	#agents: AgentLiveness[] = [];
 	#intervals = new Set<{ callback: () => void; ms: number }>();
+	#activeToolUpdates = 0;
 	#killFailure: string | undefined;
 	#sendFailure: string | undefined;
 	#writeFailure: string | undefined;
@@ -253,7 +258,12 @@ export class FakeHost implements AriadneHost {
 	}
 
 	async setActiveTools(names: string[]): Promise<void> {
+		this.#activeToolUpdates += 1;
 		this.#activeTools = [...new Set(names)];
+	}
+
+	activeToolUpdateCount(): number {
+		return this.#activeToolUpdates;
 	}
 
 	on<E extends AriadneEventName>(event: E, handler: AriadneEventHandler<E>): void {
@@ -436,11 +446,19 @@ export class FakeHost implements AriadneHost {
 
 	sendMessage(message: AriadneMessage): void {
 		this.sentMessages.push(message);
+		this.outbound.push({ kind: "message", message });
+		this.branchEntries.push({
+			type: "custom_message",
+			customType: message.customType,
+			content: message.content,
+			display: message.display ?? true,
+		});
 	}
 
 	async sendUserMessage(text: string, options?: SendUserMessageOptions): Promise<void> {
 		this.sentUserMessages.push(text);
 		this.sentUserMessageAttributions.push(options?.attribution ?? "user");
+		this.outbound.push({ kind: "user", text });
 	}
 
 	async sendToAgent(agentId: string, text: string): Promise<{ ok: boolean; message: string }> {

@@ -62,7 +62,11 @@ const COMMANDS: readonly CommandHelp[] = [
 		usage: "/ariadne autonomy <chair|autopilot|observer> [directive]",
 		description: "Set the Autonomy preset, entering Ariadne with it when Ariadne is off.",
 	},
-	{ usage: "/ariadne off", description: "Leave Ariadne; workers stay alive." },
+	{
+		usage: "/ariadne off",
+		description:
+			"Leave Ariadne mode; Campaign tools stay listed but refuse calls until /ariadne; Workers stay alive.",
+	},
 ];
 
 const AUTONOMY: readonly AutonomyHelp[] = [

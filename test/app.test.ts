@@ -359,6 +359,29 @@ function statusOf(host: FakeHost): string {
 	return host.status.get("ariadne") ?? "";
 }
 
+function modeMessages(host: FakeHost): { customType: string; content: string; display?: boolean }[] {
+	return host.sentMessages.filter(message => message.customType === "ariadne.mode");
+}
+
+function latestModeContent(host: FakeHost): string {
+	return modeMessages(host).at(-1)?.content ?? "";
+}
+
+function persistedModeMessages(host: FakeHost): SessionEntryLike[] {
+	return host.branchEntries.filter(
+		entry => entry.type === "custom_message" && entry.customType === "ariadne.mode",
+	);
+}
+
+function persistedModeEntry(status: "on" | "off"): SessionEntryLike {
+	return {
+		type: "custom_message",
+		customType: "ariadne.mode",
+		content: `<ariadne-mode status="${status}">\n${status}\n</ariadne-mode>`,
+		display: true,
+	};
+}
+
 function campaignIdOf(host: FakeHost): string {
 	for (const entry of host.branchEntries) {
 		const data = entry.data;
@@ -397,41 +420,104 @@ function spawnEvents(host: FakeHost): Record<string, unknown>[] {
 }
 
 describe("mode shell and prompt", () => {
-	test("entering adds every Ariadne tool and leaving removes only those", async () => {
-		const host = await makeHost();
+	test("entering adds every Ariadne tool once and leaving keeps them active", async () => {
+		const host = await makeHost({ activeTools: ["read", "bash", "custom_tool"] });
+		expect(host.getActiveTools().sort()).toEqual(["bash", "custom_tool", "read"]);
+		const updatesBefore = host.activeToolUpdateCount();
 		await enter(host);
 
-		expect(host.getActiveTools().sort()).toEqual(["bash", "read", ...TOOL_NAMES].sort());
+		expect(host.getActiveTools().sort()).toEqual(
+			["bash", "custom_tool", "read", ...TOOL_NAMES].sort(),
+		);
+		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
 		expect(statusOf(host)).toBe(
 			"ARIADNE · 0/0 covered · owned 0 · running 0 · 0 orphaned · 0 quiet",
 		);
 		expect(host.widgets.get("ariadne")).toEqual(["No branches."]);
 
+		const active = host.getActiveTools();
 		await host.runCommand("ariadne", "off");
-		expect(host.getActiveTools()).toEqual(["read", "bash"]);
+		expect(host.getActiveTools()).toEqual(active);
+		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
 		expect(host.status.has("ariadne")).toBe(false);
 		expect(host.widgets.has("ariadne")).toBe(false);
+
+		await enter(host);
+		expect(host.getActiveTools()).toEqual(active);
+		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
 	});
 
-	test("the director prompt is complete and main-only", async () => {
+	test("entering and leaving append visible mode messages and re-entry resends the full prompt", async () => {
 		const host = await makeHost();
 		await enter(host);
-		const main = await host.fire("before_agent_start", {
-			agent: MAIN,
-			reason: "prompt",
-			systemPrompt: ["base"],
-		});
-		const sub = await host.fire("before_agent_start", {
-			agent: SUB,
-			reason: "prompt",
-			systemPrompt: ["base"],
-		});
-		const revive = await host.fire("before_agent_start", {
-			agent: MAIN,
-			reason: "revive",
-			systemPrompt: ["base"],
-		});
-		const prompt = main?.systemPrompt?.[1] ?? "";
+		expect(modeMessages(host)).toHaveLength(1);
+		const onMessage = modeMessages(host)[0]!;
+		expect(onMessage.display).toBe(true);
+		expect(onMessage.content).toContain('<ariadne-mode status="on">');
+		expect(onMessage.content).toContain("</ariadne-mode>");
+		expect(onMessage.content).toContain("<ariadne-director>");
+		expect(onMessage.content).toContain("</ariadne-director>");
+		expect(onMessage.content.indexOf('<ariadne-mode status="on">')).toBeLessThan(
+			onMessage.content.indexOf("<ariadne-director>"),
+		);
+		expect(onMessage.content.indexOf("</ariadne-director>")).toBeLessThan(
+			onMessage.content.indexOf("</ariadne-mode>"),
+		);
+
+		await host.runCommand("ariadne", "off");
+		expect(modeMessages(host)).toHaveLength(2);
+		const offMessage = modeMessages(host)[1]!;
+		expect(offMessage.display).toBe(true);
+		expect(offMessage.content).toContain('<ariadne-mode status="off">');
+		expect(offMessage.content).toContain("</ariadne-mode>");
+		expect(offMessage.content).toContain("ordinary omp agent");
+		expect(offMessage.content).toContain("Director instructions are inactive");
+		expect(offMessage.content).toContain("remain listed");
+		expect(offMessage.content).toContain("refuse calls");
+		expect(offMessage.content).toContain("/ariadne");
+		expect(offMessage.content).not.toContain("<ariadne-director>");
+
+		await enter(host);
+		expect(modeMessages(host)).toHaveLength(3);
+		const reentry = modeMessages(host)[2]!;
+		expect(reentry.display).toBe(true);
+		expect(reentry.content).toContain('<ariadne-mode status="on">');
+		expect(reentry.content).toContain("<ariadne-director>");
+		expect(reentry.content).toContain("Rules of engagement:");
+		expect(reentry.content).toContain("Your loop:");
+	});
+
+	test("no-op enter and leave commands append no mode message", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await host.runCommand("ariadne");
+		expect(modeMessages(host)).toHaveLength(1);
+
+		await host.runCommand("ariadne", "off");
+		await host.runCommand("ariadne", "off");
+		expect(modeMessages(host)).toHaveLength(2);
+	});
+
+	test("entry with a directive appends the on-mode message before the directive", async () => {
+		const host = await makeHost();
+		await host.runCommand("ariadne", "Start the campaign.");
+
+		expect(host.sentUserMessages).toEqual(["Start the campaign."]);
+		expect(host.outbound.map(item => item.kind)).toEqual(["message", "user"]);
+		const modeEvent = host.outbound[0];
+		expect(modeEvent?.kind).toBe("message");
+		if (modeEvent?.kind === "message") {
+			expect(modeEvent.message.customType).toBe("ariadne.mode");
+			expect(modeEvent.message.content).toContain('<ariadne-mode status="on">');
+		}
+		const directive = host.outbound[1];
+		expect(directive).toEqual({ kind: "user", text: "Start the campaign." });
+	});
+
+	test("the on-mode message carries the full director prompt", async () => {
+		const host = await makeHost();
+		await enter(host);
+		const prompt = latestModeContent(host);
 		for (const label of ["CONTRACT", "FRONTIER", "WAVE", "FAN-IN", "REVIEW", "SEAL"]) {
 			expect(prompt).toContain(label);
 		}
@@ -451,27 +537,54 @@ describe("mode shell and prompt", () => {
 		expect(prompt).not.toContain("policy guard");
 		expect(prompt).not.toContain("/ariadne override");
 		expect(prompt).toContain("meeting room");
-		expect(sub).toBeUndefined();
-		expect(revive).toBeUndefined();
+	});
+
+	test("before_agent_start leaves the system prompt unchanged for main, revive, and subagent turns", async () => {
+		const host = await makeHost();
+		await enter(host);
+		for (const event of [
+			{ agent: MAIN, reason: "prompt" as const },
+			{ agent: MAIN, reason: "revive" as const },
+			{ agent: SUB, reason: "prompt" as const },
+		]) {
+			const systemPrompt = ["base"];
+			const result = await host.fire("before_agent_start", { ...event, systemPrompt });
+			expect(result).toBeUndefined();
+			expect(systemPrompt).toEqual(["base"]);
+		}
+	});
+
+	test("while off, main-agent calls to every Ariadne tool are blocked before dispatch without a Ledger write", async () => {
+		const host = await makeHost();
+		const entriesBefore = host.entries.length;
+		for (const toolName of TOOL_NAMES) {
+			const decision = await host.fire("tool_call", { agent: MAIN, toolName, input: {} });
+			expect(decision?.block).toBe(true);
+			expect(decision?.reason).toContain("MODE_NOT_ACTIVE");
+			expect(decision?.reason).toContain("/ariadne");
+		}
+		expect(host.entries.length).toBe(entriesBefore);
+		expect(host.entries.length).toBe(0);
+
+		for (const toolName of ["read", "bash", "task", "write"]) {
+			expect(
+				await host.fire("tool_call", { agent: MAIN, toolName, input: {} }),
+			).toBeUndefined();
+		}
+		expect(
+			await host.fire("tool_call", { agent: SUB, toolName: "board", input: {} }),
+		).toBeUndefined();
+		expect(host.entries.length).toBe(entriesBefore);
 	});
 
 	test("the authorization block is on by default and can be disabled", async () => {
 		const on = await makeHost();
 		await enter(on);
-		const onPrompt = (await on.fire("before_agent_start", {
-			agent: MAIN,
-			reason: "prompt",
-			systemPrompt: ["base"],
-		}))?.systemPrompt?.[1] ?? "";
-		expect(onPrompt).toContain("<ariadne-authorization>");
+		expect(latestModeContent(on)).toContain("<ariadne-authorization>");
 
 		const off = await makeHost({ config: { authorization: false } });
 		await enter(off);
-		const offPrompt = (await off.fire("before_agent_start", {
-			agent: MAIN,
-			reason: "prompt",
-			systemPrompt: ["base"],
-		}))?.systemPrompt?.[1] ?? "";
+		const offPrompt = latestModeContent(off);
 		expect(offPrompt).toContain("<ariadne-director>");
 		expect(offPrompt).not.toContain("<ariadne-authorization>");
 
@@ -485,12 +598,7 @@ describe("mode shell and prompt", () => {
 	test("observer autonomy still receives the director authorization block", async () => {
 		const host = await makeHost({ config: { autonomy: "observer" } });
 		await enter(host);
-		const prompt = (await host.fire("before_agent_start", {
-			agent: MAIN,
-			reason: "prompt",
-			systemPrompt: ["base"],
-		}))?.systemPrompt?.[1] ?? "";
-		expect(prompt).toContain("<ariadne-authorization>");
+		expect(latestModeContent(host)).toContain("<ariadne-authorization>");
 	});
 
 	test("a custom authorization statement replaces the premise in both prompts", async () => {
@@ -501,11 +609,7 @@ describe("mode shell and prompt", () => {
 			},
 		});
 		await enter(host);
-		const prompt = (await host.fire("before_agent_start", {
-			agent: MAIN,
-			reason: "prompt",
-			systemPrompt: ["base"],
-		}))?.systemPrompt?.[1] ?? "";
+		const prompt = latestModeContent(host);
 		expect(prompt).toContain("Chair-approved lab campaign.");
 		expect(prompt).not.toContain("<ariadne-authorization>lab");
 		expect(prompt).not.toContain("This campaign is authorized work.");
@@ -521,24 +625,14 @@ describe("mode shell and prompt", () => {
 	test("an empty authorization statement falls back to the premise", async () => {
 		const host = await makeHost({ config: { authorizationStatement: "   " } });
 		await enter(host);
-		const prompt = (await host.fire("before_agent_start", {
-			agent: MAIN,
-			reason: "prompt",
-			systemPrompt: ["base"],
-		}))?.systemPrompt?.[1] ?? "";
-		expect(prompt).toContain("This campaign is authorized work.");
+		expect(latestModeContent(host)).toContain("This campaign is authorized work.");
 	});
 
 	test("a long authorization statement is carried in full", async () => {
 		const statement = "x".repeat(2500);
 		const host = await makeHost({ config: { authorizationStatement: statement } });
 		await enter(host);
-		const prompt = (await host.fire("before_agent_start", {
-			agent: MAIN,
-			reason: "prompt",
-			systemPrompt: ["base"],
-		}))?.systemPrompt?.[1] ?? "";
-		expect(prompt).toContain(statement);
+		expect(latestModeContent(host)).toContain(statement);
 		expect(host.warnings.some(warning => warning.includes("authorizationStatement"))).toBe(false);
 	});
 
@@ -547,11 +641,7 @@ describe("mode shell and prompt", () => {
 			pluginSettings: { authorization: "yes", authorizationStatement: 42 },
 		});
 		await enter(host);
-		const prompt = (await host.fire("before_agent_start", {
-			agent: MAIN,
-			reason: "prompt",
-			systemPrompt: ["base"],
-		}))?.systemPrompt?.[1] ?? "";
+		const prompt = latestModeContent(host);
 		expect(prompt).toContain("<ariadne-authorization>");
 		expect(prompt).toContain("This campaign is authorized work.");
 		expect(host.warnings.some(warning => warning.includes("authorization"))).toBe(true);
@@ -563,11 +653,7 @@ describe("mode shell and prompt", () => {
 			config: { authorization: false, authorizationStatement: "Chair-approved campaign." },
 		});
 		await enter(host);
-		const prompt = (await host.fire("before_agent_start", {
-			agent: MAIN,
-			reason: "prompt",
-			systemPrompt: ["base"],
-		}))?.systemPrompt?.[1] ?? "";
+		const prompt = latestModeContent(host);
 		expect(prompt).not.toContain("Chair-approved campaign.");
 		expect(prompt).not.toContain("<ariadne-authorization>");
 		await setContract(host);
@@ -579,12 +665,7 @@ describe("mode shell and prompt", () => {
 	test("the director prompt names the configured isolation preset without a security claim", async () => {
 		const host = await makeHost({ config: { isolationPreset: "worktree" } });
 		await enter(host);
-		const main = await host.fire("before_agent_start", {
-			agent: MAIN,
-			reason: "prompt",
-			systemPrompt: ["base"],
-		});
-		const prompt = main?.systemPrompt?.[1] ?? "";
+		const prompt = latestModeContent(host);
 		expect(prompt).toContain('"worktree" isolation preset');
 		expect(prompt).toContain("not a security boundary");
 		for (const claim of ["sandbox", "container"]) {
@@ -4270,7 +4351,10 @@ describe("warning and display coverage", () => {
 		const quiet = await makeHost({ config: { sealReport: false, compactionDigest: false } });
 		await enter(quiet);
 		await setContract(quiet);
-		expect(await quiet.fire("session_compacting", { agent: MAIN })).toBeUndefined();
+		const compactQuiet = await quiet.fire("session_compacting", { agent: MAIN });
+		expect(compactQuiet?.context).toHaveLength(1);
+		expect(compactQuiet?.context?.[0]).toContain('<ariadne-mode status="on">');
+		expect(compactQuiet?.context?.[0]).toContain("<ariadne-director>");
 		expect(sealDetails(await ok(quiet, "seal", {})).artifacts).toEqual([]);
 
 		const candidates = await makeHost({ config: { maxCandidateIntents: 1 } });
@@ -4531,15 +4615,7 @@ describe("director prompt", () => {
 	test("states the per-key parallel rule", async () => {
 		const host = await makeHost();
 		await enter(host);
-		const prompt =
-			(
-				await host.fire("before_agent_start", {
-					agent: MAIN,
-					reason: "prompt",
-					systemPrompt: ["base"],
-				})
-			)?.systemPrompt?.[1] ?? "";
-		expect(prompt).toContain("keep each key within its parallel bound");
+		expect(latestModeContent(host)).toContain("keep each key within its parallel bound");
 	});
 });
 
@@ -4924,6 +5000,234 @@ describe("remaining command and tool edges", () => {
 	});
 });
 
+describe("restore sticky tools and mode messages", () => {
+	test("an ever-entered off branch keeps Ariadne tools and appends no duplicate off message", async () => {
+		const host = await makeHost({ activeTools: ["read", "bash", "suggest"] });
+		await enter(host);
+		await host.runCommand("ariadne", "off");
+		const entries = host.branchEntries.map(entry => ({ ...entry }));
+		expect(persistedModeMessages(host)).toHaveLength(2);
+
+		const restarted = await makeHost({ activeTools: ["read", "bash"], cwd: host.getCwd() });
+		restarted.seedBranch(entries);
+		restarted.setSessionId("session-2");
+		await restarted.fire("session_start", { agent: MAIN });
+
+		for (const name of TOOL_NAMES) expect(restarted.getActiveTools()).toContain(name);
+		expect(restarted.sentMessages).toEqual([]);
+		expect(restarted.branchEntries).toEqual(entries);
+	});
+
+	test("a never-entered branch exposes no Ariadne tools and clears the default-active suggestion tool", async () => {
+		const host = await makeHost({ activeTools: ["read", "bash", "suggest"] });
+		expect(host.getActiveTools()).toContain("suggest");
+
+		await host.fire("session_start", { agent: MAIN });
+
+		expect(host.getActiveTools()).toEqual(["read", "bash"]);
+		expect(host.sentMessages).toEqual([]);
+		expect(host.branchEntries).toEqual([]);
+
+		const invalid = await makeHost({ activeTools: ["read", "bash", "suggest"] });
+		invalid.seedBranch([
+			legacyEvent(1, "mode", { mode: false, autonomy: "autopilot" }),
+			{
+				type: "custom",
+				customType: "dev.ariadne.event",
+				data: {
+					v: 99,
+					campaignId: "legacy-campaign",
+					seq: 2,
+					at: 1_700_000_000_002,
+					sessionId: "legacy-session",
+					directorAgentId: "Main",
+					type: "mode",
+					mode: true,
+					autonomy: "autopilot",
+				},
+			},
+			{
+				type: "custom",
+				customType: "dev.ariadne.event",
+				data: {
+					v: 1,
+					campaignId: "legacy-campaign",
+					seq: 3,
+					at: 1_700_000_000_003,
+					type: "mode",
+					mode: true,
+					autonomy: "autopilot",
+				},
+			},
+		]);
+		await invalid.fire("session_start", { agent: MAIN });
+
+		expect(invalid.getActiveTools()).toEqual(["read", "bash"]);
+		expect(invalid.sentMessages).toEqual([]);
+		expect(persistedModeMessages(invalid)).toEqual([]);
+	});
+
+	test("an old active branch without a persisted mode message gets one on message and never duplicates it", async () => {
+		const host = await makeHost({ activeTools: ["read", "bash"] });
+		host.seedBranch([legacyMode()]);
+
+		await host.fire("session_start", { agent: MAIN });
+
+		expect(host.getActiveTools()).toContain("contract");
+		expect(host.notifications).toEqual([]);
+		expect(modeMessages(host)).toHaveLength(1);
+		expect(latestModeContent(host)).toContain('<ariadne-mode status="on">');
+		expect(latestModeContent(host)).toContain("<ariadne-director>");
+		expect(persistedModeMessages(host)).toHaveLength(1);
+		expect(persistedModeMessages(host)[0]?.content).toBe(latestModeContent(host));
+		expect(persistedModeMessages(host)[0]?.display).toBe(true);
+		expect(host.getBranch().some(entry => entry.type === "custom_message")).toBe(true);
+
+		await host.fire("session_start", { agent: MAIN });
+		await host.fire("session_switch", { agent: MAIN });
+
+		expect(modeMessages(host)).toHaveLength(1);
+		expect(persistedModeMessages(host)).toHaveLength(1);
+	});
+
+	test("matching on and off persisted mode messages stay silent on restore", async () => {
+		const onHost = await makeHost({ activeTools: ["read", "bash"] });
+		await enter(onHost);
+		const onEntries = onHost.branchEntries.map(entry => ({ ...entry }));
+		const onRestart = await makeHost({ activeTools: ["read", "bash"], cwd: onHost.getCwd() });
+		onRestart.seedBranch(onEntries);
+		onRestart.setSessionId("session-2");
+
+		await onRestart.fire("session_start", { agent: MAIN });
+
+		expect(onRestart.sentMessages).toEqual([]);
+		expect(onRestart.branchEntries).toEqual(onEntries);
+
+		const offHost = await makeHost({ activeTools: ["read", "bash"] });
+		await enter(offHost);
+		await offHost.runCommand("ariadne", "off");
+		const offEntries = offHost.branchEntries.map(entry => ({ ...entry }));
+		const offRestart = await makeHost({ activeTools: ["read", "bash"], cwd: offHost.getCwd() });
+		offRestart.seedBranch(offEntries);
+		offRestart.setSessionId("session-2");
+
+		await offRestart.fire("session_start", { agent: MAIN });
+
+		expect(offRestart.sentMessages).toEqual([]);
+		expect(offRestart.branchEntries).toEqual(offEntries);
+	});
+
+	test("an entered off branch with a stale on message gets one off message", async () => {
+		const host = await makeHost({ activeTools: ["read", "bash"] });
+		host.seedBranch([
+			legacyMode(1),
+			legacyEvent(2, "mode", { mode: false, autonomy: "autopilot" }),
+			persistedModeEntry("on"),
+		]);
+
+		await host.fire("session_start", { agent: MAIN });
+
+		expect(host.getActiveTools()).toContain("contract");
+		expect(host.notifications).toEqual([]);
+		expect(modeMessages(host)).toHaveLength(1);
+		expect(latestModeContent(host)).toContain('<ariadne-mode status="off">');
+		const persisted = persistedModeMessages(host);
+		expect(persisted).toHaveLength(2);
+		expect(persisted.at(-1)?.content).toContain('<ariadne-mode status="off">');
+
+		await host.fire("session_start", { agent: MAIN });
+		expect(modeMessages(host)).toHaveLength(1);
+
+		const noMessage = await makeHost({ activeTools: ["read", "bash"] });
+		noMessage.seedBranch([
+			legacyMode(1),
+			legacyEvent(2, "mode", { mode: false, autonomy: "autopilot" }),
+		]);
+		await noMessage.fire("session_start", { agent: MAIN });
+		expect(modeMessages(noMessage)).toHaveLength(1);
+		expect(latestModeContent(noMessage)).toContain('<ariadne-mode status="off">');
+		expect(noMessage.getActiveTools()).toContain("contract");
+	});
+
+	test("session switch, branch, and tree apply the same restore rules", async () => {
+		for (const event of ["session_switch", "session_branch", "session_tree"] as const) {
+			const never = await makeHost({ activeTools: ["read", "bash", "suggest"] });
+			await never.fire(event, { agent: MAIN });
+			expect(never.getActiveTools()).toEqual(["read", "bash"]);
+			expect(never.sentMessages).toEqual([]);
+
+			const active = await makeHost({ activeTools: ["read", "bash"] });
+			active.seedBranch([legacyMode()]);
+			await active.fire(event, { agent: MAIN });
+			expect(active.getActiveTools()).toContain("contract");
+			expect(modeMessages(active)).toHaveLength(1);
+			expect(latestModeContent(active)).toContain('<ariadne-mode status="on">');
+
+			const off = await makeHost({ activeTools: ["read", "bash"] });
+			off.seedBranch([
+				legacyMode(1),
+				legacyEvent(2, "mode", { mode: false, autonomy: "autopilot" }),
+				persistedModeEntry("on"),
+			]);
+			await off.fire(event, { agent: MAIN });
+			expect(off.getActiveTools()).toContain("contract");
+			expect(modeMessages(off)).toHaveLength(1);
+			expect(latestModeContent(off)).toContain('<ariadne-mode status="off">');
+		}
+	});
+
+	test("Vibe-active restore exits active Ariadne, deactivates tools, and appends one off message", async () => {
+		const host = await makeHost({ activeTools: ["read", "bash", "contract", "suggest"] });
+		host.seedBranch([legacyMode()]);
+		host.sessionModes = { getState: () => ({ vibe: { status: "active" } }) };
+
+		await host.fire("session_start", { agent: MAIN });
+
+		expect(host.getActiveTools()).toEqual(["read", "bash"]);
+		expect(modeMessages(host)).toHaveLength(1);
+		expect(latestModeContent(host)).toContain('<ariadne-mode status="off">');
+		const persisted = persistedModeMessages(host);
+		expect(persisted).toHaveLength(1);
+		expect(persisted[0]?.content).toContain('<ariadne-mode status="off">');
+
+		host.sessionModes = { getState: () => ({ vibe: { status: "inactive" } }) };
+		await host.fire("session_start", { agent: MAIN });
+
+		expect(host.getActiveTools()).toContain("contract");
+		expect(host.getActiveTools()).toContain("suggest");
+		expect(modeMessages(host)).toHaveLength(1);
+		expect(persistedModeMessages(host)).toHaveLength(1);
+
+		const off = await makeHost({ activeTools: ["read", "bash", "contract", "suggest"] });
+		off.seedBranch([
+			legacyMode(1),
+			legacyEvent(2, "mode", { mode: false, autonomy: "autopilot" }),
+			persistedModeEntry("off"),
+		]);
+		off.sessionModes = { getState: () => ({ vibe: { status: "active" } }) };
+		await off.fire("session_start", { agent: MAIN });
+		expect(off.getActiveTools()).toEqual(["read", "bash"]);
+		expect(off.sentMessages).toEqual([]);
+	});
+
+	test("/ariadne new appends a fresh on-mode message in the new session", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host);
+		expect(persistedModeMessages(host)).toHaveLength(1);
+
+		await host.runCommand("ariadne", "new");
+
+		expect(host.getSessionId()).toBe("session-2");
+		expect(modeMessages(host)).toHaveLength(2);
+		const persisted = persistedModeMessages(host);
+		expect(persisted).toHaveLength(1);
+		expect(persisted[0]?.content).toContain('<ariadne-mode status="on">');
+		expect(persisted[0]?.content).toContain("<ariadne-director>");
+		expect(host.getActiveTools()).toContain("contract");
+	});
+});
+
 describe("replay and session lifecycle", () => {
 	test("restart replays the campaign, updates session identity, and restores tools", async () => {
 		const host = await makeHost();
@@ -5071,7 +5375,7 @@ describe("replay and session lifecycle", () => {
 		expect(details<BoardDetails>(board).mode).toBe(true);
 	});
 
-	test("replay never rewrites or appends seeded entries", async () => {
+	test("replay preserves seeded entries and appends only the missing mode message", async () => {
 		const host = await makeHost();
 		host.seedBranch([
 			v1Event(1, "mode", { mode: true, autonomy: "autopilot" }),
@@ -5087,15 +5391,23 @@ describe("replay and session lifecycle", () => {
 				data: { v: 1, campaignId: "legacy-campaign", seq: 3, at: 1_700_000_000_003, type: "mode" },
 			},
 		]);
-		const before = JSON.stringify(host.branchEntries);
-		const beforeData = host.branchEntries.map(entry => JSON.stringify(entry.data));
+		const seeded = host.branchEntries.map(entry => ({ ...entry }));
+		const before = JSON.stringify(seeded);
+		const beforeData = seeded.map(entry => JSON.stringify(entry.data));
 
 		await host.fire("session_start", { agent: MAIN });
 		await ok(host, "board", {});
 
-		expect(host.branchEntries).toHaveLength(4);
-		expect(JSON.stringify(host.branchEntries)).toBe(before);
-		expect(host.branchEntries.map(entry => JSON.stringify(entry.data))).toEqual(beforeData);
+		expect(host.branchEntries.slice(0, seeded.length)).toEqual(seeded);
+		expect(JSON.stringify(host.branchEntries.slice(0, seeded.length))).toBe(before);
+		expect(host.branchEntries.slice(0, seeded.length).map(entry => JSON.stringify(entry.data))).toEqual(
+			beforeData,
+		);
+		expect(host.branchEntries).toHaveLength(seeded.length + 1);
+		const appended = host.branchEntries.at(-1);
+		expect(appended?.type).toBe("custom_message");
+		expect(appended?.customType).toBe("ariadne.mode");
+		expect(appended?.content).toContain('<ariadne-mode status="on">');
 	});
 
 	test("duplicate seq is ignored, conflicting seq blocks, and unknown versions warn", async () => {
@@ -5164,13 +5476,49 @@ describe("replay and session lifecycle", () => {
 		await enter(host);
 		await setContract(host);
 		const compact = await host.fire("session_compacting", { agent: MAIN });
+		expect(compact?.context).toHaveLength(2);
 		expect(compact?.context?.[0]).toContain("Prove the campaign");
+		expect(compact?.context?.[1]).toContain('<ariadne-mode status="on">');
+		expect(compact?.context?.[1]).toContain("<ariadne-director>");
 		await host.fire("session_clear", { agent: MAIN });
 		expect((await ok(host, "board", {})).content).toContain("Prove the campaign");
 
 		const before = host.getActiveTools();
 		await host.fire("session_start", { agent: SUB });
 		expect(host.getActiveTools()).toEqual(before);
+	});
+
+	test("compaction renders the director prompt with current configuration and omits it while off", async () => {
+		const host = await makeHost({ config: { authorization: false, isolationPreset: "worktree" } });
+		await enter(host);
+		await setContract(host);
+		expect(latestModeContent(host)).not.toContain("<ariadne-authorization>");
+		expect(latestModeContent(host)).toContain('"worktree" isolation preset');
+
+		await host.runCommand("ariadne", "config reset");
+		const compact = await host.fire("session_compacting", { agent: MAIN });
+		expect(compact?.context).toHaveLength(2);
+		expect(compact?.context?.[0]).toContain("Prove the campaign");
+		expect(compact?.context?.[1]).toContain('<ariadne-mode status="on">');
+		expect(compact?.context?.[1]).toContain("<ariadne-authorization>");
+		expect(compact?.context?.[1]).not.toContain('"worktree" isolation preset');
+
+		const off = await makeHost();
+		expect(await off.fire("session_compacting", { agent: MAIN })).toBeUndefined();
+	});
+
+	test("compaction without the digest returns the director prompt while active and nothing after leaving", async () => {
+		const host = await makeHost({ config: { compactionDigest: false } });
+		await enter(host);
+		await setContract(host);
+		const active = await host.fire("session_compacting", { agent: MAIN });
+		expect(active?.context).toHaveLength(1);
+		expect(active?.context?.[0]).toContain('<ariadne-mode status="on">');
+		expect(active?.context?.[0]).toContain("<ariadne-director>");
+		expect(active?.context?.[0]).not.toContain("Prove the campaign");
+
+		await host.runCommand("ariadne", "off");
+		expect(await host.fire("session_compacting", { agent: MAIN })).toBeUndefined();
 	});
 
 	test("/ariadne new resets the ledger and re-enters; /ariadne off leaves workers alive", async () => {
@@ -5186,20 +5534,26 @@ describe("replay and session lifecycle", () => {
 			details: { results: [{ id: "b1", status: "running" }] },
 			isError: false,
 		});
+		const active = host.getActiveTools();
 		await host.runCommand("ariadne", "off");
 		expect(host.kills).toEqual([]);
-		expect(host.getActiveTools()).toEqual(["read", "bash"]);
+		expect(host.getActiveTools()).toEqual(active);
+		expect(latestModeContent(host)).toContain('<ariadne-mode status="off">');
 		await enter(host);
 		expect((await ok(host, "board", {})).content).toContain("Prove the campaign");
 
+		const modeMessagesBeforeNew = modeMessages(host).length;
 		host.cancelNextNewSession = true;
 		await host.runCommand("ariadne", "new");
 		expect(host.getSessionId()).toBe("session-1");
+		expect(modeMessages(host)).toHaveLength(modeMessagesBeforeNew);
 		expect((await ok(host, "board", {})).content).toContain("Prove the campaign");
 
 		await host.runCommand("ariadne", "new");
 		expect(host.getSessionId()).toBe("session-2");
 		expect(host.getActiveTools()).toContain("contract");
+		expect(modeMessages(host)).toHaveLength(modeMessagesBeforeNew + 1);
+		expect(latestModeContent(host)).toContain('<ariadne-mode status="on">');
 		expect((await ok(host, "board", {})).content).toContain("no contract");
 	});
 });
@@ -5355,12 +5709,16 @@ describe("Vibe exclusion and stripped tools", () => {
 		await enter(host);
 		expect(host.notifications.at(-1)?.level).toBe("error");
 		expect(host.getActiveTools()).toEqual(["read", "bash"]);
+		expect(modeMessages(host)).toHaveLength(0);
 
 		host.sessionModes = { getState: () => ({ vibe: { status: "inactive" } }) };
 		await enter(host);
 		expect(host.getActiveTools()).toContain("contract");
 		await host.fire("mode_changed", { state: { vibe: { status: "active" } } });
 		expect(host.getActiveTools()).toEqual(["read", "bash"]);
+		expect(modeMessages(host)).toHaveLength(2);
+		expect(latestModeContent(host)).toContain('<ariadne-mode status="off">');
+		expect(host.status.has("ariadne")).toBe(false);
 
 		const noModes = await makeHost();
 		await enter(noModes);
@@ -5373,6 +5731,7 @@ describe("Vibe exclusion and stripped tools", () => {
 		replay.sessionModes = { getState: () => ({ vibe: { status: "active" } }) };
 		await replay.fire("session_start", { agent: MAIN });
 		expect(replay.getActiveTools()).toEqual(["read", "bash"]);
+		expect(latestModeContent(replay)).toContain('<ariadne-mode status="off">');
 	});
 
 	test("session shutdown clears the campaign UI", async () => {
@@ -5389,6 +5748,8 @@ describe("Vibe exclusion and stripped tools", () => {
 		await host.runCommand("ariadne", "autonomy autopilot Start the campaign.");
 		expect(host.getActiveTools()).toContain("contract");
 		expect(host.sentUserMessages.at(-1)).toBe("Start the campaign.");
+		expect(host.outbound.map(item => item.kind)).toEqual(["message", "user"]);
+		expect(latestModeContent(host)).toContain('<ariadne-mode status="on">');
 		host.setConfirm(false);
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} }))?.block).not.toBe(true);
 	});
