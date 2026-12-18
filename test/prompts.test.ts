@@ -3,10 +3,13 @@ import { REPORT_OUTPUT_SCHEMA, renderBrief, renderDirectorPrompt } from "../src/
 import type { BriefInput } from "../src/ariadne/brief";
 import type { Branch, Contract, CoverageKey } from "../src/ariadne/ledger";
 import {
+	parseAriadneModeStatus,
 	renderChairAttentionMessage,
 	renderCorrectionMessage,
 	renderCrosscheckMessage,
 	renderEffortWindowMessage,
+	renderModeOffMessage,
+	renderModeOnMessage,
 	renderPatrolMessage,
 	renderRecoveryMessage,
 	renderSuggestionMessage,
@@ -437,5 +440,34 @@ describe("director and worker prompt contracts", () => {
 		expect(brief).toContain("checkpoints/b1.md");
 		expect(brief).toMatch(/continue/i);
 		expect(brief).toContain("# Authorization and rules of engagement");
+	});
+});
+
+describe("Ariadne mode message contracts", () => {
+	test("on wraps the Director prompt and parses as on", () => {
+		const message = renderModeOnMessage({ toolNames: ["contract", "board"], authorization: false });
+		expect(message).toContain('<ariadne-mode status="on">');
+		expect(message).toContain("<ariadne-director>");
+		expect(message.indexOf('<ariadne-mode status="on">')).toBeLessThan(message.indexOf("<ariadne-director>"));
+		expect(message.endsWith("</ariadne-mode>")).toBe(true);
+		expect(parseAriadneModeStatus(message)).toBe("on");
+		expect(parseAriadneModeStatus("ordinary text")).toBeUndefined();
+		expect(parseAriadneModeStatus(undefined)).toBeUndefined();
+	});
+
+	test("off states ordinary-agent behavior and Vibe deactivation variant", () => {
+		const off = renderModeOffMessage();
+		expect(off).toContain('<ariadne-mode status="off">');
+		expect(off).toContain("ordinary omp agent");
+		expect(off).toContain("remain listed");
+		expect(off).toContain("/ariadne");
+		expect(parseAriadneModeStatus(off)).toBe("off");
+
+		const vibe = renderModeOffMessage({ deactivated: true });
+		expect(vibe).toContain('<ariadne-mode status="off">');
+		expect(vibe).toContain("leave the tool list while Vibe is active");
+		expect(vibe).not.toContain("remain listed");
+		expect(vibe).toContain("Earlier Director instructions are inactive");
+		expect(parseAriadneModeStatus(vibe)).toBe("off");
 	});
 });

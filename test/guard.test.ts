@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { ARIADNE_TOOL_NAMES } from "../src/ariadne/catalog";
 import { decideToolCall, type GuardDecision, type GuardFacts } from "../src/ariadne/guard";
 import type { Branch } from "../src/ariadne/ledger";
 
@@ -23,6 +24,7 @@ function branch(overrides: Partial<Branch> = {}): Branch {
 }
 
 const FACTS: GuardFacts = {
+	mode: true,
 	autonomy: "autopilot",
 	toolName: "read",
 	input: {},
@@ -195,5 +197,24 @@ describe("prompt-level tool discipline", () => {
 		for (const path of ["notes.txt", "local://x", "out://report", "agent://b1", "proc://b1/kill"]) {
 			expect(decide({ toolName: "write", input: { path } }).outcome).toEqual({ kind: "allow" });
 		}
+	});
+});
+
+describe("Ariadne mode off", () => {
+	test("blocks every Campaign tool with MODE_NOT_ACTIVE and allows other tools", () => {
+		const reason = "MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.";
+		for (const toolName of ARIADNE_TOOL_NAMES) {
+			expect(decide({ mode: false, toolName }).outcome).toEqual({ kind: "block", reason });
+		}
+		expect(decide({ mode: false, autonomy: "observer", toolName: "board" }).outcome).toEqual({
+			kind: "block",
+			reason,
+		});
+		for (const toolName of ["read", "bash", "write", "task", "custom_tool"]) {
+			expect(decide({ mode: false, toolName }).outcome).toEqual({ kind: "allow" });
+		}
+		expect(decide({ mode: false, autonomy: "observer", toolName: "read" }).outcome).toEqual({
+			kind: "allow",
+		});
 	});
 });

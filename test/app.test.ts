@@ -378,7 +378,6 @@ function persistedModeEntry(status: "on" | "off"): SessionEntryLike {
 		type: "custom_message",
 		customType: "ariadne.mode",
 		content: `<ariadne-mode status="${status}">\n${status}\n</ariadne-mode>`,
-		display: true,
 	};
 }
 
@@ -5080,7 +5079,6 @@ describe("restore sticky tools and mode messages", () => {
 		expect(latestModeContent(host)).toContain("<ariadne-director>");
 		expect(persistedModeMessages(host)).toHaveLength(1);
 		expect(persistedModeMessages(host)[0]?.content).toBe(latestModeContent(host));
-		expect(persistedModeMessages(host)[0]?.display).toBe(true);
 		expect(host.getBranch().some(entry => entry.type === "custom_message")).toBe(true);
 
 		await host.fire("session_start", { agent: MAIN });
@@ -5186,6 +5184,8 @@ describe("restore sticky tools and mode messages", () => {
 		expect(host.getActiveTools()).toEqual(["read", "bash"]);
 		expect(modeMessages(host)).toHaveLength(1);
 		expect(latestModeContent(host)).toContain('<ariadne-mode status="off">');
+		expect(latestModeContent(host)).toContain("leave the tool list while Vibe is active");
+		expect(latestModeContent(host)).not.toContain("remain listed");
 		const persisted = persistedModeMessages(host);
 		expect(persisted).toHaveLength(1);
 		expect(persisted[0]?.content).toContain('<ariadne-mode status="off">');
@@ -5718,6 +5718,8 @@ describe("Vibe exclusion and stripped tools", () => {
 		expect(host.getActiveTools()).toEqual(["read", "bash"]);
 		expect(modeMessages(host)).toHaveLength(2);
 		expect(latestModeContent(host)).toContain('<ariadne-mode status="off">');
+		expect(latestModeContent(host)).toContain("leave the tool list while Vibe is active");
+		expect(latestModeContent(host)).not.toContain("remain listed");
 		expect(host.status.has("ariadne")).toBe(false);
 
 		const noModes = await makeHost();
@@ -5732,6 +5734,17 @@ describe("Vibe exclusion and stripped tools", () => {
 		await replay.fire("session_start", { agent: MAIN });
 		expect(replay.getActiveTools()).toEqual(["read", "bash"]);
 		expect(latestModeContent(replay)).toContain('<ariadne-mode status="off">');
+	});
+
+	test("Vibe activation deactivates sticky Campaign tools while Ariadne is already off", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await host.runCommand("ariadne", "off");
+		expect(host.getActiveTools()).toContain("contract");
+		const messagesBefore = modeMessages(host).length;
+		await host.fire("mode_changed", { state: { vibe: { status: "active" } } });
+		expect(host.getActiveTools()).toEqual(["read", "bash"]);
+		expect(modeMessages(host)).toHaveLength(messagesBefore);
 	});
 
 	test("session shutdown clears the campaign UI", async () => {

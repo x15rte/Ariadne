@@ -1,6 +1,5 @@
 import { artifactDirectory, artifactRootPath, writeArtifactAtomically } from "./artifacts";
 import type { Campaign } from "./campaign";
-import { ARIADNE_TOOL_NAMES } from "./catalog";
 import { completeAriadneArguments } from "./completion";
 import { authorizationPromptOptions, DEFAULT_CONFIG, type Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
@@ -13,15 +12,18 @@ import { reclaimStale } from "./reclaim";
 import { normalizeSettledTaskResult } from "./task-result";
 import { hasReportDraftSource, parseReportDraft } from "./report-draft";
 import { createPatrol } from "./patrol";
-import { renderModeOffMessage, renderModeOnMessage } from "./prompts";
+import {
+	ARIADNE_MODE_MESSAGE_TYPE as MODE_CUSTOM_TYPE,
+	parseAriadneModeStatus,
+	renderModeOffMessage,
+	renderModeOnMessage,
+	type AriadneModeStatus,
+} from "./prompts";
 import { loadTemplate } from "./templates";
 import { attachUsageToLastAttempt } from "./usage";
 import type { RegisteredTools } from "./tools";
 
 const AUTONOMIES: Record<Autonomy, true> = { chair: true, autopilot: true, observer: true };
-const ARIADNE_TOOLS: ReadonlySet<string> = new Set(ARIADNE_TOOL_NAMES);
-const MODE_CUSTOM_TYPE = "ariadne.mode";
-const MODE_STATUS_PATTERN = /<ariadne-mode status="(on|off)">/;
 const UI_INTERVAL_MS = 1000;
 const RECLAIM_INTERVAL_MS = 1000;
 const EXPORT_USAGE = "Usage: /ariadne export <board|retro|seal>";
@@ -30,14 +32,11 @@ const OBSERVER_NEEDS_CONTRACT =
 	"OBSERVER_NEEDS_CONTRACT: observer is a mid-Campaign switch; set a Contract under chair or autopilot first, or leave Ariadne with /ariadne off.";
 type ExportSource = "board" | "retro" | "seal";
 
-function latestPersistedModeStatus(entries: readonly SessionEntryLike[]): "on" | "off" | undefined {
+function latestPersistedModeStatus(entries: readonly SessionEntryLike[]): AriadneModeStatus | undefined {
 	for (let index = entries.length - 1; index >= 0; index -= 1) {
 		const entry = entries[index];
 		if (entry === undefined || entry.customType !== MODE_CUSTOM_TYPE) continue;
-		if (typeof entry.content !== "string") return undefined;
-		const match = MODE_STATUS_PATTERN.exec(entry.content);
-		const status = match?.[1];
-		return status === "on" || status === "off" ? status : undefined;
+		return parseAriadneModeStatus(entry.content);
 	}
 	return undefined;
 }
@@ -267,7 +266,11 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		}
 		if (options.deactivate === true) await deactivateTools();
 		campaign.append({ type: "mode", mode: false, autonomy: state.autonomy });
-		host.sendMessage({ customType: MODE_CUSTOM_TYPE, content: renderModeOffMessage(), display: true });
+		host.sendMessage({
+			customType: MODE_CUSTOM_TYPE,
+			content: renderModeOffMessage({ deactivated: options.deactivate === true }),
+			display: true,
+		});
 		host.ui.notify(reason ?? "Ariadne off. Workers remain alive.", "info");
 	}
 
@@ -637,18 +640,10 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 	host.on("tool_call", async event => {
 		if (event.agent.kind !== "main") return undefined;
 		const state = campaign.state();
-		if (!state.mode) {
-			if (ARIADNE_TOOLS.has(event.toolName)) {
-				return {
-					block: true,
-					reason: "MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.",
-				};
-			}
-			return undefined;
-		}
 		const config = campaign.config();
 		const { toolName, input } = event;
 		const decision = decideToolCall({
+			mode: state.mode,
 			autonomy: state.autonomy,
 			toolName,
 			input,
@@ -784,7 +779,11 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				host.sendMessage({ customType: MODE_CUSTOM_TYPE, content: modeOnContent(), display: true });
 			}
 		} else if (replay.entered && latestMode !== "off") {
-			host.sendMessage({ customType: MODE_CUSTOM_TYPE, content: renderModeOffMessage(), display: true });
+			host.sendMessage({
+				customType: MODE_CUSTOM_TYPE,
+				content: renderModeOffMessage({ deactivated: vibeActive }),
+				display: true,
+			});
 		}
 		syncUi();
 		syncUiTimer();
@@ -811,9 +810,12 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 		syncUi();
 	});
 	host.on("mode_changed", async event => {
-		if (event.state.vibe.status === "active" && campaign.state().mode) {
+		if (event.state.vibe.status !== "active") return;
+		if (campaign.state().mode) {
 			await leave("Vibe activated; Ariadne exited to keep one director.", { deactivate: true });
+			return;
 		}
+		await deactivateTools();
 	});
 	host.on("session_compacting", async event => {
 		if (event.agent.kind !== "main" || !campaign.state().mode) return undefined;

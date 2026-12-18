@@ -125,6 +125,7 @@ const DIRECTOR_HELP_LINES: readonly (readonly [AriadneToolName, string])[] = [
 ];
 
 const GUARD_FACTS: GuardFacts = {
+	mode: true,
 	autonomy: "observer",
 	toolName: "board",
 	input: {},

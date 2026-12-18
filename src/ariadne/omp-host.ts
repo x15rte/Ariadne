@@ -42,7 +42,6 @@ interface OmpSessionEntry {
 	customType?: string;
 	data?: unknown;
 	content?: unknown;
-	display?: boolean;
 }
 
 interface OmpSessionManager {
@@ -309,7 +308,6 @@ function toSessionEntryLike(entry: OmpSessionEntry): SessionEntryLike {
 		if (entry.customType !== undefined) mapped.customType = entry.customType;
 		const content = customMessageText(entry.content);
 		if (content !== undefined) mapped.content = content;
-		if (entry.display !== undefined) mapped.display = entry.display;
 	}
 	return mapped;
 }

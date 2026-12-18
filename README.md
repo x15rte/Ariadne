@@ -122,8 +122,9 @@ surface: the guard writes no tool-policing record.
 
 The policy guard keeps only the invariants a prompt cannot guarantee: observer
 Autonomy reports only and cannot steer or kill; an isolated `task` requires a
-live Branch opened under the configured isolation preset; and `chair` Autonomy
-confirms the Contract.
+live Branch opened under the configured isolation preset; `chair` Autonomy
+confirms the Contract; and while Ariadne mode is off, Campaign tool calls are
+refused until `/ariadne`.
 
 ## Campaign tools
 

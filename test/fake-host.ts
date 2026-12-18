@@ -451,7 +451,6 @@ export class FakeHost implements AriadneHost {
 			type: "custom_message",
 			customType: message.customType,
 			content: message.content,
-			display: message.display ?? true,
 		});
 	}
 

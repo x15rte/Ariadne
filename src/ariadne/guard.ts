@@ -6,6 +6,7 @@ const OBSERVER_BLOCKED_TOOLS: Record<string, true> = { task: true };
 for (const name of ARIADNE_TOOL_NAMES) {
 	if (TOOL_CATALOG[name].observerBlocked) OBSERVER_BLOCKED_TOOLS[name] = true;
 }
+const ARIADNE_TOOL_SET: ReadonlySet<string> = new Set(ARIADNE_TOOL_NAMES);
 
 function writeTarget(input: Record<string, unknown>): string {
 	const value = input["path"];
@@ -42,6 +43,7 @@ export interface GuardDecision {
 }
 
 export interface GuardFacts {
+	mode: boolean;
 	autonomy: Autonomy;
 	toolName: string;
 	input: Record<string, unknown>;
@@ -54,7 +56,13 @@ function block(reason: string): GuardDecision {
 }
 
 export function decideToolCall(facts: GuardFacts): GuardDecision {
-	const { autonomy, toolName, input } = facts;
+	const { mode, autonomy, toolName, input } = facts;
+	if (!mode) {
+		if (ARIADNE_TOOL_SET.has(toolName)) {
+			return block("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.");
+		}
+		return { confirmContract: false, outcome: { kind: "allow" } };
+	}
 	const target = writeTarget(input);
 	if (autonomy === "observer") {
 		if (OBSERVER_BLOCKED_TOOLS[toolName] === true) {

@@ -184,7 +184,7 @@ export function renderHelp(config: AriadneConfig): string {
 		"",
 		"Policy",
 		"  Tool discipline is prompt-level: the Director inspects read-only and asks the chair before execution or file edits; the transcript is the audit surface.",
-		"  The guard hard-blocks only observer exclusions, isolated dispatch without a live Branch under the configured isolation preset, and an unconfirmed Contract under chair Autonomy.",
+		"  The guard hard-blocks only observer exclusions, isolated dispatch without a live Branch under the configured isolation preset, an unconfirmed Contract under chair Autonomy, and Campaign tool calls while Ariadne mode is off.",
 		"",
 		"Notices",
 		"  CHAIR_ATTENTION — advisory. Reports an unchanged recovery round and backs off for four patrol intervals; it does not stop Workers or gate the Seal.",

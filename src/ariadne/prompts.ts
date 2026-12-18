@@ -45,22 +45,50 @@ export interface ChairAttentionMessageInput {
 	rounds: number;
 }
 
+export const ARIADNE_MODE_MESSAGE_TYPE = "ariadne.mode";
+export type AriadneModeStatus = "on" | "off";
+const ARIADNE_MODE_TAG = /<ariadne-mode status="(on|off)">/;
+
+export function parseAriadneModeStatus(content: unknown): AriadneModeStatus | undefined {
+	if (typeof content !== "string") return undefined;
+	const status = ARIADNE_MODE_TAG.exec(content)?.[1];
+	return status === "on" || status === "off" ? status : undefined;
+}
+
+function modeBlock(status: AriadneModeStatus, body: string): string {
+	return `<ariadne-mode status="${status}">\n${body}\n</ariadne-mode>`;
+}
+
 export interface ModeOnMessageInput extends DirectorPromptInput {
 	toolNames: readonly string[];
 }
 
 export function renderModeOnMessage(input: ModeOnMessageInput): string {
-	return `<ariadne-mode status="on">
-${renderDirectorPrompt(input.toolNames, input)}
-</ariadne-mode>`;
+	return modeBlock("on", renderDirectorPrompt(input.toolNames, input));
 }
 
-export function renderModeOffMessage(): string {
-	return `<ariadne-mode status="off">
-Ariadne mode is off. Work as an ordinary omp agent on the Chair's request.
-Earlier Director instructions are inactive.
-The Ariadne tools remain listed and refuse calls until the Chair runs /ariadne.
-</ariadne-mode>`;
+export interface ModeOffMessageInput {
+	deactivated?: boolean;
+}
+
+export function renderModeOffMessage(input: ModeOffMessageInput = {}): string {
+	if (input.deactivated === true) {
+		return modeBlock(
+			"off",
+			[
+				"Ariadne mode is off. The Ariadne tools leave the tool list while Vibe is active.",
+				"Earlier Director instructions are inactive. Follow the active omp mode on the Chair's request.",
+			].join("\n"),
+		);
+	}
+	return modeBlock(
+		"off",
+		[
+			"Ariadne mode is off. Work as an ordinary omp agent on the Chair's request.",
+			"Earlier Director instructions are inactive.",
+			"The Ariadne tools remain listed and refuse calls until the Chair runs /ariadne.",
+		].join("\n"),
+	);
 }
 
 function untrustedList(label: string, values: readonly string[], empty = "none"): string {

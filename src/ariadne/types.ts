@@ -25,5 +25,4 @@ export interface SessionEntryLike {
 	customType?: string;
 	data?: unknown;
 	content?: string;
-	display?: boolean;
 }
