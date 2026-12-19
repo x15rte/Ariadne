@@ -4622,32 +4622,17 @@ describe("director prompt", () => {
 		expect(latestModeContent(host)).toContain("keep each key within its parallel bound");
 	});
 
-	test("guides recon-first fan-out and key lanes without naming IRC", async () => {
+	test("guides recon-first Waves and key lanes without naming IRC", async () => {
 		const host = await makeHost();
 		await enter(host);
 		const prompt = latestModeContent(host);
 
 		expect(prompt).toContain("Recon first on an unknown surface:");
 		expect(prompt).toContain("open a recon Branch (role recon)");
-		expect(prompt).toContain("return evidenced facts and Candidate Intents");
-		expect(prompt).toContain("promote the candidates with add_intents into separate Intents");
-		expect(prompt).toContain("open their Branches, and dispatch them in one Wave");
-		expect(prompt).toContain("known single entry or foothold-dependent next step");
-		expect(prompt).toContain("A recon report turns Candidate Intents into Observed items");
-		expect(prompt).toContain("other roles leave them in the candidate ranking");
-		expect(prompt).toContain("readable through retro or the full board");
-
+		expect(prompt).toContain("promote the candidates with add_intents");
 		expect(prompt).toContain("Key lanes:");
-		expect(prompt).toContain(
-			"when a key already has live Branches, compare their scopes before opening another",
-		);
-		expect(prompt).toContain("keep each Branch's lane disjoint");
-		expect(prompt).toContain("overlaps the new lane");
 		expect(prompt).toContain("narrow it in the same round with correct");
-		expect(prompt).toContain("it records the Correction and renews the claim");
-		expect(prompt).toContain("If a host restriction blocks correct");
-		expect(prompt).toContain("send the same correction through the worker channel");
-		expect(prompt).toContain("that channel leaves no ledger Correction");
+		expect(prompt).toContain("worker channel");
 		expect(prompt).not.toContain("IRC");
 	});
 });

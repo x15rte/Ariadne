@@ -207,8 +207,8 @@ export function createPatrol(host: AriadneHost, campaign: Campaign): Patrol {
 					stalledForMs(branch, agents, now, config.staleAfterMs) !== undefined
 				);
 			});
-		const budget = budgetOverruns(state, config, now).length > 0;
-		const otherActionable = openIntent || observed || suggestions || branchAlert || budget;
+		const budgetOverrun = budgetOverruns(state, config, now).length > 0;
+		const otherActionable = openIntent || observed || suggestions || branchAlert || budgetOverrun;
 		if (recoveryKeys.length === 0 && !otherActionable) return;
 		const backedOff =
 			recoveryKeys.length > 0 &&
