@@ -128,7 +128,7 @@ export const CONFIG_HELP: Record<keyof AriadneConfig, ConfigHelpEntry> = {
 		special: "0 = no global cap; per-key 0 = no per-key limit",
 	},
 	patrolIntervalMs: {
-		description: "Patrol wake interval in milliseconds.",
+		description: "Patrol wake interval in milliseconds; wakes an idle Director only for actionable work.",
 		special: "0 = disabled; non-zero below 60000 falls back to 600000",
 	},
 	crosscheckWindowMs: { description: "Window for a sibling to crosscheck a verified cover.", special: "0 = unset" },
@@ -187,6 +187,7 @@ export function renderHelp(config: AriadneConfig): string {
 		"  The guard hard-blocks only observer exclusions, isolated dispatch without a live Branch under the configured isolation preset, an unconfirmed Contract under chair Autonomy, and Campaign tool calls while Ariadne mode is off.",
 		"",
 		"Notices",
+		"  Patrol — fixed-interval wake in the main session for an idle Director, only when work is actionable: a Recovery round, an open Intent without a live Branch, an open Observed item or Suggestion, a Branch alert, or a budget overrun. Healthy live work alone does not wake it; Recovery keeps its four-interval CHAIR_ATTENTION backoff.",
 		"  CHAIR_ATTENTION — advisory. Reports an unchanged recovery round and backs off for four patrol intervals; it does not stop Workers or gate the Seal.",
 		"",
 		"Director tools",

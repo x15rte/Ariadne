@@ -215,6 +215,59 @@ describe("director and worker prompt contracts", () => {
 		expect(disabled).toContain("<ariadne-director>");
 	});
 
+	test("the director prompt places recon-first and key-lanes rules beside their related rules", () => {
+		const prompt = renderDirectorPrompt(names);
+		const rules = prompt.slice(prompt.indexOf("Rules:"), prompt.indexOf("</ariadne-director>"));
+		const lines = rules.split("\n");
+		const facts = lines.findIndex(line => line.startsWith("- Facts are observed items;"));
+		const recon = lines.findIndex(line => line.startsWith("- Recon first on an unknown surface:"));
+		const drift = lines.findIndex(line =>
+			line.startsWith("- A drifting Branch stays on its brief through correct;"),
+		);
+		const lanes = lines.findIndex(line => line.startsWith("- Key lanes:"));
+		expect(facts).toBeGreaterThan(-1);
+		expect(recon).toBe(facts + 1);
+		expect(drift).toBeGreaterThan(-1);
+		expect(lanes).toBe(drift + 1);
+		expect(prompt.split("Recon first on an unknown surface").length - 1).toBe(1);
+		expect(prompt.split("Key lanes").length - 1).toBe(1);
+		for (const expected of [
+			"open a recon Branch (role recon)",
+			"Candidate Intents",
+			"add_intents",
+			"separate Intents",
+			"one Wave",
+			"known single entry or foothold-dependent next step",
+			"Observed items",
+			"other roles leave them in the candidate ranking",
+			"retro or the full board",
+			"live Branches",
+			"compare their scopes",
+			"disjoint",
+			"overlaps the new lane",
+			"same round with correct (it records the Correction and renews the claim)",
+			"host restriction blocks correct",
+			"worker channel",
+			"leaves no ledger Correction",
+		]) {
+			expect(prompt).toContain(expected);
+		}
+		expect(prompt).not.toContain("IRC");
+	});
+
+	test("the director guidance resolves add_intents, retro, and correct through the tool names", () => {
+		const prefixed = names.map(name => `ariadne_${name}`);
+		const prompt = renderDirectorPrompt(prefixed);
+		expect(prompt).toContain(
+			"promote the candidates with ariadne_add_intents into separate Intents",
+		);
+		expect(prompt).toContain("readable through ariadne_retro or the full board");
+		expect(prompt).toContain(
+			"narrow it in the same round with ariadne_correct (it records the Correction and renews the claim)",
+		);
+		expect(prompt).toContain("If a host restriction blocks ariadne_correct, send the same correction");
+	});
+
 	test("an authorization statement replaces only the premise", () => {
 		const prompt = renderDirectorPrompt(names, {
 			authorizationStatement: "Chair-approved lab campaign.",

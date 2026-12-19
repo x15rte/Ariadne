@@ -1,8 +1,8 @@
 import type { Campaign } from "./campaign";
 import type { AriadneConfig } from "./config";
 import type { AriadneHost } from "./host";
-import { projectCoverage } from "./coverage";
-import { stalledForMs } from "./findings";
+import { branchLiveness, projectCoverage } from "./coverage";
+import { budgetOverruns, stalledForMs } from "./findings";
 import {
 	effectiveBudget,
 	isLive,
@@ -170,12 +170,14 @@ export function createPatrol(host: AriadneHost, campaign: Campaign): Patrol {
 		if (!host.isIdle()) return;
 		const config = campaign.config();
 		const now = host.now();
+		let effortAlerted = false;
 		for (const branch of Object.values(state.branches)) {
 			if (!isLive(branch) || branch.effortMs === undefined) continue;
 			if (branch.spawn === undefined && branch.status !== "running") continue;
 			const started = branch.spawn?.at ?? branch.createdAt;
 			if (now - started < branch.effortMs || alertedEffort.has(branch.id)) continue;
 			alertedEffort.add(branch.id);
+			effortAlerted = true;
 			host.ui.notify(
 				`Ariadne: EFFORT_WINDOW Branch ${branch.id} passed its ${branch.effortMs}ms advisory window.`,
 				"warning",
@@ -185,28 +187,36 @@ export function createPatrol(host: AriadneHost, campaign: Campaign): Patrol {
 				{ attribution: "agent" },
 			);
 		}
-		const coverage = projectCoverage(state, host.agents.list());
+		const agents = host.agents.list();
+		const liveBranches = Object.values(state.branches).filter(isLive);
 		const recoveryKeys = emptyRequiredKeys(state);
-		const live = Object.values(state.branches).some(isLive);
-		const open = Object.values(state.intents).some(intent => intent.status === "open");
+		const openIntent = Object.values(state.intents).some(
+			intent =>
+				intent.status === "open" &&
+				!liveBranches.some(branch => branch.intentId === intent.id),
+		);
 		const observed = state.observations.some(item => item.status === "open");
 		const suggestions = listSuggestions(campaign).some(item => item.status === "open");
-		const hasWork =
-			recoveryKeys.length > 0 ||
-			live ||
-			open ||
-			observed ||
-			suggestions ||
-			coverage.counts.frontier > 0;
-		if (!hasWork) return;
+		const branchAlert =
+			effortAlerted ||
+			liveBranches.some(branch => {
+				const liveness = branchLiveness(branch, agents);
+				return (
+					liveness === "orphaned" ||
+					liveness === "quiet" ||
+					stalledForMs(branch, agents, now, config.staleAfterMs) !== undefined
+				);
+			});
+		const budget = budgetOverruns(state, config, now).length > 0;
+		const otherActionable = openIntent || observed || suggestions || branchAlert || budget;
+		if (recoveryKeys.length === 0 && !otherActionable) return;
 		const backedOff =
 			recoveryKeys.length > 0 &&
 			recoveryKeys.every(key => {
 				const entry = recovery.get(key.id);
 				return entry !== undefined && entry.attention && now < entry.nextAt;
 			});
-		const otherWork = live || open || observed || suggestions;
-		if (backedOff && !otherWork) return;
+		if (backedOff && !otherActionable) return;
 		await host.sendUserMessage(renderPatrolMessage({ digest: digestFor(host, campaign) }), {
 			attribution: "agent",
 		});

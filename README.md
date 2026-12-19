@@ -165,9 +165,15 @@ and it writes no Intent, Branch, or Attempt.
   validated wait, or retirement. Three unchanged rounds back off and raise a
   `CHAIR_ATTENTION` notice for four patrol intervals; it is advisory, does not
   stop Workers, and does not gate the Seal.
-- Patrol wakes the Director in the main session with a code-computed digest;
-  Workers keep running until they report, the Chair cancels them, or a lost Claim
-  ends their turn.
+- Patrol is the fixed-interval wake in the main session: while the Director is
+  idle it sends a code-computed digest only when work is actionable — a Recovery
+  round, an open Intent without a live Branch, an open Observed item or
+  Suggestion, a Branch alert (an eligible effort window, orphaned or quiet
+  liveness, or a stall when `staleAfterMs` is configured), or a budget overrun.
+  Healthy live work alone does not wake it. Persistent actionable conditions
+  repeat each interval; Recovery rounds keep their three-round `CHAIR_ATTENTION`
+  backoff. Workers keep running until they report, the Chair cancels them, or a
+  lost Claim ends their turn.
 - `seal` requires every required key verified or retired, every Intent resolved
   or retired, every observed item promoted or retired, and every live Branch
   terminal. The Verdict is `proven`, `closed_with_gaps`, or `incomplete`.
@@ -216,8 +222,9 @@ ARIADNE_CONFIG='{"maxParallelPerKey":3,"patrolIntervalMs":300000,"staleAfterMs":
   per key; `0` = no global cap), `maxBranches`,
   `maxActiveBranches`, `maxAttemptsPerKey` (counts delivered Attempts),
   `minAttempts`, `maxWallClockMs`, `maxCandidateIntents`
-- **Time and liveness**: `patrolIntervalMs` (`600000`; `0` disables; below `60000`
-  falls back to the default), `staleAfterMs`, `autoReclaim`, `crosscheckWindowMs`
+- **Time and liveness**: `patrolIntervalMs` (`600000`; actionable-only wakes;
+  `0` disables; below `60000` falls back to the default), `staleAfterMs`,
+  `autoReclaim`, `crosscheckWindowMs`
 - **Advisory windows**: `effortMs`, `checkpointEveryMs`
 - **Evidence**: `evidenceMaxBytes`, `evidenceTtlMs`, `rehashEvidence`
   (`false`)
