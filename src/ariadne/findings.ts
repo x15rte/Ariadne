@@ -11,7 +11,7 @@ import {
 import type { AriadneState, Branch, CoverageKey } from "./ledger";
 import { effectiveBudget, effectiveMinAttempts, isLive, isVerified } from "./ledger";
 import type { AgentLiveness } from "./types";
-import { campaignUsage, formatCost } from "./usage";
+import { campaignUsage, formatCost, usageBudgetOverruns } from "./usage";
 
 export interface SealFinding {
 	code: string;
@@ -149,15 +149,12 @@ export function budgetOverruns(
 	}
 	if (budget.maxTokens !== undefined || budget.maxCost !== undefined) {
 		const usage = campaignUsage(branches);
-		if (
-			budget.maxTokens !== undefined &&
-			usage.tokens !== undefined &&
-			usage.tokens >= budget.maxTokens
-		) {
-			overruns.push(`tokens ${usage.tokens} >= ${budget.maxTokens}`);
-		}
-		if (budget.maxCost !== undefined && usage.cost !== undefined && usage.cost >= budget.maxCost) {
-			overruns.push(`cost ${formatCost(usage.cost)} >= ${formatCost(budget.maxCost)}`);
+		for (const overrun of usageBudgetOverruns(budget, usage)) {
+			if (overrun.field === "maxTokens") {
+				overruns.push(`tokens ${overrun.used} >= ${overrun.cap}`);
+			} else {
+				overruns.push(`cost ${formatCost(overrun.used)} >= ${formatCost(overrun.cap)}`);
+			}
 		}
 	}
 	return overruns;

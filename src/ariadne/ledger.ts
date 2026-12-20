@@ -58,7 +58,7 @@ const INTEGER_BUDGET_FIELDS = [
 	"maxActiveBranches",
 	"maxTokens",
 ] as const;
-const BUDGET_FIELDS = [...INTEGER_BUDGET_FIELDS, "maxCost"] as const;
+export const BUDGET_FIELDS = [...INTEGER_BUDGET_FIELDS, "maxCost"] as const;
 
 export interface Contract {
 	goal: string;

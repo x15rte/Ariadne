@@ -82,7 +82,19 @@ export async function rehashEvidence(
 				});
 				continue;
 			}
-			const current = await host.fs.hash(evidence.value);
+			let current: string;
+			try {
+				current = await host.fs.hash(evidence.value);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				findings.add({
+					code: "EVIDENCE_UNREADABLE",
+					message: `Path evidence "${evidence.value}" on ${where} could not be hashed: ${message}.`,
+					key: branch.covers,
+					branchId: branch.id,
+				});
+				continue;
+			}
 			if (current !== evidence.sha256) {
 				findings.add({
 					code: "EVIDENCE_CHANGED",

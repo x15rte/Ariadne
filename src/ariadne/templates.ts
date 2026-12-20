@@ -3,6 +3,7 @@ import type { AriadneConfig } from "./config";
 import type { AriadneHost } from "./host";
 import {
 	AriadneError,
+	BUDGET_FIELDS,
 	initialState,
 	validateContract,
 	type Budget,
@@ -13,14 +14,6 @@ import {
 const TEMPLATE_NAME = /^[A-Za-z0-9._-]+$/;
 const TEMPLATE_KEYS = ["goal", "covers", "constraints", "budget"] as const;
 const COVER_KEYS = ["id", "description", "required", "evidenceHint", "minAttempts", "parallel"] as const;
-const BUDGET_KEYS = [
-	"maxBranches",
-	"maxAttemptsPerKey",
-	"maxWallClockMs",
-	"maxActiveBranches",
-	"maxTokens",
-	"maxCost",
-] as const;
 
 export function templatePathFor(artifactRoot: string, name: string): string {
 	return artifactRootPath(artifactRoot, "templates", `${name}.json`);
@@ -91,7 +84,7 @@ export async function loadTemplate(
 		if (typeof budget !== "object" || budget === null || Array.isArray(budget)) {
 			throw new AriadneError("TEMPLATE_BUDGET_INVALID", `Template ${name}: budget must be an object.`);
 		}
-		rejectUnknownKeys(budget as Record<string, unknown>, BUDGET_KEYS, `Template ${name}: budget`);
+		rejectUnknownKeys(budget as Record<string, unknown>, BUDGET_FIELDS, `Template ${name}: budget`);
 	}
 
 	const draft: ContractDraft = {

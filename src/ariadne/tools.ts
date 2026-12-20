@@ -53,7 +53,14 @@ import {
 	type SealReceipt,
 } from "./ledger";
 import type { AgentLiveness } from "./types";
-import { campaignUsage, formatCost, formatUsage, formatUsageTotal, hasAttemptUsage } from "./usage";
+import {
+	campaignUsage,
+	formatCost,
+	formatUsage,
+	formatUsageTotal,
+	hasAttemptUsage,
+	usageBudgetOverruns,
+} from "./usage";
 
 export interface RegisteredTools {
 	names: AriadneToolName[];
@@ -358,20 +365,19 @@ function assertDispatchBudget(
 	}
 	if (budget.maxTokens === undefined && budget.maxCost === undefined) return;
 	const usage = campaignUsage(Object.values(state.branches));
-	if (
-		budget.maxTokens !== undefined &&
-		usage.tokens !== undefined &&
-		usage.tokens >= budget.maxTokens
-	) {
+	const overruns = usageBudgetOverruns(budget, usage);
+	const tokenOverrun = overruns.find(overrun => overrun.field === "maxTokens");
+	if (tokenOverrun !== undefined) {
 		throw new AriadneError(
 			"BUDGET_TOKENS",
-			`Token budget ${budget.maxTokens} reached (${usage.tokens} known tokens).`,
+			`Token budget ${tokenOverrun.cap} reached (${tokenOverrun.used} known tokens).`,
 		);
 	}
-	if (budget.maxCost !== undefined && usage.cost !== undefined && usage.cost >= budget.maxCost) {
+	const costOverrun = overruns.find(overrun => overrun.field === "maxCost");
+	if (costOverrun !== undefined) {
 		throw new AriadneError(
 			"BUDGET_COST",
-			`Cost budget ${formatCost(budget.maxCost)} reached (${formatCost(usage.cost)} known cost).`,
+			`Cost budget ${formatCost(costOverrun.cap)} reached (${formatCost(costOverrun.used)} known cost).`,
 		);
 	}
 }

@@ -1,4 +1,4 @@
-import type { Attempt, Branch, UsageRecord } from "./ledger";
+import type { Attempt, Branch, Budget, UsageRecord } from "./ledger";
 
 export interface UsageTotal {
 	tokens?: number;
@@ -35,6 +35,26 @@ export function formatUsageTotal(total: UsageTotal): string {
 	if (total.cost !== undefined) parts.push(`cost=${formatCost(total.cost)}`);
 	const text = parts.length === 0 ? "none" : parts.join(" ");
 	return total.partial === true ? `${text} (partial)` : text;
+}
+
+export interface UsageBudgetOverrun {
+	field: "maxTokens" | "maxCost";
+	used: number;
+	cap: number;
+}
+
+export function usageBudgetOverruns(
+	budget: Pick<Budget, "maxTokens" | "maxCost">,
+	usage: UsageTotal,
+): UsageBudgetOverrun[] {
+	const overruns: UsageBudgetOverrun[] = [];
+	if (budget.maxTokens !== undefined && usage.tokens !== undefined && usage.tokens >= budget.maxTokens) {
+		overruns.push({ field: "maxTokens", used: usage.tokens, cap: budget.maxTokens });
+	}
+	if (budget.maxCost !== undefined && usage.cost !== undefined && usage.cost >= budget.maxCost) {
+		overruns.push({ field: "maxCost", used: usage.cost, cap: budget.maxCost });
+	}
+	return overruns;
 }
 
 export function hasAttemptUsage(branch: Branch): boolean {

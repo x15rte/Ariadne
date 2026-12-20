@@ -2000,6 +2000,23 @@ describe("seal", () => {
 		expect(data.passed).toBe(true);
 	});
 
+	test("a re-hash error warns without failing seal", async () => {
+		const host = await makeHost({ config: { rehashEvidence: true, sealReport: false } });
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt", "original");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		host.setHashFailure("hash unavailable");
+
+		const data = sealDetails(await ok(host, "seal", {}));
+		expect(codes(data.warnings)).toContain("EVIDENCE_UNREADABLE");
+		expect(data.reportText).toContain("EVIDENCE_UNREADABLE");
+		expect(data.verdict).toBe("proven");
+		expect(data.passed).toBe(true);
+	});
+
 	test("re-hash is on by default and warns on changed and missing evidence", async () => {
 		const host = await makeHost();
 		await enter(host);
