@@ -2,6 +2,7 @@ import { createCampaign } from "./campaign";
 import { resolveConfiguration } from "./config";
 import type { AriadneHost } from "./host";
 import { registerMode } from "./mode";
+import { createModelReuseNoticer } from "./models";
 import { registerTools } from "./tools";
 
 export async function createAriadne(host: AriadneHost): Promise<void> {
@@ -11,6 +12,7 @@ export async function createAriadne(host: AriadneHost): Promise<void> {
 		warn: message => host.warn(message),
 	});
 	const campaign = createCampaign(host, initial);
-	const tools = registerTools(host, campaign);
-	registerMode(host, campaign, tools);
+	const modelReuse = createModelReuseNoticer(host);
+	const tools = registerTools(host, campaign, modelReuse);
+	registerMode(host, campaign, tools, modelReuse);
 }

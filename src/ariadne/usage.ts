@@ -8,7 +8,7 @@ export interface UsageTotal {
 	partial?: boolean;
 }
 
-function formatCost(cost: number): string {
+export function formatCost(cost: number): string {
 	const text = cost
 		.toFixed(4)
 		.replace(/0+$/u, "")

@@ -35,25 +35,25 @@
       },
       "maxAttemptsPerKey": {
         "type": "number",
-        "description": "Per-key attempt ceiling; 0 leaves it unset.",
+        "description": "Fallback per-key attempt ceiling when the Contract budget omits it; advisory; 0 leaves it unset.",
         "default": 0,
         "min": 0
       },
       "maxBranches": {
         "type": "number",
-        "description": "Total Branch budget for a campaign; 0 leaves it unset.",
+        "description": "Fallback total Branch budget for a campaign when the Contract budget omits it; 0 leaves it unset.",
         "default": 0,
         "min": 0
       },
       "maxActiveBranches": {
         "type": "number",
-        "description": "Concurrent active Branch budget; 0 leaves it unset.",
+        "description": "Fallback concurrent active Branch budget when the Contract budget omits it; advisory; 0 leaves it unset.",
         "default": 0,
         "min": 0
       },
       "maxWallClockMs": {
         "type": "number",
-        "description": "Campaign wall-clock budget in milliseconds; 0 leaves it unset.",
+        "description": "Fallback campaign wall-clock budget in milliseconds when the Contract budget omits it; advisory; 0 leaves it unset.",
         "default": 0,
         "min": 0
       },
@@ -76,15 +76,15 @@
       },
       "boardCompactTokens": {
         "type": "number",
-        "description": "Token budget for the compact Board.",
-        "default": 2000,
-        "min": 1
+        "description": "Token budget for the compact Board; 0 means unlimited.",
+        "default": 0,
+        "min": 0
       },
       "retroRecentAttempts": {
         "type": "number",
-        "description": "Recent attempts shown in Retro.",
-        "default": 10,
-        "min": 1
+        "description": "Recent attempts shown in Retro; 0 means unlimited.",
+        "default": 0,
+        "min": 0
       },
       "evidenceMaxBytes": {
         "type": "number",
@@ -101,7 +101,7 @@
       "rehashEvidence": {
         "type": "boolean",
         "description": "Re-hash evidence on every check.",
-        "default": false
+        "default": true
       },
       "briefMaxTokens": {
         "type": "number",
@@ -131,8 +131,20 @@
       },
       "lessons": {
         "type": "boolean",
-        "description": "Append lessons from sealed campaigns.",
+        "description": "Write a bounded Lesson to lessons.md on Seal when an Attempt exists.",
         "default": false
+      },
+      "lessonsMaxBlocks": {
+        "type": "number",
+        "description": "Maximum Lesson blocks retained in lessons.md; the newest Lesson block is always kept.",
+        "default": 50,
+        "min": 1
+      },
+      "lessonsMaxBytes": {
+        "type": "number",
+        "description": "Maximum bytes retained in lessons.md; the newest Lesson block is always kept.",
+        "default": 65536,
+        "min": 1
       },
       "defaultTier": {
         "type": "enum",

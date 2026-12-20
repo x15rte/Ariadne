@@ -140,6 +140,66 @@ describe("budgetOverruns", () => {
 			"live branches 1 > 0",
 		]);
 	});
+
+	test("uses the Contract active-branch cap and known per-spawn token and cost totals", () => {
+		const state = makeState(
+			[
+				makeBranch({
+					id: "b1",
+					covers: "a",
+					spawn: { at: NOW, agentId: "w1", usage: { tokens: 60, cost: 0.2 } },
+				}),
+				makeBranch({
+					id: "b2",
+					covers: "b",
+					spawn: { at: NOW, agentId: "w2" },
+				}),
+			],
+			[key("a", true), key("b", false)],
+			{ maxActiveBranches: 1, maxTokens: 50, maxCost: 0.1 },
+		);
+
+		const overruns = budgetOverruns(
+			state,
+			{ ...DEFAULT_CONFIG, maxActiveBranches: 5 },
+			NOW,
+		);
+
+		expect(overruns).toEqual([
+			"live branches 2 > 1",
+			"tokens 60 >= 50",
+			"cost $0.2 >= $0.1",
+		]);
+		const scan = scanFindings({ state, config: DEFAULT_CONFIG, agents: [], now: NOW });
+		expect(attentionLines(scan.findings)).toEqual([
+			"ACTIVE_BRANCH_LIMIT 2 > 1",
+			"BUDGET_OVERRUN live branches 2 > 1; tokens 60 >= 50; cost $0.2 >= $0.1",
+		]);
+		const activeLimit = scan.findings.find(finding => finding.code === "ACTIVE_BRANCH_LIMIT");
+		expect(activeLimit?.sealed).toBe(false);
+		expect(scan.findings.find(finding => finding.code === "BUDGET_OVERRUN")?.sealed).toBe(true);
+	});
+
+	test("partial usage compares only known totals and invents no missing cost", () => {
+		const state = makeState(
+			[
+				makeBranch({
+					id: "b1",
+					covers: "a",
+					spawn: { at: NOW, agentId: "w1", usage: { tokens: 40 } },
+				}),
+				makeBranch({
+					id: "b2",
+					covers: "b",
+					spawn: { at: NOW, agentId: "w2" },
+				}),
+			],
+			[key("a", true), key("b", false)],
+			{ maxTokens: 40, maxCost: 0.01 },
+		);
+
+		expect(budgetOverruns(state, DEFAULT_CONFIG, NOW)).toEqual(["tokens 40 >= 40"]);
+	});
 });
 
 describe("stalledForMs", () => {

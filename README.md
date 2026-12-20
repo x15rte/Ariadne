@@ -180,9 +180,23 @@ and it writes no Intent, Branch, or Attempt.
 
 ## Budgets, Checkpoints, and evidence
 
-- Budgets are opt-in and unset by default. A cap gates new work only: a terminal
-  outcome is always recorded, a running Worker keeps running, and `BUDGET_OVERRUN`
-  shows on the board and in the Seal.
+- Budgets are opt-in and unset by default. The Contract `budget` accepts
+  `maxBranches`, `maxAttemptsPerKey`, `maxWallClockMs`, `maxActiveBranches`,
+  `maxTokens`, and `maxCost` (in `UsageRecord.cost` units). Values are positive;
+  omitting a field means unlimited, and lowering any field is a destructive
+  revision. `maxBranches` blocks new dispatch on every Branch-creating path,
+  including `resume`; reaching `maxTokens` or `maxCost` blocks new dispatch with
+  `BUDGET_TOKENS` or `BUDGET_COST`. `maxAttemptsPerKey`, `maxWallClockMs`, and
+  `maxActiveBranches` are advisory.
+- Omitted `maxBranches`, `maxAttemptsPerKey`, `maxWallClockMs`, and
+  `maxActiveBranches` fall back to their optional host config limits; Contract
+  values override config. `maxTokens` and `maxCost` exist only in the Contract
+  budget and have no config keys.
+- A cap gates new work only: a terminal outcome or checkpoint is always recorded,
+  a running Worker keeps running, and `BUDGET_OVERRUN` shows on the Board and
+  Retro, in Seal warnings, and wakes Patrol using known per-spawn usage; partial
+  usage reports only known totals. `maxActiveBranches` also shows an
+  `ACTIVE_BRANCH_LIMIT` attention line on the Board and Retro.
 - Every Coverage key may declare a `parallel` bound. `maxParallelPerKey` is the
   global hard cap and defaults to `0` (no global cap). The effective bound is the
   key value when the global is `0`, the smaller value when both are set, and the
@@ -219,22 +233,39 @@ ARIADNE_CONFIG='{"maxParallelPerKey":3,"patrolIntervalMs":300000,"staleAfterMs":
 - **Authorization**: `authorization` (`true`), `authorizationStatement` (unset;
   replaces the premise)
 - **Work limits**: `maxParallelPerKey` (`0`; global hard cap on active Intents
-  per key; `0` = no global cap), `maxBranches`,
-  `maxActiveBranches`, `maxAttemptsPerKey` (counts delivered Attempts),
-  `minAttempts`, `maxWallClockMs`, `maxCandidateIntents`
+  per key; `0` = no global cap), `maxBranches`, `maxActiveBranches`,
+  `maxAttemptsPerKey` (counts delivered Attempts), `minAttempts`,
+  `maxWallClockMs`, `maxCandidateIntents`. `maxBranches`, `maxActiveBranches`,
+  `maxAttemptsPerKey`, and `maxWallClockMs` are optional host fallbacks when the
+  Contract budget omits them; `maxTokens` and `maxCost` are Contract-only and
+  have no config key.
 - **Time and liveness**: `patrolIntervalMs` (`600000`; actionable-only wakes;
   `0` disables; below `60000` falls back to the default), `staleAfterMs`,
   `autoReclaim`, `crosscheckWindowMs`
 - **Advisory windows**: `effortMs`, `checkpointEveryMs`
 - **Evidence**: `evidenceMaxBytes`, `evidenceTtlMs`, `rehashEvidence`
-  (`false`)
-- **Digest and artifacts**: `boardCompactTokens` (`2000`), `retroRecentAttempts`
-  (`10`), `briefMaxTokens`, `artifactRoot` (`.omp/ariadne`), `sealReport`
-  (`true`), `boardSnapshot` (`false`), `compactionDigest` (`true`), `lessons`
-  (`false`)
+  (`true`; re-hashes path evidence at Seal and warns without downgrading a
+  verified Branch)
+- **Digest and artifacts**: `boardCompactTokens` (`0`; unlimited),
+  `retroRecentAttempts` (`0`; unlimited), `briefMaxTokens`, `artifactRoot`
+  (`.omp/ariadne`), `sealReport` (`true`), `boardSnapshot` (`false`),
+  `compactionDigest` (`true`)
+- **Lessons**: `lessons` (`false`; off by default),
+  `lessonsMaxBlocks` (`50`; positive integer), `lessonsMaxBytes` (`65536`;
+  positive integer). When enabled, every Seal with at least one Attempt writes
+  one flat Markdown Lesson block under the artifact root; retention keeps the
+  newest block and drops oldest complete `##` blocks until both limits are
+  met. Worker and Director free text is wrapped in the untrusted-data
+  boundary; raw evidence values are omitted. When enabled, the Director prompt
+  and each Worker brief carry a Lessons pointer to `lessons.md` for advisory
+  guidance at Campaign start or during a Recovery round. A Lesson is guidance,
+  never evidence. There is no embeddings, vector store, or retrieval service.
 
-Optional positive integers are unset by default; `0` clears one, except
-`boardCompactTokens` and `retroRecentAttempts`, which keep their minimum.
+Optional positive integers are unset by default; `0` clears one. For
+`boardCompactTokens` and `retroRecentAttempts`, `0` means unlimited while a
+non-zero value still caps the compact Board or recent Retro rows.
+`lessonsMaxBlocks` and `lessonsMaxBytes` require positive integers; `0` or an
+invalid value warns and falls back to the default.
 
 ## Artifacts
 
@@ -245,7 +276,8 @@ The Ledger lives in the omp session branch. Files are written under
 - `<campaign-id>/exports/{board,retro,seal}.md` and `.json` — explicit exports.
 - `<campaign-id>/board.md` — board snapshot when `boardSnapshot` is enabled.
 - `templates/<name>.json` — reusable Contract templates.
-- `lessons.md` — sealed-Campaign lessons when `lessons` is enabled.
+- `lessons.md` — flat Markdown Lessons from sealed Campaigns when `lessons` is
+  enabled, bounded by `lessonsMaxBlocks` and `lessonsMaxBytes`.
 
 ## Development
 

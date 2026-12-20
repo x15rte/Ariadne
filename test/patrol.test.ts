@@ -284,6 +284,71 @@ describe("patrol digest", () => {
 		expect(host.kills).toEqual([]);
 	});
 
+	test("token and cost overruns wake the idle Director and the digest carries every budget field", async () => {
+		const host = await makeHost();
+		await host.runCommand("ariadne");
+		await host.runTool("contract", {
+			goal: "Prove the campaign",
+			covers: [{ id: "a", description: "Property a", required: true }],
+			constraints: ["read-only"],
+			budget: {
+				maxBranches: 4,
+				maxAttemptsPerKey: 2,
+				maxWallClockMs: 1000,
+				maxActiveBranches: 2,
+				maxTokens: 50,
+				maxCost: 0.25,
+			},
+		});
+		await open(host, "b1");
+		await bindWorker(host, "b1");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-2",
+						status: "completed",
+						tokens: 60,
+						usage: { cost: { total: 0.3 } },
+					},
+				],
+			},
+			isError: false,
+		});
+		const before = host.sentUserMessages.length;
+		await host.tick();
+		expect(host.sentUserMessages.length).toBe(before + 1);
+		const digest = lastUserMessage(host);
+		expect(digest).toContain(
+			"budget=branches<=4,delivered/key<=2,wall<=1000ms,active<=2,tokens<=50,cost<=$0.25",
+		);
+		expect(host.kills).toEqual([]);
+	});
+
+	test("an advisory Contract active-branch cap wakes the idle Director", async () => {
+		const host = await makeHost();
+		await host.runCommand("ariadne");
+		await host.runTool("contract", {
+			goal: "Prove the campaign",
+			covers: [
+				{ id: "a", description: "Property a", required: true },
+				{ id: "b", description: "Property b", required: false },
+			],
+			constraints: ["read-only"],
+			budget: { maxActiveBranches: 1 },
+		});
+		await open(host, "b1", "a");
+		await open(host, "b2", "b");
+		const before = host.sentUserMessages.length;
+		await host.tick();
+		expect(host.sentUserMessages.length).toBe(before + 1);
+		expect(lastUserMessage(host)).toContain("budget=active<=1");
+		expect(host.kills).toEqual([]);
+	});
+
 	test("backed-off recovery alone sends nothing while another actionable condition sends a digest without recovery messages", async () => {
 		const host = await makeHost();
 		await host.runCommand("ariadne");

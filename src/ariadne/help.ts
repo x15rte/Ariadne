@@ -97,15 +97,27 @@ export const CONFIG_HELP: Record<keyof AriadneConfig, ConfigHelpEntry> = {
 		special: "empty = built-in premise",
 	},
 	minAttempts: { description: "Floor on attempts recorded for a required key.", special: "0 = unset" },
-	maxAttemptsPerKey: { description: "Cap on attempts recorded for one coverage key.", special: "0 = unset" },
-	maxBranches: { description: "Cap on branches in the campaign.", special: "0 = unset" },
-	maxActiveBranches: { description: "Cap on simultaneously live branches.", special: "0 = unset" },
-	maxWallClockMs: { description: "Wall-clock budget for the campaign.", special: "0 = unset" },
+	maxAttemptsPerKey: {
+		description: "Fallback cap on attempts recorded for one coverage key when the Contract budget omits it; advisory.",
+		special: "0 = unset",
+	},
+	maxBranches: {
+		description: "Fallback cap on branches in the campaign when the Contract budget omits it.",
+		special: "0 = unset",
+	},
+	maxActiveBranches: {
+		description: "Fallback cap on simultaneously live branches when the Contract budget omits it; advisory.",
+		special: "0 = unset",
+	},
+	maxWallClockMs: {
+		description: "Fallback wall-clock budget for the campaign when the Contract budget omits it; advisory.",
+		special: "0 = unset",
+	},
 	maxCandidateIntents: { description: "Cap on observed items awaiting promotion.", special: "0 = unset" },
 	staleAfterMs: { description: "Age after which a claim or worker is stale.", special: "0 = unset" },
 	autoReclaim: { description: "Reclaim stale branches automatically." },
-	boardCompactTokens: { description: "Token budget for the compact board digest.", special: "minimum 1" },
-	retroRecentAttempts: { description: "Recent attempts shown per key in retro.", special: "minimum 1" },
+	boardCompactTokens: { description: "Token budget for the compact board digest.", special: "0 = unlimited" },
+	retroRecentAttempts: { description: "Recent attempts shown per key in retro.", special: "0 = unlimited" },
 	evidenceMaxBytes: { description: "Largest evidence artifact read in full.", special: "0 = unset" },
 	evidenceTtlMs: { description: "How long evidence stays fresh before rehash.", special: "0 = unset" },
 	rehashEvidence: { description: "Rehash path evidence when it is read." },
@@ -116,7 +128,15 @@ export const CONFIG_HELP: Record<keyof AriadneConfig, ConfigHelpEntry> = {
 	sealReport: { description: "Write a report file when seal runs." },
 	boardSnapshot: { description: "Write the board snapshot on campaign updates." },
 	compactionDigest: { description: "Inject the board digest during session compaction." },
-	lessons: { description: "Write lessons.md when a campaign seals." },
+	lessons: { description: "Write a bounded Lesson to lessons.md on Seal when an Attempt exists." },
+	lessonsMaxBlocks: {
+		description: "Maximum Lesson blocks retained in lessons.md.",
+		special: "positive integer",
+	},
+	lessonsMaxBytes: {
+		description: "Maximum bytes retained in lessons.md; the newest Lesson block is always kept.",
+		special: "positive integer",
+	},
 	defaultTier: { description: "Default model tier for dispatched workers.", special: "unset | fast | good" },
 	isolationPreset: {
 		description: "Named host isolation preset for task dispatch.",
@@ -197,7 +217,8 @@ export function renderHelp(config: AriadneConfig): string {
 		...workerNames.map(name => `  ${name} — ${firstSentence(TOOL_CATALOG[name].description)}`),
 		"",
 		"Configuration",
-		"  Defaults are built in; 0 clears an optional positive integer, except where a minimum applies.",
+		"  Defaults are built in; 0 clears an optional positive integer, or means unlimited for boardCompactTokens and retroRecentAttempts.",
+		"  lessonsMaxBlocks and lessonsMaxBytes require positive integers; 0 or an invalid value warns and falls back to the default.",
 		"  Persist settings on /settings → Extensions. ARIADNE_CONFIG is a one-process override; settings apply on the next session.",
 		...Object.entries(CONFIG_HELP).map(([key, entry]) => {
 			const fallback = DEFAULT_CONFIG[key as keyof AriadneConfig];

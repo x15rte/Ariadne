@@ -10,8 +10,8 @@ import {
 } from "./coverage";
 import type { AriadneState, Branch, CoverageKey } from "./ledger";
 import { effectiveBudget, effectiveMinAttempts, isLive, isVerified } from "./ledger";
-import { repeatedModelWarnings } from "./models";
 import type { AgentLiveness } from "./types";
+import { campaignUsage, formatCost } from "./usage";
 
 export interface SealFinding {
 	code: string;
@@ -24,7 +24,6 @@ export type FindingSeverity = "blocker" | "warning";
 
 /** Structured payload the Board uses to format its attention line. */
 export interface FindingData {
-	model?: string;
 	overruns?: readonly string[];
 	limit?: { used: number; cap: number };
 	note?: string;
@@ -142,10 +141,23 @@ export function budgetOverruns(
 			overruns.push(`wall clock ${elapsed}ms > ${budget.maxWallClockMs}ms`);
 		}
 	}
-	if (config.maxActiveBranches !== undefined) {
+	if (budget.maxActiveBranches !== undefined) {
 		const liveCount = branches.filter(isLive).length;
-		if (liveCount > config.maxActiveBranches) {
-			overruns.push(`live branches ${liveCount} > ${config.maxActiveBranches}`);
+		if (liveCount > budget.maxActiveBranches) {
+			overruns.push(`live branches ${liveCount} > ${budget.maxActiveBranches}`);
+		}
+	}
+	if (budget.maxTokens !== undefined || budget.maxCost !== undefined) {
+		const usage = campaignUsage(branches);
+		if (
+			budget.maxTokens !== undefined &&
+			usage.tokens !== undefined &&
+			usage.tokens >= budget.maxTokens
+		) {
+			overruns.push(`tokens ${usage.tokens} >= ${budget.maxTokens}`);
+		}
+		if (budget.maxCost !== undefined && usage.cost !== undefined && usage.cost >= budget.maxCost) {
+			overruns.push(`cost ${formatCost(usage.cost)} >= ${formatCost(budget.maxCost)}`);
 		}
 	}
 	return overruns;
@@ -201,15 +213,6 @@ const ATTENTION_RULES: readonly AttentionRule[] = [
 	{
 		code: "DUPLICATE_ANGLE",
 		line: finding => (finding.key === undefined ? undefined : `DUPLICATE_ANGLE key=${finding.key}`),
-	},
-	{
-		code: "REPEATED_MODEL",
-		line: finding => {
-			const model = finding.data?.model;
-			return finding.key === undefined || model === undefined
-				? undefined
-				: `REPEATED_MODEL key=${finding.key} model=${model}`;
-		},
 	},
 	{
 		code: "COVER_AND_LIVE",
@@ -589,15 +592,16 @@ export function scanFindings(input: FindingScanInput): FindingScan {
 	if (overruns.length > 0) {
 		warn({ code: "BUDGET_OVERRUN", message: `Budget overrun: ${overruns.join("; ")}.` }, { overruns });
 	}
-	if (config.maxActiveBranches !== undefined) {
+	const activeBranchCap = effectiveBudget(state, config).maxActiveBranches;
+	if (activeBranchCap !== undefined) {
 		const liveCount = branches.filter(isLive).length;
-		if (liveCount > config.maxActiveBranches) {
+		if (liveCount > activeBranchCap) {
 			board(
 				{
 					code: "ACTIVE_BRANCH_LIMIT",
-					message: `Live branches ${liveCount} exceed the ${config.maxActiveBranches} cap.`,
+					message: `Live branches ${liveCount} exceed the ${activeBranchCap} cap.`,
 				},
-				{ limit: { used: liveCount, cap: config.maxActiveBranches } },
+				{ limit: { used: liveCount, cap: activeBranchCap } },
 			);
 		}
 	}
@@ -775,16 +779,6 @@ export function scanFindings(input: FindingScanInput): FindingScan {
 				message: `Key "${key.id}" repeats angle(s): ${duplicates.join(", ")}.`,
 				key: key.id,
 			});
-		}
-		for (const repeated of repeatedModelWarnings(key.id, attemptsForKey(state, key.id))) {
-			warn(
-				{
-					code: "REPEATED_MODEL",
-					message: `Key "${key.id}" reuses model "${repeated.model}" on consecutive attempts.`,
-					key: key.id,
-				},
-				{ model: repeated.model },
-			);
 		}
 	}
 

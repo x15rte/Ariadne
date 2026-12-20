@@ -31,6 +31,8 @@ export interface AriadneConfig {
 	boardSnapshot: boolean;
 	compactionDigest: boolean;
 	lessons: boolean;
+	lessonsMaxBlocks: number;
+	lessonsMaxBytes: number;
 	defaultTier?: Tier;
 	/** Named host worker-isolation preset for task dispatch; not a sandbox. */
 	isolationPreset?: string;
@@ -45,14 +47,16 @@ export const DEFAULT_CONFIG: AriadneConfig = {
 	autonomy: "autopilot",
 	authorization: true,
 	autoReclaim: false,
-	boardCompactTokens: 2000,
-	retroRecentAttempts: 10,
-	rehashEvidence: false,
+	boardCompactTokens: 0,
+	retroRecentAttempts: 0,
+	rehashEvidence: true,
 	artifactRoot: ".omp/ariadne",
 	sealReport: true,
 	boardSnapshot: false,
 	compactionDigest: true,
 	lessons: false,
+	lessonsMaxBlocks: 50,
+	lessonsMaxBytes: 65536,
 	maxParallelPerKey: 0,
 	patrolIntervalMs: 600000,
 };
@@ -75,6 +79,8 @@ const POSITIVE_INT_FIELDS = [
 	"checkpointEveryMs",
 ] as const;
 
+const STRICT_POSITIVE_INT_FIELDS = ["lessonsMaxBlocks", "lessonsMaxBytes"] as const;
+
 export type ConfigWarning = (message: string) => void;
 
 const BOOLEAN_FIELDS = [
@@ -86,11 +92,6 @@ const BOOLEAN_FIELDS = [
 	"rehashEvidence",
 	"autoReclaim",
 ] as const;
-
-const AT_LEAST_ONE_FIELDS: Record<string, true> = {
-	boardCompactTokens: true,
-	retroRecentAttempts: true,
-};
 
 function warnInvalid(warn: ConfigWarning, key: string, fallback: string): void {
 	warn(`Ariadne: ignoring invalid ${key} setting; ${fallback}.`);
@@ -127,10 +128,14 @@ export function sanitizeConfig(raw: unknown, warn: ConfigWarning): Partial<Ariad
 			warnInvalid(warn, field, `using ${String(DEFAULT_CONFIG[field])}`);
 			continue;
 		}
-		if (value === 0) {
-			if (AT_LEAST_ONE_FIELDS[field] === true) {
-				warnInvalid(warn, field, `using ${String(DEFAULT_CONFIG[field])}`);
-			}
+		if (value === 0) continue;
+		result[field] = value;
+	}
+	for (const field of STRICT_POSITIVE_INT_FIELDS) {
+		if (!present(field)) continue;
+		const value = input[field];
+		if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+			warnInvalid(warn, field, `using ${String(DEFAULT_CONFIG[field])}`);
 			continue;
 		}
 		result[field] = value;

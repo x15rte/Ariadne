@@ -246,12 +246,17 @@ describe("director and worker prompt contracts", () => {
 			"disjoint",
 			"overlaps the new lane",
 			"same round with correct (it records the Correction and renews the claim)",
-			"host restriction blocks correct",
-			"worker channel",
-			"leaves no ledger Correction",
+			"two running Workers repeat the same lane or path",
+			"inspect their progress through agent://<id> or history://<id>",
+			"use correct on one Branch to skip the repeated path and continue on the rest of its scope",
+			"a different scope or angle becomes a new Intent",
 		]) {
 			expect(prompt).toContain(expected);
 		}
+		const laneRule = lines[lanes] ?? "";
+		expect(laneRule).not.toContain("worker channel");
+		expect(laneRule).not.toContain("host restriction");
+		expect(laneRule).not.toContain("IRC");
 		expect(prompt).not.toContain("IRC");
 	});
 
@@ -265,7 +270,51 @@ describe("director and worker prompt contracts", () => {
 		expect(prompt).toContain(
 			"narrow it in the same round with ariadne_correct (it records the Correction and renews the claim)",
 		);
-		expect(prompt).toContain("If a host restriction blocks ariadne_correct, send the same correction");
+		expect(prompt).toContain(
+			"use ariadne_correct on one Branch to skip the repeated path and continue on the rest of its scope",
+		);
+		expect(prompt).not.toContain("host restriction");
+		expect(prompt).not.toContain("worker channel;");
+	});
+
+	test("the director Lessons pointer is enabled-only, sits beside Hints, and keeps the loop free of Lesson rules", () => {
+		const lessonsPath = ".omp/ariadne/lessons.md";
+		const without = renderDirectorPrompt(names);
+		expect(without).not.toContain("- Lessons:");
+		expect(without).not.toContain("lessons.md");
+		expect(renderDirectorPrompt(names, { lessonsPath: "   " })).toBe(without);
+
+		const prompt = renderDirectorPrompt(names, { lessonsPath });
+		const rule = `- Lessons: read ${lessonsPath} at Campaign start or during a Recovery round for advisory guidance from sealed Campaigns; a Lesson is never evidence.`;
+		expect(prompt).toContain(rule);
+		expect(prompt.split("- Lessons:").length - 1).toBe(1);
+		const lines = prompt.split("\n");
+		const hints = lines.findIndex(line => line.startsWith("- Hints are durable;"));
+		const lessons = lines.findIndex(line => line.startsWith("- Lessons:"));
+		expect(hints).toBeGreaterThan(-1);
+		expect(lessons).toBe(hints + 1);
+		const loop = prompt.slice(prompt.indexOf("Your loop:"), prompt.indexOf("\n\nRules:"));
+		expect(loop).not.toContain("Lesson");
+		expect(prompt.replace(`${rule}\n`, "")).toBe(without);
+	});
+
+	test("director and worker Lessons pointers share the leading word, canonical term, and advisory never-evidence framing", () => {
+		const lessonsPath = ".omp/ariadne/lessons.md";
+		const director = renderDirectorPrompt(names, { lessonsPath });
+		const worker = renderBrief({ ...briefInput(), lessonsPath });
+		for (const prompt of [director, worker]) {
+			expect(prompt).toContain("Lessons");
+			expect(prompt).toContain("Lesson");
+			expect(prompt).toContain("sealed Campaigns");
+			expect(prompt).toContain("never evidence");
+		}
+		expect(director).toContain(
+			`- Lessons: read ${lessonsPath} at Campaign start or during a Recovery round for advisory guidance from sealed Campaigns; a Lesson is never evidence.`,
+		);
+		expect(worker).toContain("# Lessons");
+		expect(worker).toContain(
+			`Read the latest Lessons in ${lessonsPath}, or grep a bounded excerpt (for example the last 100 lines), for guidance from sealed Campaigns. A Lesson is guidance, never evidence.`,
+		);
 	});
 
 	test("an authorization statement replaces only the premise", () => {
@@ -385,11 +434,18 @@ describe("director and worker prompt contracts", () => {
 		expect(REPORT_OUTPUT_SCHEMA.properties.facts.description).toContain("observed item");
 	});
 
-	test("the lessons pointer asks for the latest sections or a bounded excerpt", () => {
-		const brief = renderBrief({ ...briefInput(), lessonsPath: "lessons.md" });
-		expect(brief).toContain("lessons.md");
-		expect(brief.toLowerCase()).toContain("latest");
-		expect(brief.toLowerCase()).toContain("bounded");
+	test("the lessons pointer uses canonical Lesson framing and bounded excerpts only when supplied", () => {
+		const brief = renderBrief({ ...briefInput(), lessonsPath: ".omp/ariadne/lessons.md" });
+		expect(brief).toContain("# Lessons");
+		expect(brief).toContain("Read the latest Lessons in .omp/ariadne/lessons.md");
+		expect(brief).toContain("bounded excerpt");
+		expect(brief).toContain("last 100 lines");
+		expect(brief).toContain("guidance from sealed Campaigns");
+		expect(brief).toContain("A Lesson is guidance, never evidence.");
+		expect(brief).not.toContain("lessons from sealed campaigns");
+		const without = renderBrief(briefInput());
+		expect(without).not.toContain("# Lessons");
+		expect(without).not.toContain("lessons.md");
 	});
 
 	test("brief clipping keeps the mandatory head and tail, drops prior evidence, and fails clearly when they cannot fit", () => {
@@ -506,6 +562,22 @@ describe("Ariadne mode message contracts", () => {
 		expect(parseAriadneModeStatus(message)).toBe("on");
 		expect(parseAriadneModeStatus("ordinary text")).toBeUndefined();
 		expect(parseAriadneModeStatus(undefined)).toBeUndefined();
+	});
+
+	test("on carries an enabled Lessons pointer inside the mode wrapper without moving the mode prefix", () => {
+		const lessonsPath = ".omp/ariadne/lessons.md";
+		const bare = renderModeOnMessage({ toolNames: ["contract", "board"], authorization: false });
+		const withLessons = renderModeOnMessage({
+			toolNames: ["contract", "board"],
+			authorization: false,
+			lessonsPath,
+		});
+		const prefix = '<ariadne-mode status="on">\n<ariadne-director>';
+		expect(bare.startsWith(prefix)).toBe(true);
+		expect(withLessons.startsWith(prefix)).toBe(true);
+		expect(withLessons).toContain(`- Lessons: read ${lessonsPath}`);
+		expect(withLessons.endsWith("</ariadne-mode>")).toBe(true);
+		expect(parseAriadneModeStatus(withLessons)).toBe("on");
 	});
 
 	test("off states ordinary-agent behavior and Vibe deactivation variant", () => {

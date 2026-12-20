@@ -2,6 +2,7 @@ import type { AriadneConfig } from "./config";
 import type { CoverageProjection } from "./coverage";
 import { scanFindings, toSealFinding, type SealFinding } from "./findings";
 import {
+	effectiveBudget,
 	noteReferences,
 	type AriadneState,
 	type Attempt,
@@ -81,17 +82,20 @@ function renderReport(
 		lines.push(
 			`Constraints: ${contract.constraints.length === 0 ? "none" : contract.constraints.join("; ")}`,
 		);
-		const budget = contract.budget;
+		const budget = effectiveBudget(input.state, input.config);
 		const budgetParts: string[] = [];
-		if (budget !== undefined) {
-			if (budget.maxBranches !== undefined) budgetParts.push(`maxBranches=${budget.maxBranches}`);
-			if (budget.maxAttemptsPerKey !== undefined) {
-				budgetParts.push(`maxAttemptsPerKey=${budget.maxAttemptsPerKey}`);
-			}
-			if (budget.maxWallClockMs !== undefined) {
-				budgetParts.push(`maxWallClockMs=${budget.maxWallClockMs}`);
-			}
+		if (budget.maxBranches !== undefined) budgetParts.push(`maxBranches=${budget.maxBranches}`);
+		if (budget.maxAttemptsPerKey !== undefined) {
+			budgetParts.push(`maxAttemptsPerKey=${budget.maxAttemptsPerKey}`);
 		}
+		if (budget.maxWallClockMs !== undefined) {
+			budgetParts.push(`maxWallClockMs=${budget.maxWallClockMs}`);
+		}
+		if (budget.maxActiveBranches !== undefined) {
+			budgetParts.push(`maxActiveBranches=${budget.maxActiveBranches}`);
+		}
+		if (budget.maxTokens !== undefined) budgetParts.push(`maxTokens=${budget.maxTokens}`);
+		if (budget.maxCost !== undefined) budgetParts.push(`maxCost=${budget.maxCost}`);
 		lines.push(`Budget: ${budgetParts.length === 0 ? "none" : budgetParts.join(", ")}`);
 	}
 	lines.push(

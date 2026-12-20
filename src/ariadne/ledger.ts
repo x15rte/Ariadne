@@ -46,7 +46,19 @@ export interface Budget {
 	maxBranches?: number;
 	maxAttemptsPerKey?: number;
 	maxWallClockMs?: number;
+	maxActiveBranches?: number;
+	maxTokens?: number;
+	maxCost?: number;
 }
+
+const INTEGER_BUDGET_FIELDS = [
+	"maxBranches",
+	"maxAttemptsPerKey",
+	"maxWallClockMs",
+	"maxActiveBranches",
+	"maxTokens",
+] as const;
+const BUDGET_FIELDS = [...INTEGER_BUDGET_FIELDS, "maxCost"] as const;
 
 export interface Contract {
 	goal: string;
@@ -1111,14 +1123,23 @@ function validateKey(key: CoverageKey, index: number): CoverageKey {
 
 function validateBudget(budget: Budget | undefined): Budget | undefined {
 	if (budget === undefined) return undefined;
+	if (typeof budget !== "object" || budget === null || Array.isArray(budget)) {
+		throw new AriadneError("BUDGET_INVALID", "budget must be an object.");
+	}
 	const result: Budget = {};
-	for (const field of ["maxBranches", "maxAttemptsPerKey", "maxWallClockMs"] as const) {
+	for (const field of INTEGER_BUDGET_FIELDS) {
 		const value = budget[field];
 		if (value === undefined) continue;
 		if (!Number.isInteger(value) || value <= 0) {
 			throw new AriadneError("BUDGET_INVALID", `budget.${field} must be a positive integer.`);
 		}
 		result[field] = value;
+	}
+	if (budget.maxCost !== undefined) {
+		if (typeof budget.maxCost !== "number" || !Number.isFinite(budget.maxCost) || budget.maxCost <= 0) {
+			throw new AriadneError("BUDGET_INVALID", "budget.maxCost must be a positive finite number.");
+		}
+		result.maxCost = budget.maxCost;
 	}
 	return result;
 }
@@ -1132,7 +1153,7 @@ function validateConstraints(constraints: unknown): string[] {
 }
 
 function budgetDecrease(oldBudget: Budget | undefined, nextBudget: Budget | undefined): boolean {
-	for (const field of ["maxBranches", "maxAttemptsPerKey", "maxWallClockMs"] as const) {
+	for (const field of BUDGET_FIELDS) {
 		const oldValue = oldBudget?.[field];
 		const nextValue = nextBudget?.[field];
 		if (nextValue === undefined) continue;
@@ -1258,6 +1279,9 @@ export interface EffectiveBudget {
 	maxBranches?: number;
 	maxAttemptsPerKey?: number;
 	maxWallClockMs?: number;
+	maxActiveBranches?: number;
+	maxTokens?: number;
+	maxCost?: number;
 }
 
 export function effectiveBudget(state: AriadneState, config: AriadneConfig): EffectiveBudget {
@@ -1265,10 +1289,16 @@ export function effectiveBudget(state: AriadneState, config: AriadneConfig): Eff
 	const maxBranches = budget?.maxBranches ?? config.maxBranches;
 	const maxAttemptsPerKey = budget?.maxAttemptsPerKey ?? config.maxAttemptsPerKey;
 	const maxWallClockMs = budget?.maxWallClockMs ?? config.maxWallClockMs;
+	const maxActiveBranches = budget?.maxActiveBranches ?? config.maxActiveBranches;
+	const maxTokens = budget?.maxTokens;
+	const maxCost = budget?.maxCost;
 	return {
 		...(maxBranches === undefined ? {} : { maxBranches }),
 		...(maxAttemptsPerKey === undefined ? {} : { maxAttemptsPerKey }),
 		...(maxWallClockMs === undefined ? {} : { maxWallClockMs }),
+		...(maxActiveBranches === undefined ? {} : { maxActiveBranches }),
+		...(maxTokens === undefined ? {} : { maxTokens }),
+		...(maxCost === undefined ? {} : { maxCost }),
 	};
 }
 

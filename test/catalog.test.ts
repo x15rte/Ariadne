@@ -211,6 +211,32 @@ describe("Ariadne tool catalog", () => {
 		const blocked = ARIADNE_TOOL_NAMES.filter((name) => TOOL_CATALOG[name].observerBlocked);
 		expect([...blocked].sort()).toEqual([...OBSERVER_BLOCKED].sort());
 	});
+
+	test("the Contract budget schema describes every budget field", () => {
+		const parameters = TOOL_CATALOG.contract.parameters(minimalSchema) as Record<string, unknown>;
+		const budget = parameters["budget"] as {
+			description?: unknown;
+			value?: { value?: Record<string, { description?: unknown }> };
+		};
+		expect(String(budget.description)).toContain("maxTokens");
+		expect(String(budget.description)).toContain("maxCost");
+		expect(String(budget.description)).toContain("fall back to config");
+		const fields = budget.value?.value ?? {};
+		for (const field of [
+			"maxBranches",
+			"maxAttemptsPerKey",
+			"maxWallClockMs",
+			"maxActiveBranches",
+			"maxTokens",
+			"maxCost",
+		]) {
+			expect(typeof fields[field]?.description).toBe("string");
+			expect(String(fields[field]?.description).length).toBeGreaterThan(0);
+		}
+		expect(String(fields["maxTokens"]?.description)).toContain("Contract-only");
+		expect(String(fields["maxCost"]?.description)).toContain("Contract-only");
+		expect(String(fields["maxActiveBranches"]?.description)).toContain("advisory");
+	});
 });
 
 describe("tool registration seam", () => {

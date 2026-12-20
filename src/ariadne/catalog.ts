@@ -97,19 +97,31 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 						schema.object({
 							maxBranches: schema.describe(
 								schema.optional(schema.number()),
-								"maximum Branches in the campaign",
+								"maximum Branches in the campaign; blocks new dispatch; falls back to config",
 							),
 							maxAttemptsPerKey: schema.describe(
 								schema.optional(schema.number()),
-								"maximum Attempts per coverage key",
+								"maximum Attempts per coverage key; advisory; falls back to config",
 							),
 							maxWallClockMs: schema.describe(
 								schema.optional(schema.number()),
-								"maximum wall-clock time in milliseconds",
+								"maximum wall-clock time in milliseconds; advisory; falls back to config",
+							),
+							maxActiveBranches: schema.describe(
+								schema.optional(schema.number()),
+								"maximum simultaneously live Branches; advisory; falls back to config",
+							),
+							maxTokens: schema.describe(
+								schema.optional(schema.number()),
+								"maximum known Campaign tokens; Contract-only; reaching it blocks new dispatch",
+							),
+							maxCost: schema.describe(
+								schema.optional(schema.number()),
+								"maximum known Campaign cost in UsageRecord.cost units; Contract-only; reaching it blocks new dispatch",
 							),
 						}),
 					),
-					"optional campaign budget; omitted fields fall back to config",
+					"optional campaign budget; existing limits fall back to config, maxTokens and maxCost are Contract-only, omitted fields are unlimited",
 				),
 				revise: schema.describe(
 					schema.optional(schema.boolean()),

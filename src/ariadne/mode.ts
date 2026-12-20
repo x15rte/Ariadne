@@ -8,6 +8,8 @@ import { decideToolCall } from "./guard";
 import { renderConfigView, renderHelp } from "./help";
 import type { AgentLiveness, AriadneHost, CommandContext, SessionEntryLike, ToolCallContext } from "./host";
 import { isLive, newClaim, renewClaim, type Branch, type ContractDraft } from "./ledger";
+import { lessonsPathFor } from "./lessons";
+import type { ModelReuseNoticer } from "./models";
 import { reclaimStale } from "./reclaim";
 import { normalizeSettledTaskResult } from "./task-result";
 import { hasReportDraftSource, parseReportDraft } from "./report-draft";
@@ -113,7 +115,12 @@ function createManagedInterval(
 	};
 }
 
-export function registerMode(host: AriadneHost, campaign: Campaign, tools: RegisteredTools): void {
+export function registerMode(
+	host: AriadneHost,
+	campaign: Campaign,
+	tools: RegisteredTools,
+	modelReuse: ModelReuseNoticer,
+): void {
 	const mainCall = (): ToolCallContext => ({ agent: host.getAgentIdentity() });
 	const patrol = createPatrol(host, campaign);
 
@@ -216,6 +223,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				? {}
 				: { isolationPreset: config.isolationPreset }),
 			...authorizationPromptOptions(config),
+			...(config.lessons ? { lessonsPath: lessonsPathFor(config.artifactRoot) } : {}),
 		});
 	}
 
@@ -538,6 +546,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 			return;
 		}
 		campaign.reset();
+		modelReuse.reset();
 		await enter();
 		if (template === undefined || !campaign.state().mode) return;
 		const result = await tools.execute(
@@ -708,6 +717,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 					"warning",
 				);
 			}
+			const previousLast = branch.attempts.at(-1);
 			const attempts = usage === undefined ? branch.attempts : attachUsageToLastAttempt(branch, usage);
 			const claim =
 				branch.claim === undefined
@@ -732,6 +742,14 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 				},
 			};
 			campaign.append({ type: "spawn", branch: next });
+			const last = attempts.at(-1);
+			if (last !== undefined) {
+				const previousModel = previousLast?.model ?? previousLast?.usage?.model;
+				const lastModel = last.model ?? last.usage?.model;
+				if (previousModel === undefined && lastModel !== undefined) {
+					modelReuse.notice(campaign.state(), branch.covers, last);
+				}
+			}
 		}
 	});
 
@@ -760,6 +778,7 @@ export function registerMode(host: AriadneHost, campaign: Campaign, tools: Regis
 
 	const restore = async (): Promise<void> => {
 		const replay = campaign.replay();
+		modelReuse.reset();
 		const state = replay.state;
 		if (state.replayWarnings.length > 0) {
 			host.ui.notify(`Ariadne replay: ${state.replayWarnings.join(" ")}`, "warning");

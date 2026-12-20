@@ -18,6 +18,7 @@ import {
 	renderRecoveryMessage,
 } from "./prompts";
 import { listSuggestions } from "./suggestions";
+import { formatCost } from "./usage";
 
 interface RecoveryState {
 	signature: string;
@@ -85,6 +86,11 @@ function budgetLine(state: AriadneState, config: AriadneConfig): string {
 	if (budget.maxBranches !== undefined) parts.push(`branches<=${budget.maxBranches}`);
 	if (budget.maxAttemptsPerKey !== undefined) parts.push(`delivered/key<=${budget.maxAttemptsPerKey}`);
 	if (budget.maxWallClockMs !== undefined) parts.push(`wall<=${budget.maxWallClockMs}ms`);
+	if (budget.maxActiveBranches !== undefined) {
+		parts.push(`active<=${budget.maxActiveBranches}`);
+	}
+	if (budget.maxTokens !== undefined) parts.push(`tokens<=${budget.maxTokens}`);
+	if (budget.maxCost !== undefined) parts.push(`cost<=${formatCost(budget.maxCost)}`);
 	return parts.length === 0 ? "none" : parts.join(",");
 }
 

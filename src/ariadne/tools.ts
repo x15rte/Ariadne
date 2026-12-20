@@ -9,7 +9,7 @@ import { ARIADNE_TOOL_NAMES, TOOL_CATALOG, type AriadneToolName } from "./catalo
 import { authorizationPromptOptions, type AriadneConfig, type Tier } from "./config";
 import { artifactDirectory, writeArtifactAtomically } from "./artifacts";
 import { rankCandidates } from "./candidates";
-import { attemptsForKey, branchLiveness, isStale, projectCoverage } from "./coverage";
+import { branchLiveness, isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
 import type { AriadneHost, ToolCallContext, ToolResult } from "./host";
 import { verifyEvidence } from "./evidence";
@@ -17,7 +17,7 @@ import { attentionLines, scanFindings } from "./findings";
 import { optionalText, requiredText } from "./input";
 import { reportIntake, verifyIntake } from "./intake";
 import { appendLesson, lessonsPathFor } from "./lessons";
-import { repeatedModelWarnings } from "./models";
+import type { ModelReuseNoticer } from "./models";
 import {
 	renderCorrectionMessage,
 	renderCrosscheckMessage,
@@ -53,7 +53,7 @@ import {
 	type SealReceipt,
 } from "./ledger";
 import type { AgentLiveness } from "./types";
-import { campaignUsage, formatUsage, formatUsageTotal, hasAttemptUsage } from "./usage";
+import { campaignUsage, formatCost, formatUsage, formatUsageTotal, hasAttemptUsage } from "./usage";
 
 export interface RegisteredTools {
 	names: AriadneToolName[];
@@ -340,7 +340,44 @@ function requireContract(state: AriadneState): NonNullable<AriadneState["contrac
 	return state.contract;
 }
 
+function assertDispatchBudget(
+	state: AriadneState,
+	config: AriadneConfig,
+	creating: number,
+	wave = false,
+): void {
+	const budget = effectiveBudget(state, config);
+	const branchCount = Object.keys(state.branches).length;
+	if (budget.maxBranches !== undefined && branchCount + creating > budget.maxBranches) {
+		throw new AriadneError(
+			"BUDGET_BRANCHES",
+			wave
+				? `Branch budget ${budget.maxBranches} would be exceeded by a wave of ${creating}.`
+				: `Branch budget ${budget.maxBranches} reached.`,
+		);
+	}
+	if (budget.maxTokens === undefined && budget.maxCost === undefined) return;
+	const usage = campaignUsage(Object.values(state.branches));
+	if (
+		budget.maxTokens !== undefined &&
+		usage.tokens !== undefined &&
+		usage.tokens >= budget.maxTokens
+	) {
+		throw new AriadneError(
+			"BUDGET_TOKENS",
+			`Token budget ${budget.maxTokens} reached (${usage.tokens} known tokens).`,
+		);
+	}
+	if (budget.maxCost !== undefined && usage.cost !== undefined && usage.cost >= budget.maxCost) {
+		throw new AriadneError(
+			"BUDGET_COST",
+			`Cost budget ${formatCost(budget.maxCost)} reached (${formatCost(usage.cost)} known cost).`,
+		);
+	}
+}
+
 function compact(host: AriadneHost, text: string, tokens: number): string {
+	if (tokens <= 0) return text;
 	if (host.countTokens(text) <= tokens) return text;
 	const notice = "\n… compacted; use detail: full";
 	let low = 0;
@@ -617,6 +654,7 @@ function renderRetro(
 	state: AriadneState,
 	config: AriadneConfig,
 	agents: readonly AgentLiveness[],
+	now: number,
 ): string {
 	if (state.contract === undefined) return EMPTY_STATUS;
 	const lines = [`Retro · ${state.campaignId}`];
@@ -629,7 +667,8 @@ function renderRetro(
 		branch.attempts.map(attempt => ({ keyId: branch.covers, branch, attempt })),
 	);
 	rows.sort((a, b) => a.attempt.at - b.attempt.at);
-	const recent = rows.slice(-config.retroRecentAttempts);
+	const recent =
+		config.retroRecentAttempts > 0 ? rows.slice(-config.retroRecentAttempts) : rows;
 	for (const key of keys) {
 		const keyRows = recent.filter(row => row.keyId === key.id);
 		const suffix = current.has(key.id) ? "" : ", retired";
@@ -637,12 +676,6 @@ function renderRetro(
 		if (keyRows.length === 0) {
 			lines.push("- no recent attempts");
 			continue;
-		}
-		const repeated = new Map<Attempt, string[]>();
-		for (const warning of repeatedModelWarnings(key.id, attemptsForKey(state, key.id))) {
-			const models = repeated.get(warning.attempt) ?? [];
-			models.push(warning.model);
-			repeated.set(warning.attempt, models);
 		}
 		for (const { branch, attempt } of keyRows) {
 			const evidence = attempt.evidence.map(item => `${item.kind}:${item.value}`).join(", ");
@@ -654,9 +687,6 @@ function renderRetro(
 			}
 			if (branch.disposition !== undefined) {
 				lines.push(renderUntrusted("branch-summary", { summary: branch.disposition }));
-			}
-			for (const model of repeated.get(attempt) ?? []) {
-				lines.push(`  warning: REPEATED_MODEL key=${key.id} model=${model}`);
 			}
 			if (evidence !== "") lines.push(`  evidence: ${evidence}`);
 			for (const fact of attempt.facts) {
@@ -698,6 +728,13 @@ function renderRetro(
 	lines.push(...renderCandidateRanking(state));
 	lines.push("## Untracked agents");
 	lines.push(...renderUntrackedAgents(state, agents));
+	const budgetWarnings = attentionLines(scanFindings({ state, config, agents, now }).findings).filter(
+		line => line.startsWith("BUDGET_OVERRUN ") || line.startsWith("ACTIVE_BRANCH_LIMIT "),
+	);
+	if (budgetWarnings.length > 0) {
+		lines.push("Budget warnings:");
+		lines.push(...budgetWarnings.map(line => `- ${line}`));
+	}
 	lines.push(`Campaign usage: ${formatUsageTotal(campaignUsage(branchList(state)))}`);
 	lines.push("Full transcripts: history://<id>.");
 	return lines.join("\n");
@@ -748,9 +785,12 @@ async function runSeal(
 			campaign.append({ type: "receipt", receipt });
 		}
 	}
-	if (campaign.config().lessons && result.passed) {
+	if (config.lessons) {
 		try {
-			await appendLesson(host, lessonsPathFor(campaign.config().artifactRoot), state, result);
+			await appendLesson(host, lessonsPathFor(config.artifactRoot), state, result, {
+				maxBlocks: config.lessonsMaxBlocks,
+				maxBytes: config.lessonsMaxBytes,
+			});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			host.ui.notify(`Ariadne: lesson could not be appended: ${message}`, "warning");
@@ -772,7 +812,11 @@ async function runSeal(
 	return text(`${verdictLine}${blockers}${artifactLine}`, details);
 }
 
-export function registerTools(host: AriadneHost, campaign: Campaign): RegisteredTools {
+export function registerTools(
+	host: AriadneHost,
+	campaign: Campaign,
+	modelReuse: ModelReuseNoticer,
+): RegisteredTools {
 	async function bindAgent(
 		params: Record<string, unknown>,
 		call: ToolCallContext,
@@ -1303,10 +1347,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				assertParallelSlot(state, campaign.config(), covers, angle);
 				intent = claimedIntent(host, covers, scope, angle, id, now);
 			}
-			const { maxBranches } = effectiveBudget(state, campaign.config());
-			if (maxBranches !== undefined && Object.keys(state.branches).length >= maxBranches) {
-				throw new AriadneError("BUDGET_BRANCHES", `Branch budget ${maxBranches} reached.`);
-			}
+			assertDispatchBudget(state, campaign.config(), 1);
 			const isolation = campaign.config().isolationPreset;
 			const claim = freshClaim(host, campaign.config(), now);
 			const windows = advisoryWindows(params);
@@ -1385,10 +1426,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			const covers = requiredText(params["covers"], "covers");
 			assertBranchIdentity(state, host, id);
 			const key = assertKeySlot(state, covers);
-			const maxBranches = effectiveBudget(state, campaign.config()).maxBranches;
-			if (maxBranches !== undefined && Object.keys(state.branches).length >= maxBranches) {
-				throw new AriadneError("BUDGET_BRANCHES", `Branch budget ${maxBranches} reached.`);
-			}
+			assertDispatchBudget(state, campaign.config(), 1);
 			const role = requiredText(params["role"], "role") as BranchRole;
 			if (ROLES[role] !== true) {
 				throw new AriadneError(
@@ -1508,13 +1546,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 				idsByIntent.set(intentKey, spec.id);
 				pending.push({ id: "", key: spec.covers, angle: spec.angle, status: "claimed" });
 			}
-			const maxBranches = effectiveBudget(state, campaign.config()).maxBranches;
-			if (maxBranches !== undefined && Object.keys(state.branches).length + specs.length > maxBranches) {
-				throw new AriadneError(
-					"BUDGET_BRANCHES",
-					`Branch budget ${maxBranches} would be exceeded by a wave of ${specs.length}.`,
-				);
-			}
+			assertDispatchBudget(state, campaign.config(), specs.length, true);
 			const keys = new Map<string, CoverageKey>();
 			for (const [index, spec] of specs.entries()) {
 				keys.set(spec.id, assertKeySlot(state, spec.covers));
@@ -1682,6 +1714,9 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 					append: event => campaign.append(event),
 				},
 			);
+			if (result.kind !== "crosscheck") {
+				modelReuse.notice(campaign.state(), result.branch.covers, result.attempt);
+			}
 			if (result.kind === "crosscheck") {
 				return text(
 					`Crosscheck ${result.crosscheck.agreement} for ${branch.id} against ${result.winnerId}. ${coverageWords(campaign.state(), host)}`,
@@ -1863,7 +1898,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			requireDirector(call);
 			const state = campaign.state();
 			requireMode(state);
-			return text(renderRetro(state, campaign.config(), host.agents.list()), {
+			return text(renderRetro(state, campaign.config(), host.agents.list(), host.now()), {
 				contract: state.contract ?? null,
 				branches: branchList(state),
 				hints: state.hints,
@@ -2017,6 +2052,7 @@ export function registerTools(host: AriadneHost, campaign: Campaign): Registered
 			if (intent.status === "retired") {
 				throw new AriadneError("INTENT_RETIRED", `Intent ${intent.id} is retired; open a new Intent.`);
 			}
+			assertDispatchBudget(state, campaign.config(), 1);
 			const newId = optionalText(params["newId"], "newId") ?? host.newId();
 			if (!BRANCH_ID.test(newId)) throw new AriadneError("BRANCH_ID_INVALID", `Invalid branch id: ${newId}`);
 			assertBranchIdentity(state, host, newId);
