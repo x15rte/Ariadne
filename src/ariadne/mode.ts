@@ -444,13 +444,6 @@ export function registerMode(
 			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
 			return;
 		}
-		if (text.trim() === "") {
-			host.ui.notify(
-				"BAD_USAGE: missing <text>. Usage: /ariadne hint <text>. Run /ariadne help hint for details.",
-				"warning",
-			);
-			return;
-		}
 		const result = await tools.execute("hint", { text }, mainCall());
 		host.ui.notify(result.content, result.isError ? "error" : "info");
 	}
@@ -475,13 +468,6 @@ export function registerMode(
 		if (!isLive(branch)) {
 			host.ui.notify(
 				`TERMINAL_BRANCH: Ariadne: branch ${branch.id} is ${branch.status}; it cannot be steered.`,
-				"warning",
-			);
-			return;
-		}
-		if (text.trim() === "") {
-			host.ui.notify(
-				"BAD_USAGE: missing <text>. Usage: /ariadne steer <branch> <text>. Run /ariadne help steer for details.",
 				"warning",
 			);
 			return;
