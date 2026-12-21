@@ -1037,6 +1037,33 @@ describe("guidance and worker control commands", () => {
 		expect(entriesOf(host).length).toBeGreaterThan(entries.length);
 	});
 
+	test("text arguments capture leading single-hyphen text while unknown long flags still fail", async () => {
+		const host = await makeHost();
+		await run(host, "on - start");
+		expect(host.sentUserMessages).toEqual(["- start"]);
+
+		await run(host, "hint - Prefer the existing parser.");
+		expect(host.notifications.at(-1)?.level).toBe("info");
+		expect(hintEvents(host)).toEqual([
+			expect.objectContaining({ text: "- Prefer the existing parser.", author: "human" }),
+		]);
+
+		await run(host, "seal - accepted");
+		expect(host.notifications.at(-1)?.level).toBe("info");
+		expect(host.sentMessages.at(-1)?.customType).toBe("ariadne.seal");
+
+		const hostWithWorker = await makeHost();
+		await run(hostWithWorker, "on");
+		await setContract(hostWithWorker);
+		await openBranch(hostWithWorker, "b1");
+		await bindWorker(hostWithWorker, "b1", "b1-worker");
+		await run(hostWithWorker, "steer b1 - check this");
+		expect(hostWithWorker.deliveries).toEqual([{ agentId: "b1-worker", text: "- check this" }]);
+
+		await run(hostWithWorker, "hint --bogus");
+		expect(lastWarning(hostWithWorker)?.text.startsWith("BAD_USAGE:")).toBe(true);
+	});
+
 	test("tell and stop report UNKNOWN_COMMAND with steer and cancel suggestions", async () => {
 		const host = await makeHost();
 		await run(host, "on");
@@ -1280,6 +1307,25 @@ describe("campaign lifecycle commands", () => {
 		expect(board.content).toContain("Templated campaign");
 		expect(board.content).not.toContain("Old campaign");
 		expect(host.getActiveTools()).toContain("contract");
+	});
+
+	test("new accepts hyphen-prefixed template names offered by completion", async () => {
+		const host = await makeHost();
+		await host.fs.write(
+			".omp/ariadne/templates/-plan.json",
+			JSON.stringify({
+				goal: "Hyphen template campaign",
+				covers: [{ id: "a", description: "Property a", required: true }],
+			}),
+		);
+		expect(item(host, "new --template ", "-plan").value).toBe("new --template -plan ");
+
+		await run(host, "new --template -plan");
+
+		expect(host.getSessionId()).toBe("session-2");
+		expect(eventTypes(host)).toEqual(["mode", "contract", "note"]);
+		const board = await host.runTool("board", {});
+		expect(board.content).toContain("Hyphen template campaign");
 	});
 
 	test("new template Contract application failure reports at error level", async () => {

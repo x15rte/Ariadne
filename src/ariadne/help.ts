@@ -1,5 +1,5 @@
 import { ARIADNE_TOOL_NAMES, TOOL_CATALOG } from "./catalog";
-import { COMMAND_SPEC, helpIndexNodes, type CommandNode } from "./commands";
+import { COMMAND_SPEC, helpIndexNodes } from "./commands";
 import {
 	DEFAULT_CONFIG,
 	type AriadneConfig,
@@ -137,7 +137,8 @@ function firstSentence(text: string): string {
 	return (match?.[1] ?? text).trim();
 }
 
-export function renderHelp(config: AriadneConfig, root: CommandNode = COMMAND_SPEC): string {
+export function renderHelp(config: AriadneConfig): string {
+	const root = COMMAND_SPEC;
 	const rootPath = config.artifactRoot;
 	const directorNames = ARIADNE_TOOL_NAMES.filter(name => !TOOL_CATALOG[name].workerOnly);
 	const workerNames = ARIADNE_TOOL_NAMES.filter(name => TOOL_CATALOG[name].workerOnly);

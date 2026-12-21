@@ -128,6 +128,14 @@ export function registerMode(
 	modelReuse: ModelReuseNoticer,
 ): void {
 	const mainCall = (): ToolCallContext => ({ agent: host.getAgentIdentity() });
+	function ensureModeActive(): boolean {
+		if (campaign.state().mode) return true;
+		host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
+		return false;
+	}
+	function notifyObserverBlocked(message: string): void {
+		host.ui.notify(`OBSERVER_BLOCKED: ${message}`, "warning");
+	}
 	const patrol = createPatrol(host, campaign);
 
 	function syncPatrol(): void {
@@ -233,15 +241,15 @@ export function registerMode(
 		});
 	}
 
-	async function enter(directive?: string, autonomy?: Autonomy): Promise<boolean> {
+	async function enter(directive?: string, autonomy?: Autonomy): Promise<void> {
 		const state = campaign.state();
 		if (state.mode) {
 			host.ui.notify("Ariadne is already active.", "info");
-			return false;
+			return;
 		}
 		if (autonomy === "observer" && state.contract === undefined) {
 			host.ui.notify(OBSERVER_NEEDS_CONTRACT, "warning");
-			return false;
+			return;
 		}
 		const recorded = state.campaignId !== "";
 		let seeded = autonomy ?? (recorded ? state.autonomy : campaign.config().autonomy);
@@ -260,7 +268,7 @@ export function registerMode(
 				"VIBE_ACTIVE: Ariadne cannot enter while Vibe is active. Exit Vibe first.",
 				"warning",
 			);
-			return false;
+			return;
 		}
 		await activateTools();
 		campaign.append({ type: "mode", mode: true, autonomy: seeded });
@@ -269,7 +277,6 @@ export function registerMode(
 		if (directive !== undefined && directive.trim() !== "") {
 			await host.sendUserMessage(directive);
 		}
-		return true;
 	}
 
 	async function runOn(directive: string | undefined): Promise<void> {
@@ -294,7 +301,7 @@ export function registerMode(
 	function runHelp(node: CommandNode): void {
 		host.sendMessage({
 			customType: "ariadne.help",
-			content: node.path.length === 0 ? renderHelp(campaign.config(), COMMAND_SPEC) : renderCommandHelp(node),
+			content: node.path.length === 0 ? renderHelp(campaign.config()) : renderCommandHelp(node),
 			display: true,
 		});
 	}
@@ -333,10 +340,7 @@ export function registerMode(
 	}
 
 	async function runBoard(overlay: boolean): Promise<void> {
-		if (!campaign.state().mode) {
-			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
-			return;
-		}
+		if (!ensureModeActive()) return;
 		const result = await tools.execute(
 			"board",
 			overlay ? { detail: "full", readOnly: true } : { detail: "full" },
@@ -351,10 +355,7 @@ export function registerMode(
 	}
 
 	async function runRetro(): Promise<void> {
-		if (!campaign.state().mode) {
-			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
-			return;
-		}
+		if (!ensureModeActive()) return;
 		const result = await tools.execute("retro", {}, mainCall());
 		if (result.isError) host.ui.notify(result.content, "error");
 		else host.sendMessage({ customType: "ariadne.retro", content: result.content, display: true });
@@ -422,10 +423,7 @@ export function registerMode(
 			});
 			return;
 		}
-		if (!state.mode) {
-			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
-			return;
-		}
+		if (!ensureModeActive()) return;
 		const result = await tools.execute(
 			source,
 			source === "board" ? { detail: "full", readOnly: true } : {},
@@ -439,23 +437,16 @@ export function registerMode(
 	}
 
 	async function runHint(text: string): Promise<void> {
-		const state = campaign.state();
-		if (!state.mode) {
-			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
-			return;
-		}
+		if (!ensureModeActive()) return;
 		const result = await tools.execute("hint", { text }, mainCall());
 		host.ui.notify(result.content, result.isError ? "error" : "info");
 	}
 
 	async function runSteer(requestedBranch: string, text: string): Promise<void> {
+		if (!ensureModeActive()) return;
 		const state = campaign.state();
-		if (!state.mode) {
-			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
-			return;
-		}
 		if (state.autonomy === "observer") {
-			host.ui.notify("OBSERVER_BLOCKED: Observer Autonomy cannot Steer Workers.", "warning");
+			notifyObserverBlocked("Observer Autonomy cannot Steer Workers.");
 			return;
 		}
 		const branch = Object.values(state.branches).find(
@@ -527,10 +518,7 @@ export function registerMode(
 	}
 
 	async function runSeal(text: string | undefined): Promise<void> {
-		if (!campaign.state().mode) {
-			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
-			return;
-		}
+		if (!ensureModeActive()) return;
 		if (text !== undefined && text.trim() !== "") {
 			campaign.append({
 				type: "note",
@@ -550,13 +538,10 @@ export function registerMode(
 	}
 
 	async function runCancel(): Promise<void> {
+		if (!ensureModeActive()) return;
 		const state = campaign.state();
-		if (!state.mode) {
-			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
-			return;
-		}
 		if (state.autonomy === "observer") {
-			host.ui.notify("OBSERVER_BLOCKED: Observer Autonomy cannot cancel live Branches.", "warning");
+			notifyObserverBlocked("Observer Autonomy cannot cancel live Branches.");
 			return;
 		}
 		let canceled = 0;
@@ -629,7 +614,6 @@ export function registerMode(
 		},
 		on: command => runOn(command.args["directive"]),
 		off: () => runOff(),
-		help: command => runHelp(command.node),
 		config: () => runConfig(),
 		"config reset": () => runConfigReset(),
 		board: command => runBoard(command.flags["overlay"] === true),

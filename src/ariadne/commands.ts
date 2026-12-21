@@ -228,38 +228,32 @@ function parseNodeArguments(
 		const token = tokens[index];
 		if (token === undefined) break;
 		if (pendingFlag !== undefined) {
-			if (token.text.startsWith("-")) {
-				return {
-					kind: "error",
-					error: badUsageError(
-						node,
-						`flag "${pendingFlag.name}" needs a ${pendingFlag.valueName ?? "value"}`,
-					),
-				};
-			}
 			flags[pendingFlag.key] = token.text;
 			pendingFlag = undefined;
 			index += 1;
 			continue;
 		}
+		const positional = positionals[position];
 		if (token.text.startsWith("-")) {
 			const flag = node.flags?.find(item => item.name === token.text);
 			if (flag === undefined) {
-				return { kind: "error", error: badUsageError(node, `unknown flag "${token.text}"`) };
-			}
-			if (flags[flag.key] !== undefined) {
-				return { kind: "error", error: badUsageError(node, `duplicate flag "${flag.name}"`) };
-			}
-			if (flag.valueName !== undefined) {
-				pendingFlag = flag;
+				if (positional?.kind !== "text" || token.text.startsWith("--")) {
+					return { kind: "error", error: badUsageError(node, `unknown flag "${token.text}"`) };
+				}
+			} else {
+				if (flags[flag.key] !== undefined) {
+					return { kind: "error", error: badUsageError(node, `duplicate flag "${flag.name}"`) };
+				}
+				if (flag.valueName !== undefined) {
+					pendingFlag = flag;
+					index += 1;
+					continue;
+				}
+				flags[flag.key] = true;
 				index += 1;
 				continue;
 			}
-			flags[flag.key] = true;
-			index += 1;
-			continue;
 		}
-		const positional = positionals[position];
 		if (positional === undefined) {
 			return { kind: "error", error: badUsageError(node, `unexpected argument "${token.text}"`) };
 		}
@@ -306,11 +300,6 @@ function parseNodeArguments(
 	for (const positional of positionals) {
 		if (positional.required === true && values[positional.key] === undefined) {
 			return { kind: "error", error: badUsageError(node, `missing ${positional.label}`) };
-		}
-	}
-	for (const positional of positionals) {
-		if (values[positional.key] !== undefined && flags[positional.key] !== undefined) {
-			return { kind: "error", error: badUsageError(node, `duplicate argument for ${positional.label}`) };
 		}
 	}
 	return { kind: "run", command: { node, flags, args: values } };
