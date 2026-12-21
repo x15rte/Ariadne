@@ -31,11 +31,17 @@ omp -e src/ariadne.ts
 ## Start a Campaign
 
 ```text
-/ariadne <goal>
+/ariadne
+/ariadne on Start the campaign.
 ```
 
-The Chair and the Director talk in the normal composer. The Director drives the
-phases below; `/ariadne help` prints the live reference on or off a Campaign.
+Bare `/ariadne` enters Ariadne mode; `/ariadne on [directive]` enters and sends
+a non-blank directive to the Director. Every invocation resolves through one
+strict command tree; unknown or malformed input reports `UNKNOWN_COMMAND` or
+`BAD_USAGE` with no side effects. The Chair and the Director talk in the normal
+composer. The Director drives the phases below; `/ariadne help` prints the live
+reference on or off a Campaign, and `/ariadne help <command path...>` or
+`/ariadne <command path...> --help` prints one command's detailed page.
 
 ## How a Campaign runs
 
@@ -58,20 +64,25 @@ phases below; `/ariadne help` prints the live reference on or off a Campaign.
 
 | Command | Effect |
 | --- | --- |
-| `/ariadne [<goal>]` | Enter Ariadne; the optional goal becomes the Director's opening directive. |
-| `/ariadne help` | Print the reference — commands, Autonomy values, tools, settings, artifacts. |
+| `/ariadne` | Enter Ariadne mode without a directive. |
+| `/ariadne on [directive]` | Enter Ariadne mode; a non-blank directive is sent to the Director after entry. Reports `MODE_ALREADY_ACTIVE` while active without sending the directive. |
+| `/ariadne off` | Leave Ariadne mode; Workers stay alive and Campaign tools stay listed but refuse calls until `/ariadne`; already off is an info no-op. |
+| `/ariadne help [path...]` | Print the reference index, or detailed help for one command path such as `config reset`; `<command path...> --help` shows the same detailed page. |
 | `/ariadne config` | List settings that differ from their built-in defaults, with the winning layer and the command that clears a stored key. |
-| `/ariadne config reset` | Restore built-in defaults for the rest of this session; stored settings and `ARIADNE_CONFIG` are untouched. |
-| `/ariadne board [overlay]` | Campaign digest: coverage, both frontiers, Branch states, observed items, decisions, blockers; `overlay` opens the read-only TUI. |
-| `/ariadne retro` | Attempts by key with angle, model, outcome, and review. |
-| `/ariadne export board\|retro\|seal` | Write Markdown and JSON under the Campaign's `exports` directory; `seal` needs a receipt. |
-| `/ariadne hint <text>` | Append durable guidance carried into every later brief. |
-| `/ariadne tell <branch> <text>` | Recorded steer to a live Worker. |
-| `/ariadne stop` | Cancel every live Branch atomically. |
-| `/ariadne done [note]` | Run the Seal and post the report; the note is journaled. |
-| `/ariadne new [--template <name>]` | New session and Campaign, optionally from a Contract template. |
-| `/ariadne autonomy <chair\|autopilot\|observer> [directive]` | Set the Autonomy preset, entering Ariadne with it when off. |
-| `/ariadne off` | Leave Ariadne mode; the Campaign tools stay listed but refuse calls until `/ariadne`; Workers stay alive. |
+| `/ariadne config reset` | Restore built-in defaults for the rest of this session; stored plugin settings and `ARIADNE_CONFIG` are untouched. |
+| `/ariadne board [--overlay]` | Requires Ariadne mode on. Campaign digest: coverage, both frontiers, Branch states, observed items, decisions, blockers; `--overlay` opens the read-only overlay when available and otherwise posts the digest as a message. |
+| `/ariadne retro` | Requires Ariadne mode on. Attempts by Coverage key with angle, model, outcome, and review. |
+| `/ariadne export <board\|retro\|seal>` | Requires an active Campaign. Write Markdown and JSON under the Campaign's `exports` directory; `board` and `retro` require Ariadne mode on, while `seal` requires an existing Seal receipt and works while Ariadne mode is off. |
+| `/ariadne hint <text>` | Requires Ariadne mode on and non-blank text. Append durable Chair guidance as a Hint carried into every later Worker brief. |
+| `/ariadne steer <branch> <text>` | Requires Ariadne mode on and non-observer Autonomy. Send Steer text to the live Branch's Worker and record the Steer in the Ledger only after delivery succeeds. |
+| `/ariadne cancel` | Requires Ariadne mode on and non-observer Autonomy. Cancel every live Branch, continuing past per-Branch failures; zero live Branches is an info no-op. |
+| `/ariadne seal [note]` | Requires Ariadne mode on. Journal a non-blank Chair note, run the Seal, and post the report; a Campaign without a Contract seals with the normal `incomplete` verdict. |
+| `/ariadne new [--template <name>]` | Confirm a new omp session and Campaign, optionally applying a Contract template loaded from `<artifactRoot>/templates/<name>.json`, then enter Ariadne mode. |
+| `/ariadne autonomy <chair\|autopilot\|observer> [directive]` | Set the Autonomy preset, entering Ariadne with it when off, and send a non-blank directive after the switch or entry; `observer` requires an existing Contract. |
+
+Flags are long and explicit: `--overlay` on `board`, `--template <name>` on
+`new`, and `--help` after a command path. Subcommands and flags are exact
+lowercase tokens.
 
 ## Autonomy
 
@@ -84,7 +95,8 @@ for the Chair, and whether the Director participates.
   participation.
 - `observer` — reports only; a mid-Campaign switch that needs an existing
   Contract. Allowed tools are `report`, `verify`, `hint`, `board`, `retro`, and
-  `seal`; all other Campaign tools, `task`, steering, and kill are refused.
+  `seal`; all other Campaign tools, `task`, Steer, and cancel of live Branches
+  are refused.
 
 A persisted Campaign replays the Autonomy recorded in its `mode` event, so
 upgrading never flips a recorded value. The setting seeds only a new Campaign. A
@@ -124,7 +136,8 @@ are read-only unless the Chair says otherwise. The transcript is the audit
 surface: the guard writes no tool-policing record.
 
 The policy guard keeps only the invariants a prompt cannot guarantee: observer
-Autonomy reports only and cannot steer or kill; an isolated `task` requires a
+Autonomy reports only and cannot Steer Workers or cancel live Branches; an
+isolated `task` requires a
 live Branch opened under the configured isolation preset; `chair` Autonomy
 confirms the Contract; and while Ariadne mode is off, Campaign tool calls are
 refused until `/ariadne`.

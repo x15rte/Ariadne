@@ -175,20 +175,21 @@ function untrustedPayloads(content: string, label: string): unknown[] {
 }
 
 const HELP_SUBCOMMANDS = [
-	"/ariadne [<goal>]",
-	"/ariadne help",
+	"/ariadne",
+	"/ariadne on [directive]",
+	"/ariadne off",
+	"/ariadne help [path...]",
 	"/ariadne config",
 	"/ariadne config reset",
-	"/ariadne board [overlay]",
+	"/ariadne board [--overlay]",
 	"/ariadne retro",
-	"/ariadne export board|retro|seal",
+	"/ariadne export <board|retro|seal>",
 	"/ariadne hint <text>",
-	"/ariadne tell <branch> <text>",
-	"/ariadne stop",
-	"/ariadne done [note]",
+	"/ariadne steer <branch> <text>",
+	"/ariadne cancel",
+	"/ariadne seal [note]",
 	"/ariadne new [--template <name>]",
 	"/ariadne autonomy <chair|autopilot|observer> [directive]",
-	"/ariadne off",
 ] as const;
 
 describe("help", () => {
@@ -509,9 +510,9 @@ describe("mode shell and prompt", () => {
 		expect(modeMessages(host)).toHaveLength(2);
 	});
 
-	test("entry with a directive appends the on-mode message before the directive", async () => {
+	test("on with a directive appends the on-mode message before the directive", async () => {
 		const host = await makeHost();
-		await host.runCommand("ariadne", "Start the campaign.");
+		await host.runCommand("ariadne", "on Start the campaign.");
 
 		expect(host.sentUserMessages).toEqual(["Start the campaign."]);
 		expect(host.outbound.map(item => item.kind)).toEqual(["message", "user"]);
@@ -980,10 +981,11 @@ describe("export", () => {
 		const receipt = sealed.receipt;
 		if (receipt === undefined || receipt === null) throw new Error("seal wrote no receipt");
 		const campaignId = campaignIdOf(host);
-		const entriesBefore = structuredClone(host.entries);
-		const receiptCountBefore = receiptEvents(host).length;
 		const campaignDirectory = join(host.getCwd(), ".omp", "ariadne", campaignId);
 		const reportsBefore = readdirSync(campaignDirectory).filter(name => name.startsWith("report-"));
+		await host.runCommand("ariadne", "off");
+		const entriesBefore = structuredClone(host.entries);
+		const receiptCountBefore = receiptEvents(host).length;
 
 		await host.runCommand("ariadne", "export seal");
 
@@ -1032,12 +1034,45 @@ describe("export", () => {
 		expect(receiptEvents(host)).toEqual([]);
 		expect(
 			host.notifications.some(
-				item => item.level === "warning" && item.text.includes("no seal receipt"),
+				item =>
+					item.level === "warning" &&
+					item.text.startsWith("NO_SEAL_RECEIPT:") &&
+					item.text.includes("no seal receipt"),
 			),
 		).toBe(true);
 	});
 
-	test("a board export write failure warns and writes no files", async () => {
+	test("export seal reports a read failure at error level and writes nothing", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await write(host, "a.txt");
+		await report(host, "b1", "covered", { evidence: ["path:a.txt"] });
+		await ok(host, "verify", { id: "b1" });
+		await ok(host, "seal", {});
+		const campaignId = campaignIdOf(host);
+		const entriesBefore = structuredClone(host.entries);
+		const receiptCountBefore = receiptEvents(host).length;
+
+		host.setReadFailure("read denied");
+		await host.runCommand("ariadne", "export seal");
+
+		const directory = `.omp/ariadne/${campaignId}/exports`;
+		expect(host.fs.stat(`${directory}/seal.md`).exists).toBe(false);
+		expect(host.fs.stat(`${directory}/seal.json`).exists).toBe(false);
+		expect(host.entries).toEqual(entriesBefore);
+		expect(receiptEvents(host)).toHaveLength(receiptCountBefore);
+		const errors = host.notifications.filter(
+			item =>
+				item.level === "error" &&
+				item.text.includes("seal report could not be read") &&
+				item.text.includes("read denied"),
+		);
+		expect(errors).toHaveLength(1);
+	});
+
+	test("a board export write failure reports errors and writes no files", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
@@ -1053,13 +1088,13 @@ describe("export", () => {
 		expect(host.fs.stat(`${directory}/board.json`).exists).toBe(false);
 		expect(host.fs.stat(directory).exists).toBe(false);
 		expect(host.entries).toEqual(entriesBefore);
-		const warnings = host.notifications.filter(
+		const errors = host.notifications.filter(
 			item =>
-				item.level === "warning" &&
+				item.level === "error" &&
 				item.text.includes("board export") &&
 				item.text.includes("disk full"),
 		);
-		expect(warnings).toHaveLength(2);
+		expect(errors).toHaveLength(2);
 	});
 });
 
@@ -1812,7 +1847,7 @@ describe("seal", () => {
 		expect(host.fs.stat(data.artifacts[0] ?? "").exists).toBe(true);
 		expect(readFileSync(join(host.getCwd(), data.artifacts[0] ?? ""), "utf8")).toContain("Verdict: proven");
 
-		await host.runCommand("ariadne", "done Chair accepts the proof.");
+		await host.runCommand("ariadne", "seal Chair accepts the proof.");
 		expect(host.sentMessages.at(-1)?.content).toContain("chair: Chair accepts the proof.");
 	});
 
@@ -2684,7 +2719,7 @@ describe("early branch binding", () => {
 		expect(spawnEvents(host)).toHaveLength(1);
 	});
 
-	test("tell steers the worker while the branch is running", async () => {
+	test("steer steers the worker while the branch is running", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
@@ -2692,7 +2727,7 @@ describe("early branch binding", () => {
 		await startWorker(host, "b1-worker", "b1");
 		const at = host.now();
 
-		await host.runCommand("ariadne", "tell b1 Check the parser.");
+		await host.runCommand("ariadne", "steer b1 Check the parser.");
 
 		expect(host.deliveries).toEqual([{ agentId: "b1-worker", text: "Check the parser." }]);
 		expect(steerEvents(host)).toEqual([
@@ -3445,7 +3480,7 @@ describe("usage record", () => {
 		expect(full.content).not.toContain("0.30000000000000004");
 	});
 
-	test("stopping a branch carries its settled usage onto the synthetic attempt", async () => {
+	test("canceling a branch carries its settled usage onto the synthetic attempt", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
@@ -3469,7 +3504,7 @@ describe("usage record", () => {
 			},
 			isError: false,
 		});
-		await host.runCommand("ariadne", "stop");
+		await host.runCommand("ariadne", "cancel");
 		const full = await ok(host, "board", { detail: "full" });
 		const line = full.content.split("\n").find(item => item.startsWith("- b1 angle-b1 "));
 		expect(line).toContain("canceled");
@@ -3990,7 +4025,7 @@ describe("default Autonomy", () => {
 });
 
 describe("steer command", () => {
-	test("tell delivers to the branch worker, records a Steer, and shows it on the board and retro", async () => {
+	test("steer delivers to the branch worker, records a Steer, and shows it on the board and retro", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
@@ -3999,7 +4034,7 @@ describe("steer command", () => {
 		host.advance(5000);
 		const at = host.now();
 
-		await host.runCommand("ariadne", "tell b1 Check the parser.");
+		await host.runCommand("ariadne", "steer b1 Check the parser.");
 
 		expect(host.deliveries).toEqual([{ agentId: "b1-worker", text: "Check the parser." }]);
 		expect(steerEvents(host)).toEqual([
@@ -4020,13 +4055,13 @@ describe("steer command", () => {
 		expect(retro.content).toContain('<ariadne-untrusted label="steer">');
 	});
 
-	test("tell refuses a missing branch without delivering or recording a Steer", async () => {
+	test("steer refuses a missing branch without delivering or recording a Steer", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		const entriesBefore = host.branchEntries.length;
 
-		await host.runCommand("ariadne", "tell absent Check the parser.");
+		await host.runCommand("ariadne", "steer absent Check the parser.");
 
 		expect(host.deliveries).toEqual([]);
 		expect(steerEvents(host)).toEqual([]);
@@ -4035,14 +4070,14 @@ describe("steer command", () => {
 		expect(host.notifications.at(-1)?.text).toContain("absent");
 	});
 
-	test("tell refuses a branch without a worker without delivering or recording a Steer", async () => {
+	test("steer refuses a branch without a worker without delivering or recording a Steer", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
 		await open(host, "b1", "a");
 		const entriesBefore = host.branchEntries.length;
 
-		await host.runCommand("ariadne", "tell b1 Check the parser.");
+		await host.runCommand("ariadne", "steer b1 Check the parser.");
 
 		expect(host.deliveries).toEqual([]);
 		expect(steerEvents(host)).toEqual([]);
@@ -4052,7 +4087,7 @@ describe("steer command", () => {
 		expect(host.notifications.at(-1)?.text).toContain("no worker");
 	});
 
-	test("tell reports a failed delivery and records no Steer", async () => {
+	test("steer reports a failed delivery and records no Steer", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
@@ -4061,16 +4096,17 @@ describe("steer command", () => {
 		host.setSendFailure("worker offline");
 		const entriesBefore = host.branchEntries.length;
 
-		await host.runCommand("ariadne", "tell b1 Check the parser.");
+		await host.runCommand("ariadne", "steer b1 Check the parser.");
 
 		expect(host.deliveries).toEqual([]);
 		expect(steerEvents(host)).toEqual([]);
 		expect(host.branchEntries.length).toBe(entriesBefore);
-		expect(host.notifications.at(-1)?.level).toBe("warning");
+		expect(host.notifications.at(-1)?.level).toBe("error");
+		expect(host.notifications.at(-1)?.text.startsWith("STEER_FAILED:")).toBe(true);
 		expect(host.notifications.at(-1)?.text).toContain("worker offline");
 	});
 
-	test("tell refuses a terminal branch without delivering or recording a Steer", async () => {
+	test("steer refuses a terminal branch without delivering or recording a Steer", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
@@ -4079,7 +4115,7 @@ describe("steer command", () => {
 		await report(host, "b1", "blocked");
 		const entriesBefore = host.branchEntries.length;
 
-		await host.runCommand("ariadne", "tell b1 Check the parser.");
+		await host.runCommand("ariadne", "steer b1 Check the parser.");
 
 		expect(host.deliveries).toEqual([]);
 		expect(steerEvents(host)).toEqual([]);
@@ -4088,7 +4124,7 @@ describe("steer command", () => {
 		expect(host.notifications.at(-1)?.text).toContain("cannot be steered");
 	});
 
-	test("observer autonomy cannot tell a worker", async () => {
+	test("observer autonomy cannot steer a worker", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
@@ -4097,7 +4133,7 @@ describe("steer command", () => {
 		await host.runCommand("ariadne", "autonomy observer");
 		const entriesBefore = host.branchEntries.length;
 
-		await host.runCommand("ariadne", "tell b1 Check the parser.");
+		await host.runCommand("ariadne", "steer b1 Check the parser.");
 
 		expect(host.deliveries).toEqual([]);
 		expect(steerEvents(host)).toEqual([]);
@@ -4106,7 +4142,7 @@ describe("steer command", () => {
 		expect(host.notifications.at(-1)?.text).toContain("OBSERVER_BLOCKED");
 	});
 
-	test("a Steer replays with the campaign and later tells append after it", async () => {
+	test("a Steer replays with the campaign and later steers append after it", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
@@ -4114,7 +4150,7 @@ describe("steer command", () => {
 		await linkWorker(host, "b1", "b1-worker");
 		host.advance(5000);
 		const at = host.now();
-		await host.runCommand("ariadne", "tell b1 Check the parser.");
+		await host.runCommand("ariadne", "steer b1 Check the parser.");
 		const entries = host.branchEntries.map(entry => ({ ...entry }));
 
 		const restarted = await makeHost({ cwd: host.getCwd() });
@@ -4131,7 +4167,7 @@ describe("steer command", () => {
 		expect((await ok(restarted, "retro", {})).content).toContain(line);
 
 		restarted.advance(1000);
-		await restarted.runCommand("ariadne", "tell b1 Second message.");
+		await restarted.runCommand("ariadne", "steer b1 Second message.");
 
 		expect(restarted.deliveries).toEqual([{ agentId: "b1-worker", text: "Second message." }]);
 		expect(steerEvents(restarted)).toHaveLength(2);
@@ -4566,8 +4602,8 @@ describe("lease auto-reclaim", () => {
 	});
 });
 
-describe("stop and configured limits", () => {
-	test("/ariadne stop kills live workers and closes their branches", async () => {
+describe("cancel and configured limits", () => {
+	test("/ariadne cancel kills live workers and closes their branches", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
@@ -4580,7 +4616,7 @@ describe("stop and configured limits", () => {
 			details: { results: [{ id: "b1", status: "running" }] },
 			isError: false,
 		});
-		await host.runCommand("ariadne", "stop");
+		await host.runCommand("ariadne", "cancel");
 		expect(host.kills).toEqual(["b1"]);
 		const board = details<BoardDetails>(await ok(host, "board", {}));
 		const branch = board.branches.find(item => item.id === "b1");
@@ -6541,7 +6577,8 @@ describe("Vibe exclusion and stripped tools", () => {
 		const host = await makeHost();
 		host.sessionModes = { getState: () => ({ vibe: { status: "active" } }) };
 		await enter(host);
-		expect(host.notifications.at(-1)?.level).toBe("error");
+		expect(host.notifications.at(-1)?.level).toBe("warning");
+		expect(host.notifications.at(-1)?.text).toContain("VIBE_ACTIVE");
 		expect(host.getActiveTools()).toEqual(["read", "bash"]);
 		expect(modeMessages(host)).toHaveLength(0);
 

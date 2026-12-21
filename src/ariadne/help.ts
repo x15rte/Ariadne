@@ -1,4 +1,5 @@
 import { ARIADNE_TOOL_NAMES, TOOL_CATALOG } from "./catalog";
+import { COMMAND_SPEC, helpIndexNodes, type CommandNode } from "./commands";
 import {
 	DEFAULT_CONFIG,
 	type AriadneConfig,
@@ -6,11 +7,6 @@ import {
 	type ConfigSource,
 	type ConfigSources,
 } from "./config";
-
-interface CommandHelp {
-	usage: string;
-	description: string;
-}
 
 interface AutonomyHelp {
 	value: Autonomy;
@@ -21,53 +17,6 @@ interface ConfigHelpEntry {
 	description: string;
 	special?: string;
 }
-
-const COMMANDS: readonly CommandHelp[] = [
-	{
-		usage: "/ariadne [<goal>]",
-		description: "Enter Ariadne; an optional goal becomes the Director's opening directive.",
-	},
-	{ usage: "/ariadne help", description: "Show this reference, whether Ariadne is on or off." },
-	{
-		usage: "/ariadne config",
-		description:
-			"Show settings that differ from their built-in defaults, with the winning layer and how to clear a stored key.",
-	},
-	{
-		usage: "/ariadne config reset",
-		description:
-			"Restore built-in defaults for this session only; stored settings and ARIADNE_CONFIG are untouched.",
-	},
-	{
-		usage: "/ariadne board [overlay]",
-		description: "Render the campaign digest; overlay opens the read-only view when available.",
-	},
-	{ usage: "/ariadne retro", description: "Render attempts by key with angle, model, outcome, and review." },
-	{
-		usage: "/ariadne export board|retro|seal",
-		description: "Write Markdown and JSON under the campaign's exports directory; seal needs a receipt.",
-	},
-	{ usage: "/ariadne hint <text>", description: "Append durable chair guidance carried into later briefs." },
-	{ usage: "/ariadne tell <branch> <text>", description: "Send steering text to the branch's live worker." },
-	{ usage: "/ariadne stop", description: "Cancel every live branch atomically." },
-	{
-		usage: "/ariadne done [note]",
-		description: "Run the seal and post the report; the optional note is journaled.",
-	},
-	{
-		usage: "/ariadne new [--template <name>]",
-		description: "Start a new session and enter Ariadne, optionally from a contract template.",
-	},
-	{
-		usage: "/ariadne autonomy <chair|autopilot|observer> [directive]",
-		description: "Set the Autonomy preset, entering Ariadne with it when Ariadne is off.",
-	},
-	{
-		usage: "/ariadne off",
-		description:
-			"Leave Ariadne mode; Campaign tools stay listed but refuse calls until /ariadne; Workers stay alive.",
-	},
-];
 
 const AUTONOMY: readonly AutonomyHelp[] = [
 	{
@@ -82,7 +31,7 @@ const AUTONOMY: readonly AutonomyHelp[] = [
 	{
 		value: "observer",
 		description:
-			"Reports only, and a mid-Campaign switch that needs an existing Contract. Allowed: report, verify, hint, board, retro, seal. Refused: contract, add_intents, open_branch_for_intent, open_branch, open_wave, attach, adopt, cancel, correct, resume, record_decision, tell, kill.",
+			"Reports only, and a mid-Campaign switch that needs an existing Contract. Allowed: report, verify, hint, board, retro, seal. Refused: contract, add_intents, open_branch_for_intent, open_branch, open_wave, attach, adopt, cancel, correct, resume, record_decision; Steer and cancel of live Branches are also refused.",
 	},
 ];
 
@@ -188,15 +137,18 @@ function firstSentence(text: string): string {
 	return (match?.[1] ?? text).trim();
 }
 
-export function renderHelp(config: AriadneConfig): string {
-	const root = config.artifactRoot;
+export function renderHelp(config: AriadneConfig, root: CommandNode = COMMAND_SPEC): string {
+	const rootPath = config.artifactRoot;
 	const directorNames = ARIADNE_TOOL_NAMES.filter(name => !TOOL_CATALOG[name].workerOnly);
 	const workerNames = ARIADNE_TOOL_NAMES.filter(name => TOOL_CATALOG[name].workerOnly);
 	return [
 		"Ariadne reference",
 		"",
 		"Commands",
-		...COMMANDS.map(command => `  ${command.usage}\n      ${command.description}`),
+		...helpIndexNodes(root).flatMap(command => [
+			`  ${command.usage}`,
+			`      ${command.summary}`,
+		]),
 		"",
 		"Autonomy",
 		...AUTONOMY.map(item => `  ${item.value} — ${item.description}`),
@@ -228,11 +180,11 @@ export function renderHelp(config: AriadneConfig): string {
 		}),
 		"",
 		"Artifacts",
-		`  Files are written under ${root}:`,
-		`  report: ${root}/<campaign-id>/report-<timestamp>.md`,
-		`  exports: ${root}/<campaign-id>/exports/{board,retro,seal}.{md,json}`,
-		`  board snapshot: ${root}/<campaign-id>/board.md`,
-		`  templates: ${root}/templates/<name>.json`,
-		`  lessons: ${root}/lessons.md`,
+		`  Files are written under ${rootPath}:`,
+		`  report: ${rootPath}/<campaign-id>/report-<timestamp>.md`,
+		`  exports: ${rootPath}/<campaign-id>/exports/{board,retro,seal}.{md,json}`,
+		`  board snapshot: ${rootPath}/<campaign-id>/board.md`,
+		`  templates: ${rootPath}/templates/<name>.json`,
+		`  lessons: ${rootPath}/lessons.md`,
 	].join("\n");
 }

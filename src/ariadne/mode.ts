@@ -1,13 +1,22 @@
 import { artifactDirectory, artifactRootPath, writeArtifactAtomically } from "./artifacts";
 import type { Campaign } from "./campaign";
-import { completeAriadneArguments } from "./completion";
+import {
+	COMMAND_SPEC,
+	completeCommandArguments,
+	formatCommandNotice,
+	registrationDescription,
+	renderCommandHelp,
+	resolveCommandLine,
+	type CommandNode,
+	type ParsedCommand,
+} from "./commands";
 import { authorizationPromptOptions, DEFAULT_CONFIG, type Autonomy } from "./config";
 import { isStale, projectCoverage } from "./coverage";
 import { evaluateSeal } from "./gate";
 import { decideToolCall } from "./guard";
 import { renderConfigView, renderHelp } from "./help";
 import type { AgentLiveness, AriadneHost, CommandContext, SessionEntryLike, ToolCallContext } from "./host";
-import { isLive, newClaim, renewClaim, type Branch, type ContractDraft } from "./ledger";
+import { AriadneError, isLive, newClaim, renewClaim, type Branch, type ContractDraft } from "./ledger";
 import { lessonsPathFor } from "./lessons";
 import type { ModelReuseNoticer } from "./models";
 import { reclaimStale } from "./reclaim";
@@ -25,11 +34,8 @@ import { loadTemplate } from "./templates";
 import { attachUsageToLastAttempt } from "./usage";
 import type { RegisteredTools } from "./tools";
 
-const AUTONOMIES: Record<Autonomy, true> = { chair: true, autopilot: true, observer: true };
 const UI_INTERVAL_MS = 1000;
 const RECLAIM_INTERVAL_MS = 1000;
-const EXPORT_USAGE = "Usage: /ariadne export <board|retro|seal>";
-const TELL_USAGE = "Usage: /ariadne tell <branch> <text>";
 const OBSERVER_NEEDS_CONTRACT =
 	"OBSERVER_NEEDS_CONTRACT: observer is a mid-Campaign switch; set a Contract under chair or autopilot first, or leave Ariadne with /ariadne off.";
 type ExportSource = "board" | "retro" | "seal";
@@ -227,19 +233,15 @@ export function registerMode(
 		});
 	}
 
-	async function enter(directive?: string, autonomy?: Autonomy): Promise<void> {
+	async function enter(directive?: string, autonomy?: Autonomy): Promise<boolean> {
 		const state = campaign.state();
 		if (state.mode) {
-			if (directive !== undefined) await host.sendUserMessage(directive);
-			else host.ui.notify("Ariadne is already active.", "info");
-			return;
+			host.ui.notify("Ariadne is already active.", "info");
+			return false;
 		}
 		if (autonomy === "observer" && state.contract === undefined) {
-			host.ui.notify(
-				OBSERVER_NEEDS_CONTRACT,
-				"warning",
-			);
-			return;
+			host.ui.notify(OBSERVER_NEEDS_CONTRACT, "warning");
+			return false;
 		}
 		const recorded = state.campaignId !== "";
 		let seeded = autonomy ?? (recorded ? state.autonomy : campaign.config().autonomy);
@@ -254,8 +256,11 @@ export function registerMode(
 		if (modes === undefined) {
 			host.ui.notify("Ariadne: Vibe check skipped because mode state is unavailable.", "warning");
 		} else if (modes.getState().vibe.status === "active") {
-			host.ui.notify("Ariadne cannot enter while Vibe is active. Exit Vibe first.", "error");
-			return;
+			host.ui.notify(
+				"VIBE_ACTIVE: Ariadne cannot enter while Vibe is active. Exit Vibe first.",
+				"warning",
+			);
+			return false;
 		}
 		await activateTools();
 		campaign.append({ type: "mode", mode: true, autonomy: seeded });
@@ -264,6 +269,34 @@ export function registerMode(
 		if (directive !== undefined && directive.trim() !== "") {
 			await host.sendUserMessage(directive);
 		}
+		return true;
+	}
+
+	async function runOn(directive: string | undefined): Promise<void> {
+		if (campaign.state().mode) {
+			host.ui.notify(
+				"MODE_ALREADY_ACTIVE: Ariadne mode is already active; no directive was sent.",
+				"warning",
+			);
+			return;
+		}
+		await enter(directive);
+	}
+
+	async function runOff(): Promise<void> {
+		if (!campaign.state().mode) {
+			host.ui.notify("Ariadne is not active.", "info");
+			return;
+		}
+		await leave();
+	}
+
+	function runHelp(node: CommandNode): void {
+		host.sendMessage({
+			customType: "ariadne.help",
+			content: node.path.length === 0 ? renderHelp(campaign.config(), COMMAND_SPEC) : renderCommandHelp(node),
+			display: true,
+		});
 	}
 
 	async function leave(reason?: string, options: { deactivate?: boolean } = {}): Promise<void> {
@@ -299,7 +332,11 @@ export function registerMode(
 		);
 	}
 
-	async function runBoard(overlay = false): Promise<void> {
+	async function runBoard(overlay: boolean): Promise<void> {
+		if (!campaign.state().mode) {
+			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
+			return;
+		}
 		const result = await tools.execute(
 			"board",
 			overlay ? { detail: "full", readOnly: true } : { detail: "full" },
@@ -314,6 +351,10 @@ export function registerMode(
 	}
 
 	async function runRetro(): Promise<void> {
+		if (!campaign.state().mode) {
+			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
+			return;
+		}
 		const result = await tools.execute("retro", {}, mainCall());
 		if (result.isError) host.ui.notify(result.content, "error");
 		else host.sendMessage({ customType: "ariadne.retro", content: result.content, display: true });
@@ -333,7 +374,10 @@ export function registerMode(
 				written += 1;
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				host.ui.notify(`Ariadne: ${source} export could not be written to ${path}: ${message}`, "warning");
+				host.ui.notify(
+					`EXPORT_WRITE_FAILED: Ariadne: ${source} export could not be written to ${path}: ${message}`,
+					"error",
+				);
 			}
 		}
 		if (written === files.length) {
@@ -341,20 +385,16 @@ export function registerMode(
 		}
 	}
 
-	async function runExport(source: string): Promise<void> {
-		if (source !== "board" && source !== "retro" && source !== "seal") {
-			host.ui.notify(EXPORT_USAGE, "warning");
-			return;
-		}
+	async function runExport(source: ExportSource): Promise<void> {
 		const state = campaign.state();
 		if (state.campaignId === "") {
-			host.ui.notify("Ariadne: export requires an active campaign.", "warning");
+			host.ui.notify("NO_CAMPAIGN: export requires an active Campaign.", "warning");
 			return;
 		}
 		if (source === "seal") {
 			const receipt = state.lastReceipt;
 			if (receipt === undefined) {
-				host.ui.notify("Ariadne: no seal receipt to export; run seal first.", "warning");
+				host.ui.notify("NO_SEAL_RECEIPT: no seal receipt to export; run seal first.", "warning");
 				return;
 			}
 			let report: string;
@@ -362,7 +402,10 @@ export function registerMode(
 				report = await host.fs.read(receipt.reportPath);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				host.ui.notify(`Ariadne: seal report could not be read: ${message}`, "warning");
+				host.ui.notify(
+					`EXPORT_READ_FAILED: Ariadne: seal report could not be read: ${message}`,
+					"error",
+				);
 				return;
 			}
 			const seal = evaluateSeal({
@@ -379,6 +422,10 @@ export function registerMode(
 			});
 			return;
 		}
+		if (!state.mode) {
+			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
+			return;
+		}
 		const result = await tools.execute(
 			source,
 			source === "board" ? { detail: "full", readOnly: true } : {},
@@ -392,46 +439,56 @@ export function registerMode(
 	}
 
 	async function runHint(text: string): Promise<void> {
+		const state = campaign.state();
+		if (!state.mode) {
+			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
+			return;
+		}
 		if (text.trim() === "") {
-			host.ui.notify("Usage: /ariadne hint <text>", "warning");
+			host.ui.notify(
+				"BAD_USAGE: missing <text>. Usage: /ariadne hint <text>. Run /ariadne help hint for details.",
+				"warning",
+			);
 			return;
 		}
 		const result = await tools.execute("hint", { text }, mainCall());
 		host.ui.notify(result.content, result.isError ? "error" : "info");
 	}
 
-	async function runTell(argumentsText: string): Promise<void> {
-		const trimmed = argumentsText.trim();
-		const split = trimmed.search(/\s/);
-		const requestedBranch = split === -1 ? trimmed : trimmed.slice(0, split);
-		const text = split === -1 ? "" : trimmed.slice(split + 1).trim();
-		if (requestedBranch === "" || text === "") {
-			host.ui.notify(TELL_USAGE, "warning");
-			return;
-		}
+	async function runSteer(requestedBranch: string, text: string): Promise<void> {
 		const state = campaign.state();
 		if (!state.mode) {
-			host.ui.notify("Ariadne is not active.", "warning");
+			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
 			return;
 		}
 		if (state.autonomy === "observer") {
-			host.ui.notify("OBSERVER_BLOCKED: observer autonomy cannot steer workers.", "warning");
+			host.ui.notify("OBSERVER_BLOCKED: Observer Autonomy cannot Steer Workers.", "warning");
 			return;
 		}
 		const branch = Object.values(state.branches).find(
 			item => item.id.toLowerCase() === requestedBranch.toLowerCase(),
 		);
 		if (branch === undefined) {
-			host.ui.notify(`Ariadne: no branch ${requestedBranch}.`, "warning");
+			host.ui.notify(`UNKNOWN_BRANCH: Ariadne: branch ${requestedBranch} does not exist.`, "warning");
 			return;
 		}
 		if (!isLive(branch)) {
-			host.ui.notify(`Ariadne: branch ${branch.id} is ${branch.status}; it cannot be steered.`, "warning");
+			host.ui.notify(
+				`TERMINAL_BRANCH: Ariadne: branch ${branch.id} is ${branch.status}; it cannot be steered.`,
+				"warning",
+			);
+			return;
+		}
+		if (text.trim() === "") {
+			host.ui.notify(
+				"BAD_USAGE: missing <text>. Usage: /ariadne steer <branch> <text>. Run /ariadne help steer for details.",
+				"warning",
+			);
 			return;
 		}
 		const agentId = branch.spawn?.agentId;
 		if (agentId === undefined) {
-			host.ui.notify(`Ariadne: branch ${branch.id} has no worker.`, "warning");
+			host.ui.notify(`NO_WORKER: Ariadne: branch ${branch.id} has no worker to steer.`, "warning");
 			return;
 		}
 		let delivered: { ok: boolean; message: string };
@@ -444,7 +501,10 @@ export function registerMode(
 			};
 		}
 		if (!delivered.ok) {
-			host.ui.notify(`Ariadne: tell ${branch.id} failed: ${delivered.message}`, "warning");
+			host.ui.notify(
+				`STEER_FAILED: Ariadne: steer ${branch.id} failed: ${delivered.message}`,
+				"error",
+			);
 			return;
 		}
 		campaign.append({
@@ -457,15 +517,11 @@ export function registerMode(
 				author: "human",
 			},
 		});
-		host.ui.notify(`Ariadne: told ${agentId} on ${branch.id}.`, "info");
+		host.ui.notify(`Ariadne: steered ${agentId} on ${branch.id}.`, "info");
 	}
 
 	async function runAutonomy(value: string, directive?: string): Promise<void> {
 		const autonomy = value as Autonomy;
-		if (AUTONOMIES[autonomy] !== true) {
-			host.ui.notify("Usage: /ariadne autonomy <chair|autopilot|observer> [directive]", "warning");
-			return;
-		}
 		if (autonomy === "observer" && campaign.state().contract === undefined) {
 			host.ui.notify(
 				OBSERVER_NEEDS_CONTRACT,
@@ -484,12 +540,12 @@ export function registerMode(
 		}
 	}
 
-	async function runDone(text: string): Promise<void> {
+	async function runSeal(text: string | undefined): Promise<void> {
 		if (!campaign.state().mode) {
-			host.ui.notify("Ariadne is not active.", "warning");
+			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
 			return;
 		}
-		if (text.trim() !== "") {
+		if (text !== undefined && text.trim() !== "") {
 			campaign.append({
 				type: "note",
 				note: { at: host.now(), kind: "chair", text: text.trim(), author: "human" },
@@ -507,13 +563,17 @@ export function registerMode(
 		host.sendMessage({ customType: "ariadne.seal", content: report, display: true });
 	}
 
-	async function runStop(): Promise<void> {
+	async function runCancel(): Promise<void> {
 		const state = campaign.state();
 		if (!state.mode) {
-			host.ui.notify("Ariadne is not active.", "warning");
+			host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
 			return;
 		}
-		let stopped = 0;
+		if (state.autonomy === "observer") {
+			host.ui.notify("OBSERVER_BLOCKED: Observer Autonomy cannot cancel live Branches.", "warning");
+			return;
+		}
+		let canceled = 0;
 		for (const branch of Object.values(state.branches).filter(isLive)) {
 			const result = await tools.execute(
 				"cancel",
@@ -521,12 +581,12 @@ export function registerMode(
 				mainCall(),
 			);
 			if (result.isError) {
-				host.ui.notify(result.content, "warning");
+				host.ui.notify(result.content, "error");
 				continue;
 			}
-			stopped += 1;
+			canceled += 1;
 		}
-		host.ui.notify(`Ariadne stopped ${stopped} live branch(es).`, "info");
+		host.ui.notify(`Canceled ${canceled} live Branch(es).`, "info");
 	}
 
 	async function runNew(ctx: CommandContext, templateName?: string): Promise<void> {
@@ -535,14 +595,20 @@ export function registerMode(
 			try {
 				template = await loadTemplate(host, campaign.config(), templateName);
 			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				host.ui.notify(`Ariadne: ${message}`, "error");
+				const message =
+					error instanceof AriadneError
+						? `${error.code}: ${error.message}`
+						: `Ariadne: ${error instanceof Error ? error.message : String(error)}`;
+				host.ui.notify(message, "error");
 				return;
 			}
 		}
 		const started = await ctx.newSession();
 		if (!started) {
-			host.ui.notify("Ariadne: new session cancelled.", "warning");
+			host.ui.notify(
+				"Ariadne: new session cancelled; the current session and Campaign are unchanged.",
+				"warning",
+			);
 			return;
 		}
 		campaign.reset();
@@ -570,81 +636,60 @@ export function registerMode(
 			.map(path => path.slice(root.length + 1, -".json".length));
 	}
 
-	host.registerCommand("ariadne", "Enter or leave the Ariadne campaign mode; run /ariadne help for commands, tools, settings, and artifacts.", async (args, ctx) => {
-		const trimmed = args.trim();
-		if (trimmed === "help") {
-			host.sendMessage({ customType: "ariadne.help", content: renderHelp(campaign.config()), display: true });
-			return;
-		}
-		if (trimmed === "config") {
-			runConfig();
-			return;
-		}
-		if (trimmed === "config reset") {
-			runConfigReset();
-			return;
-		}
-		if (trimmed.startsWith("config ")) {
-			host.ui.notify("Usage: /ariadne config [reset]", "warning");
-			return;
-		}
-		if (trimmed === "") {
+	type ModeCommandHandler = (command: ParsedCommand, ctx: CommandContext) => Promise<void> | void;
+	const handlers: Record<string, ModeCommandHandler> = {
+		root: async () => {
 			await enter();
-			return;
-		}
-		if (trimmed === "off") {
-			await leave();
-			return;
-		}
-		if (trimmed === "board" || trimmed === "board overlay" || trimmed === "board --overlay") {
-			await runBoard(trimmed !== "board");
-			return;
-		}
-		if (trimmed === "retro") {
-			await runRetro();
-			return;
-		}
-		if (trimmed === "export" || trimmed.startsWith("export ")) {
-			await runExport(trimmed.slice("export".length).trim());
-			return;
-		}
-		if (trimmed === "stop") {
-			await runStop();
-			return;
-		}
-		if (trimmed === "new") {
-			await runNew(ctx);
-			return;
-		}
-		if (trimmed === "new --template" || trimmed.startsWith("new --template ")) {
-			const name = trimmed.slice("new --template".length).trim();
-			if (name === "" || /\s/.test(name)) {
-				host.ui.notify("Usage: /ariadne new --template <name>", "warning");
+		},
+		on: command => runOn(command.args["directive"]),
+		off: () => runOff(),
+		help: command => runHelp(command.node),
+		config: () => runConfig(),
+		"config reset": () => runConfigReset(),
+		board: command => runBoard(command.flags["overlay"] === true),
+		retro: () => runRetro(),
+		export: command => runExport((command.args["source"] ?? "") as ExportSource),
+		hint: command => runHint(command.args["text"] ?? ""),
+		steer: command => runSteer(command.args["branch"] ?? "", command.args["text"] ?? ""),
+		cancel: () => runCancel(),
+		seal: command => runSeal(command.args["note"]),
+		new: (command, ctx) =>
+			runNew(ctx, typeof command.flags["template"] === "string" ? command.flags["template"] : undefined),
+		autonomy: command => runAutonomy(command.args["value"] ?? "", command.args["directive"]),
+	};
+
+	host.registerCommand(
+		"ariadne",
+		registrationDescription(COMMAND_SPEC),
+		async (args, ctx) => {
+			const resolution = resolveCommandLine(COMMAND_SPEC, args);
+			if (resolution.kind === "error") {
+				host.ui.notify(formatCommandNotice(resolution.error), "warning");
 				return;
 			}
-			await runNew(ctx, name);
-			return;
-		}
-		if (trimmed.startsWith("hint ")) {
-			await runHint(trimmed.slice("hint ".length));
-			return;
-		}
-		if (trimmed === "tell" || trimmed.startsWith("tell ")) {
-			await runTell(trimmed.slice("tell".length));
-			return;
-		}
-		if (trimmed.startsWith("autonomy ")) {
-			const rest = trimmed.slice("autonomy ".length).trim();
-			const [value, ...directive] = rest.split(/\s+/);
-			await runAutonomy(value ?? "", directive.join(" "));
-			return;
-		}
-		if (trimmed === "done" || trimmed.startsWith("done ")) {
-			await runDone(trimmed.slice("done".length).trim());
-			return;
-		}
-		await enter(trimmed);
-	}, args => completeAriadneArguments(args, campaign.state(), templateNames));
+			if (resolution.kind === "help") {
+				runHelp(resolution.node);
+				return;
+			}
+			const handler = handlers[resolution.command.node.action];
+			if (handler === undefined) {
+				host.ui.notify(
+					formatCommandNotice({
+						code: "UNKNOWN_COMMAND",
+						message: `unknown command "${resolution.command.node.path.join(" ")}". Run /ariadne help.`,
+					}),
+					"warning",
+				);
+				return;
+			}
+			await handler(resolution.command, ctx);
+		},
+		args =>
+			completeCommandArguments(COMMAND_SPEC, args, {
+				state: campaign.state(),
+				templateNames,
+			}),
+	);
 
 	host.on("tool_call", async event => {
 		if (event.agent.kind !== "main") return undefined;

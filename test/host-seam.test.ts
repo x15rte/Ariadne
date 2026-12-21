@@ -227,7 +227,7 @@ describe("live status refresh", () => {
 		const host = await makeHost({ patrolIntervalMs: 0 });
 		await enter(host);
 		await contract(host);
-		await host.runCommand("ariadne", "done CHAIR_ATTENTION: release gate");
+		await host.runCommand("ariadne", "seal CHAIR_ATTENTION: release gate");
 		expect(statusOf(host)).toContain("CHAIR_ATTENTION");
 
 		host.advance(1000);
