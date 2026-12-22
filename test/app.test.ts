@@ -6633,6 +6633,22 @@ describe("replay and session lifecycle", () => {
 		expect(compact?.context?.[0]).not.toContain("Prove the campaign");
 	});
 
+	test("compaction while Vibe is active uses the Vibe-deactivated off notice", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host);
+		host.sessionModes = { getState: () => ({ vibe: { status: "active" } }) };
+		await host.fire("session_start", { agent: MAIN });
+
+		const compact = await host.fire("session_compacting", { agent: MAIN });
+		expect(compact?.context).toHaveLength(1);
+		expect(compact?.context?.[0]).toContain('<ariadne-mode status="off">');
+		expect(compact?.context?.[0]).toContain("leave the tool list while Vibe is active");
+		expect(compact?.context?.[0]).not.toContain("remain listed");
+		expect(compact?.context?.[0]).not.toContain("<ariadne-director>");
+		expect(compact?.context?.[0]).not.toContain("Prove the campaign");
+	});
+
 	test("compaction ignores subagents while Ariadne is active", async () => {
 		const host = await makeHost();
 		await enter(host);

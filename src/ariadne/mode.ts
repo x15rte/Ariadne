@@ -130,6 +130,9 @@ export function registerMode(
 ): void {
 	const mainCall = (): ToolCallContext => ({ agent: host.getAgentIdentity() });
 	let entered = false;
+	function vibeActive(): boolean {
+		return host.sessionModes?.getState().vibe.status === "active";
+	}
 	function ensureModeActive(): boolean {
 		if (campaign.state().mode) return true;
 		host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
@@ -265,7 +268,7 @@ export function registerMode(
 		const modes = host.sessionModes;
 		if (modes === undefined) {
 			host.ui.notify("Ariadne: Vibe check skipped because mode state is unavailable.", "warning");
-		} else if (modes.getState().vibe.status === "active") {
+		} else if (vibeActive()) {
 			host.ui.notify(
 				"VIBE_ACTIVE: Ariadne cannot enter while Vibe is active. Exit Vibe first.",
 				"warning",
@@ -803,12 +806,12 @@ export function registerMode(
 		if (state.replayWarnings.length > 0) {
 			host.ui.notify(`Ariadne replay: ${state.replayWarnings.join(" ")}`, "warning");
 		}
-		const vibeActive = host.sessionModes?.getState().vibe.status === "active";
-		if (state.mode && vibeActive) {
+		const vibeIsActive = vibeActive();
+		if (state.mode && vibeIsActive) {
 			await leave("Vibe is active; Ariadne did not restore.", { deactivate: true });
 			return;
 		}
-		if (vibeActive) await deactivateTools();
+		if (vibeIsActive) await deactivateTools();
 		else if (replay.entered) await activateTools();
 		else await deactivateTools();
 
@@ -820,7 +823,7 @@ export function registerMode(
 		} else if (replay.entered && latestMode !== "off") {
 			host.sendMessage({
 				customType: MODE_CUSTOM_TYPE,
-				content: renderModeOffMessage({ deactivated: vibeActive }),
+				content: renderModeOffMessage({ deactivated: vibeIsActive }),
 				display: true,
 			});
 		}
@@ -858,7 +861,7 @@ export function registerMode(
 	});
 	host.on("before_agent_start", event => {
 		if (event.agent.kind !== "main" || event.reason !== "prompt" || !entered) return undefined;
-		if (host.sessionModes?.getState().vibe.status === "active") return undefined;
+		if (vibeActive()) return undefined;
 		return { systemPrompt: [...event.systemPrompt, directorBlockContent()] };
 	});
 	host.on("session_compacting", async event => {
@@ -869,7 +872,9 @@ export function registerMode(
 			const result = await tools.execute("board", { detail: "compact" }, mainCall());
 			if (!result.isError) context.push(result.content);
 		}
-		context.push(active ? renderModeOnMessage() : renderModeOffMessage());
+		context.push(
+			active ? renderModeOnMessage() : renderModeOffMessage({ deactivated: vibeActive() }),
+		);
 		return { context };
 	});
 	host.on("session_shutdown", event => {
