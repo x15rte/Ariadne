@@ -553,7 +553,7 @@ function renderDecisions(state: AriadneState): string[] {
 	if (decisions.length === 0) return ["- none"];
 	return decisions.map(note => {
 		const refs = noteReferences(note).map(ref => `${ref.kind}=${ref.id}`);
-		return `- ${note.text}${refs.length === 0 ? "" : ` (${refs.join(", ")})`}`;
+		return `- ${renderUntrusted("decision", { text: note.text })}${refs.length === 0 ? "" : ` (${refs.join(", ")})`}`;
 	});
 }
 

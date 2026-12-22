@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createAriadne } from "../src/ariadne/app";
+import { REPORT_OUTPUT_SCHEMA } from "../src/ariadne/brief";
 import {
 	ARIADNE_TOOL_NAMES,
 	TOOL_CATALOG,
@@ -171,6 +172,49 @@ describe("Ariadne tool catalog", () => {
 		}
 		expect(description).toContain("path or manifest");
 		expect(description).toContain("names the falsifier");
+	});
+
+	test("the report schema and report tool share field descriptions and manifest locators", () => {
+		type Described = { description?: string; value?: unknown; optional?: boolean };
+		const params = TOOL_CATALOG.report.parameters(minimalSchema) as Record<string, Described>;
+		const facts = params["facts"]?.value as { value?: { items?: Record<string, Described> } } | undefined;
+		const factProperties = facts?.value?.items ?? {};
+		expect(params["summary"]?.description).toBe(REPORT_OUTPUT_SCHEMA.properties.summary.description);
+		expect(params["facts"]?.description).toBe(REPORT_OUTPUT_SCHEMA.properties.facts.description);
+		expect(params["candidateIntents"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.candidateIntents.description,
+		);
+		expect(params["evidence"]?.description).toBe(REPORT_OUTPUT_SCHEMA.properties.evidence.description);
+		expect(factProperties["text"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.facts.items.properties.text.description,
+		);
+		expect(factProperties["evidence"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.facts.items.properties.evidence.description,
+		);
+		for (const description of [
+			REPORT_OUTPUT_SCHEMA.properties.evidence.description,
+			REPORT_OUTPUT_SCHEMA.properties.facts.items.properties.evidence.description,
+			params["evidence"]?.description ?? "",
+			factProperties["evidence"]?.description ?? "",
+		]) {
+			expect(description).toContain("path:");
+			expect(description).toContain("manifest:");
+			expect(description).toContain("cmd:");
+		}
+		expect(TOOL_CATALOG.report.description).toContain("Director-only");
+		expect(TOOL_CATALOG.report.description).toContain("kill");
+	});
+
+	test("tool descriptions keep unique constraints without repeating loop completion", () => {
+		for (const name of ARIADNE_TOOL_NAMES) {
+			expect(TOOL_CATALOG[name].description).not.toContain("Done when");
+		}
+		expect(TOOL_CATALOG.contract.description).toContain("revise: true");
+		expect(TOOL_CATALOG.report.description).toContain("A covered Attempt needs path or manifest evidence");
+		expect(TOOL_CATALOG.verify.description).toContain("without executing a command");
+		expect(TOOL_CATALOG.attach.description).toContain("Refuses a different live owner");
+		expect(TOOL_CATALOG.cancel.description).toContain("A failed kill leaves the Branch live");
+		expect(TOOL_CATALOG.resume.description).toContain("continues from the checkpoint");
 	});
 
 	test("the catalog uses observed item, Attempt, Wave, and the verdict literal", () => {

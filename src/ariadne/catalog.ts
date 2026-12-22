@@ -1,4 +1,5 @@
 import type { AriadneSchemaBuilder } from "./host";
+import { REPORT_FIELD_DESCRIPTIONS } from "./brief";
 
 export type AriadneToolName =
 	| "contract"
@@ -53,7 +54,7 @@ export const ARIADNE_TOOL_NAMES: readonly AriadneToolName[] = [
 export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	contract: {
 		description:
-			"Fix the campaign frame: one falsifiable goal, coverage keys (each may declare a parallel bound), constraints, optional budget. Call it before the first branch. To change an existing Contract pass revise: true and send the complete key set; the goal is immutable. Additive revisions run beside live work; removing or changing a key, tightening constraints, or lowering the budget needs no live work, and retiring a required key needs a reason. Done when the contract is set and either confirmed by the chair or journaled as auto-approved.",
+			"Fix the campaign frame: one falsifiable goal, coverage keys (each may declare a parallel bound), constraints, optional budget. Call it before the first branch. To change an existing Contract pass revise: true and send the complete key set; the goal is immutable. Additive revisions run beside live work; removing or changing a key, tightening constraints, or lowering the budget needs no live work, and retiring a required key needs a reason.",
 		parameters: (schema) =>
 			schema.object({
 				goal: schema.describe(
@@ -139,7 +140,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	add_intents: {
 		description:
-			"Promote observed items into Intents in one batch, retire Intents or observed items with a reason, or declare a validated wait. Each Intent names a scope, an optional coverage key, an angle, and provenance. Never opens a Branch. Done when every observed item is promoted or retired.",
+			"Promote observed items into Intents in one batch, retire Intents or observed items with a reason, or declare a validated wait. Each Intent names a scope, an optional coverage key, an angle, and provenance. Never opens a Branch.",
 		parameters: (schema) =>
 			schema.object({
 				intents: schema.describe(
@@ -239,7 +240,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	open_branch_for_intent: {
 		description:
-			"Claim one Intent and open its Branch; when intentId is absent, scope and angle are required, and the call creates and claims the Intent from them and the Coverage key. It opens a Branch and records no Attempt. One live Branch per Intent, one Intent per angle. Returns the brief and the next call shape. Done when the Intent is claimed and the Branch is open.",
+			"Claim one Intent and open its Branch; when intentId is absent, scope and angle are required, and the call creates and claims the Intent from them and the Coverage key. It opens a Branch and records no Attempt. One live Branch per Intent, one Intent per angle. Returns the brief and the next call shape.",
 		parameters: (schema) =>
 			schema.object({
 				id: schema.describe(schema.string(), "unique Branch id"),
@@ -288,7 +289,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	open_branch: {
 		description:
-			"Open one branch for one coverage key and one angle. It creates and claims an Intent, so several Intents may serve one key with distinct angles up to the coverage key's parallel bound. Returns a self-contained brief and the next call shape. Done when the brief has one key, one angle, one objective, one falsifiable hypothesis, and the structured report fields.",
+			"Open one branch for one coverage key and one angle. It creates and claims an Intent, so several Intents may serve one key with distinct angles up to the coverage key's parallel bound. Returns a self-contained brief and the next call shape.",
 		parameters: (schema) =>
 			schema.object({
 				id: schema.describe(schema.string(), "unique Branch id"),
@@ -324,7 +325,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	open_wave: {
 		description:
-			"Open several one-angle branches as one Wave in a single atomic call. Intents may share a coverage key with distinct angles up to the coverage key's parallel bound; the whole Wave is validated before anything is recorded. Returns every brief and one Wave call shape. Done when every branch has one Intent, one angle, and the Wave id.",
+			"Open several one-angle branches as one Wave in a single atomic call. Intents may share a coverage key with distinct angles up to the coverage key's parallel bound; the whole Wave is validated before anything is recorded. Returns every brief and one Wave call shape.",
 		parameters: (schema) =>
 			schema.object({
 				branches: schema.describe(
@@ -359,43 +360,43 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	report: {
 		description:
-			"Record one Attempt for a Branch. Accept the worker's structured report fields status, summary, facts, evidence, and candidateIntents. A covered Attempt needs path or manifest evidence; a refuted Attempt needs evidence and its summary names the falsifier. Set acceptDraft to record the delivered draft without retyping its fields. A progress outcome records a Checkpoint, renews the claim, and is not an outcome. A terminal outcome sets the disposition and resolves its Intent; a recon Attempt records candidate Intents as observed items. A terminal outcome records even at a budget cap.",
+			"Record one Attempt for a Branch. Accept the worker's structured Worker report fields status, summary, facts, evidence, and candidateIntents. A covered Attempt needs path or manifest evidence; a refuted Attempt needs evidence and its summary names the falsifier. Set acceptDraft to record the delivered Report draft without retyping its fields. A progress outcome records a Checkpoint, renews the claim, and is not an outcome. A terminal outcome sets the disposition and resolves its Intent; a recon Attempt records candidate Intents as observed items. A terminal outcome records even at a budget cap. A paused outcome is Director-only and requires killing the Worker first.",
 		parameters: (schema) =>
 			schema.object({
 				id: schema.describe(schema.string(), "Branch id"),
 				outcome: schema.describe(
 					schema.optional(schema.string()),
-					"progress | covered | refuted | blocked | exhausted | paused; omitted when acceptDraft is true",
+					`${REPORT_FIELD_DESCRIPTIONS.status} Outcome values: covered, refuted, blocked, exhausted, progress, and paused (Director-only; kill the Worker first); omitted when acceptDraft is true.`,
 				),
 				summary: schema.describe(
 					schema.optional(schema.string()),
-					"one paragraph; a refuted summary names the falsifier and its evidence",
+					REPORT_FIELD_DESCRIPTIONS.summary,
 				),
 				acceptDraft: schema.describe(
 					schema.optional(schema.boolean()),
-					"record the branch's delivered structured report draft; omit outcome and summary",
+					"record the Branch's delivered Report draft; omit outcome and summary",
 				),
 				facts: schema.describe(
 					schema.optional(
 						schema.array(
 							schema.object({
-								text: schema.describe(schema.string(), "one observed fact"),
+								text: schema.describe(schema.string(), REPORT_FIELD_DESCRIPTIONS.factText),
 								evidence: schema.describe(
 									schema.optional(schema.array(schema.string())),
-									"path:, manifest:, or cmd: locators; omit to inherit the report evidence",
+									REPORT_FIELD_DESCRIPTIONS.factEvidence,
 								),
 							}),
 						),
 					),
-					"incremental observed items; each inherits the report evidence when it carries none",
+					REPORT_FIELD_DESCRIPTIONS.facts,
 				),
 				evidence: schema.describe(
 					schema.optional(schema.array(schema.string())),
-					'path:<file>, manifest:<file>, or cmd:<command> => {"expect":{...},"observed":{...}}; a covered Attempt needs a path or manifest',
+					REPORT_FIELD_DESCRIPTIONS.evidence,
 				),
 				candidateIntents: schema.describe(
 					schema.optional(schema.array(schema.string())),
-					"advisory directions for the Director; never an Intent write",
+					REPORT_FIELD_DESCRIPTIONS.candidateIntents,
 				),
 				review: schema.describe(schema.optional(schema.string()), "thin | solid"),
 				nextAngle: schema.describe(
@@ -470,7 +471,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	attach: {
 		description:
-			"Bind a revived idle or parked agent to its live Branch, refresh the claim, and set it running. Refuses a different live owner. Done when the agent is back on the ledger.",
+			"Bind a revived idle or parked agent to its live Branch, refresh the claim, and set it running. Refuses a different live owner.",
 		parameters: (schema) =>
 			schema.object({
 				id: schema.describe(schema.string(), "live Branch id"),
@@ -483,7 +484,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	adopt: {
 		description:
-			"Bind an untracked agent to a live Branch, give it a fresh claim, and set it running. Done when the agent is on the ledger.",
+			"Bind an untracked agent to a live Branch, give it a fresh claim, and set it running.",
 		parameters: (schema) =>
 			schema.object({
 				id: schema.describe(schema.string(), "live Branch id"),
@@ -496,7 +497,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	cancel: {
 		description:
-			"Stop one live Branch atomically: kill the worker, record a canceled Attempt with the reason, release the claim, clear the lease, and resolve its Intent. A failed kill leaves the Branch live. Done when the Branch is terminal or the failure is returned.",
+			"Stop one live Branch atomically: kill the worker, record a canceled Attempt with the reason, release the claim, clear the lease, and resolve its Intent. A failed kill leaves the Branch live.",
 		parameters: (schema) =>
 			schema.object({
 				id: schema.describe(schema.string(), "live Branch id"),
@@ -509,7 +510,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	correct: {
 		description:
-			"Send one compact correction to a live Branch's worker inside its existing objective and boundary, and append a correction note. A different scope or angle becomes a new Intent. Done when the worker checkpoints or reports.",
+			"Send one compact correction to a live Branch's worker inside its existing objective and boundary, and append a correction note. A different scope or angle becomes a new Intent.",
 		parameters: (schema) =>
 			schema.object({
 				id: schema.describe(schema.string(), "live Branch id"),
@@ -522,7 +523,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	resume: {
 		description:
-			"Close an interrupted Branch as canceled with its Checkpoint as evidence, then open a new Branch for the same Intent with a fresh claim and a brief that continues from the checkpoint. Done when the old Branch is terminal and the new Branch is open.",
+			"Close an interrupted Branch as canceled with its Checkpoint as evidence, then open a new Branch for the same Intent with a fresh claim and a brief that continues from the checkpoint.",
 		parameters: (schema) =>
 			schema.object({
 				id: schema.describe(schema.string(), "interrupted Branch id"),

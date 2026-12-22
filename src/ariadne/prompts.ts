@@ -110,7 +110,7 @@ Steps:
 1. Read the digest. Name each exception: coverage frontier; Intent frontier; owned/running/stalled Branch; recent outcomes; budget; recovery; chair attention.
 2. Inspect an exception only when the digest lacks the detail; use board or retro for detail.
 3. Act within the existing brief: correct a drifting Branch, ask for a checkpoint or partial result, open an Intent for a frontier gap, or record a reason.
-4. Leave a productive Branch running; the patrol never stops a worker.
+4. Leave a productive Branch running; the Worker keeps running.
 
 Done when every exception is acted on or explicitly left with a reason. The full frame belongs to the Contract, the Coverage frontier, and the Wave; this patrol reviews exceptions.
 </ariadne-patrol>`;
@@ -198,7 +198,7 @@ Done when a decision is recorded. A duplicate sends a Correction.
 export function renderCrosscheckMessage(input: CrosscheckMessageInput): string {
 	return `<ariadne-crosscheck>
 CROSSCHECK window for Branch ${input.siblingId} on coverage key ${input.keyId}. Branch ${input.branchId} already holds the verified cover.
-Ask ${input.siblingId} to checkpoint or deliver a partial result; the crosscheck records agreement, conflict, or unknown. This alert never stops the worker.
+Ask ${input.siblingId} to checkpoint or deliver a partial result; the crosscheck records agreement, conflict, or unknown. The Worker keeps running.
 </ariadne-crosscheck>`;
 }
 
