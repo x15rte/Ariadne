@@ -8,6 +8,7 @@ import {
 	renderCorrectionMessage,
 	renderCrosscheckMessage,
 	renderEffortWindowMessage,
+	renderDirectorSystemPromptBlock,
 	renderModeOffMessage,
 	renderModeOnMessage,
 	renderPatrolMessage,
@@ -626,40 +627,73 @@ describe("director and worker prompt contracts", () => {
 	});
 });
 
-describe("Ariadne mode message contracts", () => {
-	test("on wraps the Director prompt and parses as on", () => {
-		const message = renderModeOnMessage({ toolNames: ["contract", "board"], authorization: false });
+describe("Ariadne mode and Director system-prompt contracts", () => {
+	test("the system-prompt Director block puts the latest-mode gate before the Director prompt", () => {
+		const block = renderDirectorSystemPromptBlock({
+			toolNames: ["contract", "board"],
+		});
+		expect(block.startsWith("<ariadne-director-gate>")).toBe(true);
+		expect(block).toContain("latest <ariadne-mode> message");
+		expect(block).toContain('status="on"');
+		expect(block).toContain("run the Director protocol below");
+		expect(block).toContain('status="off"');
+		expect(block).toContain("ordinary omp-agent target behavior");
+		expect(block.indexOf("</ariadne-director-gate>")).toBeLessThan(
+			block.indexOf("<ariadne-director>"),
+		);
+		expect(block).toContain("Rules of engagement:");
+		expect(block).toContain("Your loop:");
+		expect(block.endsWith("</ariadne-director>")).toBe(true);
+		expect(parseAriadneModeStatus(block)).toBeUndefined();
+	});
+
+	test("the system-prompt Director block renders tool names and the enabled Lessons pointer", () => {
+		const lessonsPath = ".omp/ariadne/lessons.md";
+		const toolNames = ["ariadne_add_intents"];
+		const block = renderDirectorSystemPromptBlock({
+			toolNames,
+			authorization: false,
+			lessonsPath,
+		});
+		expect(block).toContain("promote the candidates with ariadne_add_intents");
+		expect(block).toContain(`- Lessons: read ${lessonsPath}`);
+		const withoutLessons = renderDirectorSystemPromptBlock({
+			toolNames,
+			authorization: false,
+		});
+		expect(withoutLessons).not.toContain("- Lessons:");
+	});
+
+	test("the short on message points to the system-prompt Director protocol and parses as on", () => {
+		const message = renderModeOnMessage();
 		expect(message).toContain('<ariadne-mode status="on">');
-		expect(message).toContain("<ariadne-director>");
-		expect(message.indexOf('<ariadne-mode status="on">')).toBeLessThan(message.indexOf("<ariadne-director>"));
+		expect(message).toContain("Director protocol in the system prompt");
+		expect(message).not.toContain("<ariadne-director>");
+		expect(message).not.toContain("Your loop:");
 		expect(message.endsWith("</ariadne-mode>")).toBe(true);
 		expect(parseAriadneModeStatus(message)).toBe("on");
 		expect(parseAriadneModeStatus("ordinary text")).toBeUndefined();
 		expect(parseAriadneModeStatus(undefined)).toBeUndefined();
 	});
 
-	test("on carries an enabled Lessons pointer inside the mode wrapper without moving the mode prefix", () => {
-		const lessonsPath = ".omp/ariadne/lessons.md";
-		const bare = renderModeOnMessage({ toolNames: ["contract", "board"], authorization: false });
-		const withLessons = renderModeOnMessage({
-			toolNames: ["contract", "board"],
-			authorization: false,
-			lessonsPath,
-		});
-		const prefix = '<ariadne-mode status="on">\n<ariadne-director>';
-		expect(bare.startsWith(prefix)).toBe(true);
-		expect(withLessons.startsWith(prefix)).toBe(true);
-		expect(withLessons).toContain(`- Lessons: read ${lessonsPath}`);
-		expect(withLessons.endsWith("</ariadne-mode>")).toBe(true);
-		expect(parseAriadneModeStatus(withLessons)).toBe("on");
+	test("the mode-status parser accepts old full-prompt and new short messages", () => {
+		const oldOn = `<ariadne-mode status="on">\n<ariadne-director>\nold prompt\n</ariadne-director>\n</ariadne-mode>`;
+		const oldOff = `<ariadne-mode status="off">\nold prompt\n</ariadne-mode>`;
+		expect(parseAriadneModeStatus(oldOn)).toBe("on");
+		expect(parseAriadneModeStatus(oldOff)).toBe("off");
+		expect(parseAriadneModeStatus(renderModeOnMessage())).toBe("on");
+		expect(parseAriadneModeStatus(renderModeOffMessage())).toBe("off");
 	});
 
 	test("off states ordinary-agent behavior and Vibe deactivation variant", () => {
 		const off = renderModeOffMessage();
 		expect(off).toContain('<ariadne-mode status="off">');
 		expect(off).toContain("ordinary omp agent");
+		expect(off).toContain("Earlier Director instructions are inactive");
 		expect(off).toContain("remain listed");
+		expect(off).toContain("refuse calls");
 		expect(off).toContain("/ariadne");
+		expect(off).not.toContain("<ariadne-director>");
 		expect(parseAriadneModeStatus(off)).toBe("off");
 
 		const vibe = renderModeOffMessage({ deactivated: true });

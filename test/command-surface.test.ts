@@ -403,6 +403,9 @@ describe("help pages", () => {
 		expect(on).toContain("MODE_ALREADY_ACTIVE");
 		expect(on).toContain("VIBE_ACTIVE");
 		expect(on).toContain("Ledger");
+		expect(on).toContain("short on-mode status message");
+		expect(on).toContain("system prompt");
+		expect(on).not.toContain("on-mode Director prompt");
 
 		host.sentMessages.length = 0;
 		await run(host, "help off");
@@ -410,6 +413,7 @@ describe("help pages", () => {
 		expect(off).toContain("/ariadne off");
 		expect(off).toContain("Workers stay alive");
 		expect(off).toContain("Ledger");
+		expect(off).toContain("short off-mode status message");
 
 		host.sentMessages.length = 0;
 		await run(host, "config reset --help");
@@ -455,6 +459,8 @@ describe("help pages", () => {
 				"TEMPLATE_JSON_INVALID",
 				"Contract",
 				"Ledger",
+				"short on-mode status message",
+				"system prompt",
 			],
 			autonomy: [
 				"/ariadne autonomy <chair|autopilot|observer> [directive]",
@@ -462,6 +468,8 @@ describe("help pages", () => {
 				"BAD_USAGE",
 				"mode event",
 				"directive",
+				"short on-mode status message",
+				"system prompt",
 			],
 		};
 		for (const [path, expected] of Object.entries(expectations)) {
@@ -473,6 +481,7 @@ describe("help pages", () => {
 			const content = viaHelp?.content ?? "";
 			for (const section of sections) expect(content).toContain(section);
 			for (const text of expected) expect(content).toContain(text);
+			expect(content).not.toContain("on-mode Director prompt");
 
 			host.sentMessages.length = 0;
 			await run(host, `${path} --help`);
@@ -1122,6 +1131,7 @@ describe("guidance and worker control commands", () => {
 			const content = viaHelp?.content ?? "";
 			for (const section of sections) expect(content).toContain(section);
 			for (const text of expected) expect(content).toContain(text);
+			expect(content).not.toContain("on-mode Director prompt");
 
 			host.sentMessages.length = 0;
 			await run(host, `${path} --help`);

@@ -26,6 +26,7 @@ import { createPatrol } from "./patrol";
 import {
 	ARIADNE_MODE_MESSAGE_TYPE as MODE_CUSTOM_TYPE,
 	parseAriadneModeStatus,
+	renderDirectorSystemPromptBlock,
 	renderModeOffMessage,
 	renderModeOnMessage,
 	type AriadneModeStatus,
@@ -128,6 +129,7 @@ export function registerMode(
 	modelReuse: ModelReuseNoticer,
 ): void {
 	const mainCall = (): ToolCallContext => ({ agent: host.getAgentIdentity() });
+	let entered = false;
 	function ensureModeActive(): boolean {
 		if (campaign.state().mode) return true;
 		host.ui.notify("MODE_NOT_ACTIVE: Ariadne mode is off; run /ariadne to activate it.", "warning");
@@ -229,9 +231,9 @@ export function registerMode(
 		await host.setActiveTools(next);
 	}
 
-	function modeOnContent(): string {
+	function directorBlockContent(): string {
 		const config = campaign.config();
-		return renderModeOnMessage({
+		return renderDirectorSystemPromptBlock({
 			toolNames: tools.names,
 			...(config.isolationPreset === undefined
 				? {}
@@ -272,7 +274,8 @@ export function registerMode(
 		}
 		await activateTools();
 		campaign.append({ type: "mode", mode: true, autonomy: seeded });
-		host.sendMessage({ customType: MODE_CUSTOM_TYPE, content: modeOnContent(), display: true });
+		entered = true;
+		host.sendMessage({ customType: MODE_CUSTOM_TYPE, content: renderModeOnMessage(), display: true });
 		host.ui.notify("Ariadne active. You are the chair; the director plans and dispatches.", "info");
 		if (directive !== undefined && directive.trim() !== "") {
 			await host.sendUserMessage(directive);
@@ -584,6 +587,7 @@ export function registerMode(
 		}
 		campaign.reset();
 		modelReuse.reset();
+		entered = false;
 		await enter();
 		if (template === undefined || !campaign.state().mode) return;
 		const result = await tools.execute(
@@ -793,6 +797,7 @@ export function registerMode(
 
 	const restore = async (): Promise<void> => {
 		const replay = campaign.replay();
+		entered = replay.entered;
 		modelReuse.reset();
 		const state = replay.state;
 		if (state.replayWarnings.length > 0) {
@@ -810,7 +815,7 @@ export function registerMode(
 		const latestMode = latestPersistedModeStatus(host.getBranch());
 		if (state.mode) {
 			if (latestMode !== "on") {
-				host.sendMessage({ customType: MODE_CUSTOM_TYPE, content: modeOnContent(), display: true });
+				host.sendMessage({ customType: MODE_CUSTOM_TYPE, content: renderModeOnMessage(), display: true });
 			}
 		} else if (replay.entered && latestMode !== "off") {
 			host.sendMessage({
@@ -851,14 +856,20 @@ export function registerMode(
 		}
 		await deactivateTools();
 	});
+	host.on("before_agent_start", event => {
+		if (event.agent.kind !== "main" || event.reason !== "prompt" || !entered) return undefined;
+		if (host.sessionModes?.getState().vibe.status === "active") return undefined;
+		return { systemPrompt: [...event.systemPrompt, directorBlockContent()] };
+	});
 	host.on("session_compacting", async event => {
-		if (event.agent.kind !== "main" || !campaign.state().mode) return undefined;
+		if (event.agent.kind !== "main" || !entered) return undefined;
+		const active = campaign.state().mode;
 		const context: string[] = [];
-		if (campaign.config().compactionDigest) {
+		if (active && campaign.config().compactionDigest) {
 			const result = await tools.execute("board", { detail: "compact" }, mainCall());
 			if (!result.isError) context.push(result.content);
 		}
-		context.push(modeOnContent());
+		context.push(active ? renderModeOnMessage() : renderModeOffMessage());
 		return { context };
 	});
 	host.on("session_shutdown", event => {

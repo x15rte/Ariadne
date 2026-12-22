@@ -271,8 +271,15 @@ describe("end-to-end prompt contract", () => {
 		expect(parameters).not.toContain("suggestedBranches");
 
 		await host.runCommand("ariadne");
-		const promptText =
+		const modeText =
 			host.sentMessages.find(message => message.customType === "ariadne.mode")?.content ?? "";
+		expect(modeText).toContain("Director protocol in the system prompt");
+		const promptResult = await host.fire("before_agent_start", {
+			agent: MAIN,
+			reason: "prompt",
+			systemPrompt: ["base"],
+		});
+		const promptText = promptResult?.systemPrompt?.join("\n") ?? "";
 		expect(promptText).toContain("open_branch_for_intent");
 		expect(promptText).not.toContain("open_attempt");
 		expect(promptText).not.toContain("suggestedBranches");

@@ -380,6 +380,15 @@ function latestModeContent(host: FakeHost): string {
 	return modeMessages(host).at(-1)?.content ?? "";
 }
 
+async function systemDirectorBlock(host: FakeHost): Promise<string> {
+	const result = await host.fire("before_agent_start", {
+		agent: MAIN,
+		reason: "prompt",
+		systemPrompt: ["base"],
+	});
+	return result?.systemPrompt?.at(-1) ?? "";
+}
+
 function persistedModeMessages(host: FakeHost): SessionEntryLike[] {
 	return host.branchEntries.filter(
 		entry => entry.type === "custom_message" && entry.customType === "ariadne.mode",
@@ -391,6 +400,14 @@ function persistedModeEntry(status: "on" | "off"): SessionEntryLike {
 		type: "custom_message",
 		customType: "ariadne.mode",
 		content: `<ariadne-mode status="${status}">\n${status}\n</ariadne-mode>`,
+	};
+}
+
+function legacyFullPromptModeEntry(status: "on" | "off"): SessionEntryLike {
+	return {
+		type: "custom_message",
+		customType: "ariadne.mode",
+		content: `<ariadne-mode status="${status}">\n<ariadne-director>\nLegacy Director prompt\nRules of engagement:\nold\n</ariadne-director>\n</ariadne-mode>`,
 	};
 }
 
@@ -459,7 +476,7 @@ describe("mode shell and prompt", () => {
 		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
 	});
 
-	test("entering and leaving append visible mode messages and re-entry resends the full prompt", async () => {
+	test("entering, leaving, and re-entry append short mode messages without the Director prompt", async () => {
 		const host = await makeHost();
 		await enter(host);
 		expect(modeMessages(host)).toHaveLength(1);
@@ -467,14 +484,10 @@ describe("mode shell and prompt", () => {
 		expect(onMessage.display).toBe(true);
 		expect(onMessage.content).toContain('<ariadne-mode status="on">');
 		expect(onMessage.content).toContain("</ariadne-mode>");
-		expect(onMessage.content).toContain("<ariadne-director>");
-		expect(onMessage.content).toContain("</ariadne-director>");
-		expect(onMessage.content.indexOf('<ariadne-mode status="on">')).toBeLessThan(
-			onMessage.content.indexOf("<ariadne-director>"),
-		);
-		expect(onMessage.content.indexOf("</ariadne-director>")).toBeLessThan(
-			onMessage.content.indexOf("</ariadne-mode>"),
-		);
+		expect(onMessage.content).toContain("Director protocol in the system prompt");
+		expect(onMessage.content).not.toContain("<ariadne-director>");
+		expect(onMessage.content).not.toContain("Rules of engagement:");
+		expect(onMessage.content).not.toContain("Your loop:");
 
 		await host.runCommand("ariadne", "off");
 		expect(modeMessages(host)).toHaveLength(2);
@@ -488,15 +501,17 @@ describe("mode shell and prompt", () => {
 		expect(offMessage.content).toContain("refuse calls");
 		expect(offMessage.content).toContain("/ariadne");
 		expect(offMessage.content).not.toContain("<ariadne-director>");
+		expect(offMessage.content).not.toContain("Your loop:");
 
 		await enter(host);
 		expect(modeMessages(host)).toHaveLength(3);
 		const reentry = modeMessages(host)[2]!;
 		expect(reentry.display).toBe(true);
 		expect(reentry.content).toContain('<ariadne-mode status="on">');
-		expect(reentry.content).toContain("<ariadne-director>");
-		expect(reentry.content).toContain("Rules of engagement:");
-		expect(reentry.content).toContain("Your loop:");
+		expect(reentry.content).toContain("Director protocol in the system prompt");
+		expect(reentry.content).not.toContain("<ariadne-director>");
+		expect(reentry.content).not.toContain("Rules of engagement:");
+		expect(reentry.content).not.toContain("Your loop:");
 	});
 
 	test("no-op enter and leave commands append no mode message", async () => {
@@ -526,10 +541,10 @@ describe("mode shell and prompt", () => {
 		expect(directive).toEqual({ kind: "user", text: "Start the campaign." });
 	});
 
-	test("the on-mode message carries the full director prompt", async () => {
+	test("the system-prompt block carries the full Director prompt for an entered branch", async () => {
 		const host = await makeHost();
 		await enter(host);
-		const prompt = latestModeContent(host);
+		const prompt = await systemDirectorBlock(host);
 		for (const label of ["CONTRACT", "FRONTIER", "WAVE", "FAN-IN", "REVIEW", "SEAL"]) {
 			expect(prompt).toContain(label);
 		}
@@ -549,23 +564,101 @@ describe("mode shell and prompt", () => {
 		expect(prompt).not.toContain("policy guard");
 		expect(prompt).not.toContain("/ariadne override");
 		expect(prompt).toContain("meeting room");
+		expect(latestModeContent(host)).not.toContain("<ariadne-director>");
 	});
 
-	test("before_agent_start leaves the system prompt unchanged for main, revive, and subagent turns", async () => {
+	test("before_agent_start appends one conditional Director block after existing blocks without mutating input", async () => {
+		const host = await makeHost();
+		await enter(host);
+		const systemPrompt = ["base", "custom block"];
+		const sentBefore = host.sentMessages.length;
+		const result = await host.fire("before_agent_start", {
+			agent: MAIN,
+			reason: "prompt",
+			systemPrompt,
+		});
+		expect(systemPrompt).toEqual(["base", "custom block"]);
+		expect(result?.systemPrompt).toHaveLength(3);
+		expect(result?.systemPrompt?.slice(0, 2)).toEqual(["base", "custom block"]);
+		const block = result?.systemPrompt?.[2] ?? "";
+		expect(block).toContain("<ariadne-director-gate>");
+		expect(block).toContain("latest <ariadne-mode> message");
+		expect(block).toContain("ordinary omp-agent target behavior");
+		expect(block).toContain("<ariadne-director>");
+		expect(host.sentMessages).toHaveLength(sentBefore);
+	});
+
+	test("before_agent_start leaves never-entered, revive, and subagent system prompts unchanged", async () => {
+		const never = await makeHost();
+		const neverPrompt = ["base"];
+		expect(
+			await never.fire("before_agent_start", {
+				agent: MAIN,
+				reason: "prompt",
+				systemPrompt: neverPrompt,
+			}),
+		).toBeUndefined();
+		expect(neverPrompt).toEqual(["base"]);
+
 		const host = await makeHost();
 		await enter(host);
 		for (const event of [
-			{ agent: MAIN, reason: "prompt" as const },
 			{ agent: MAIN, reason: "revive" as const },
 			{ agent: SUB, reason: "prompt" as const },
 		]) {
 			const systemPrompt = ["base"];
-			const sentBefore = host.sentMessages.length;
 			const result = await host.fire("before_agent_start", { ...event, systemPrompt });
 			expect(result).toBeUndefined();
 			expect(systemPrompt).toEqual(["base"]);
-			expect(host.sentMessages).toHaveLength(sentBefore);
 		}
+	});
+
+	test("before_agent_start omits the Director block while Vibe is active and restores it when Vibe is inactive", async () => {
+		const host = await makeHost();
+		await enter(host);
+		const expected = await systemDirectorBlock(host);
+		expect(expected).toContain("<ariadne-director>");
+
+		host.sessionModes = { getState: () => ({ vibe: { status: "active" } }) };
+		const activePrompt = ["base"];
+		expect(
+			await host.fire("before_agent_start", {
+				agent: MAIN,
+				reason: "prompt",
+				systemPrompt: activePrompt,
+			}),
+		).toBeUndefined();
+		expect(activePrompt).toEqual(["base"]);
+
+		host.sessionModes = { getState: () => ({ vibe: { status: "inactive" } }) };
+		expect(await systemDirectorBlock(host)).toBe(expected);
+
+		host.sessionModes = undefined;
+		expect(await systemDirectorBlock(host)).toBe(expected);
+	});
+
+	test("the system prompt and Campaign tools stay byte-stable across off and re-entry", async () => {
+		const host = await makeHost();
+		expect(await systemDirectorBlock(host)).toBe("");
+		await enter(host);
+		const onPrompt = await systemDirectorBlock(host);
+		const activeTools = host.getActiveTools();
+		expect(onPrompt).not.toBe("");
+		expect(onPrompt).toContain("<ariadne-director>");
+
+		await host.runCommand("ariadne", "off");
+		expect(await systemDirectorBlock(host)).toBe(onPrompt);
+		expect(host.getActiveTools()).toEqual(activeTools);
+
+		const entriesBeforeBlockedCall = host.entries.length;
+		const blocked = await host.fire("tool_call", { agent: MAIN, toolName: "board", input: {} });
+		expect(blocked?.block).toBe(true);
+		expect(blocked?.reason).toContain("MODE_NOT_ACTIVE");
+		expect(host.entries).toHaveLength(entriesBeforeBlockedCall);
+
+		await enter(host);
+		expect(await systemDirectorBlock(host)).toBe(onPrompt);
+		expect(host.getActiveTools()).toEqual(activeTools);
 	});
 
 	test("while off, main-agent calls to every Ariadne tool are blocked before dispatch without a Ledger write", async () => {
@@ -594,11 +687,11 @@ describe("mode shell and prompt", () => {
 	test("the authorization block is on by default and can be disabled", async () => {
 		const on = await makeHost();
 		await enter(on);
-		expect(latestModeContent(on)).toContain("<ariadne-authorization>");
+		expect(await systemDirectorBlock(on)).toContain("<ariadne-authorization>");
 
 		const off = await makeHost({ config: { authorization: false } });
 		await enter(off);
-		const offPrompt = latestModeContent(off);
+		const offPrompt = await systemDirectorBlock(off);
 		expect(offPrompt).toContain("<ariadne-director>");
 		expect(offPrompt).not.toContain("<ariadne-authorization>");
 
@@ -612,7 +705,7 @@ describe("mode shell and prompt", () => {
 	test("observer autonomy still receives the director authorization block", async () => {
 		const host = await makeHost({ config: { autonomy: "observer" } });
 		await enter(host);
-		expect(latestModeContent(host)).toContain("<ariadne-authorization>");
+		expect(await systemDirectorBlock(host)).toContain("<ariadne-authorization>");
 	});
 
 	test("a custom authorization statement replaces the premise in both prompts", async () => {
@@ -623,7 +716,7 @@ describe("mode shell and prompt", () => {
 			},
 		});
 		await enter(host);
-		const prompt = latestModeContent(host);
+		const prompt = await systemDirectorBlock(host);
 		expect(prompt).toContain("Chair-approved lab campaign.");
 		expect(prompt).not.toContain("<ariadne-authorization>lab");
 		expect(prompt).not.toContain("This campaign is authorized work.");
@@ -639,14 +732,14 @@ describe("mode shell and prompt", () => {
 	test("an empty authorization statement falls back to the premise", async () => {
 		const host = await makeHost({ config: { authorizationStatement: "   " } });
 		await enter(host);
-		expect(latestModeContent(host)).toContain("This campaign is authorized work.");
+		expect(await systemDirectorBlock(host)).toContain("This campaign is authorized work.");
 	});
 
 	test("a long authorization statement is carried in full", async () => {
 		const statement = "x".repeat(2500);
 		const host = await makeHost({ config: { authorizationStatement: statement } });
 		await enter(host);
-		expect(latestModeContent(host)).toContain(statement);
+		expect(await systemDirectorBlock(host)).toContain(statement);
 		expect(host.warnings.some(warning => warning.includes("authorizationStatement"))).toBe(false);
 	});
 
@@ -655,7 +748,7 @@ describe("mode shell and prompt", () => {
 			pluginSettings: { authorization: "yes", authorizationStatement: 42 },
 		});
 		await enter(host);
-		const prompt = latestModeContent(host);
+		const prompt = await systemDirectorBlock(host);
 		expect(prompt).toContain("<ariadne-authorization>");
 		expect(prompt).toContain("This campaign is authorized work.");
 		expect(host.warnings.some(warning => warning.includes("authorization"))).toBe(true);
@@ -667,7 +760,7 @@ describe("mode shell and prompt", () => {
 			config: { authorization: false, authorizationStatement: "Chair-approved campaign." },
 		});
 		await enter(host);
-		const prompt = latestModeContent(host);
+		const prompt = await systemDirectorBlock(host);
 		expect(prompt).not.toContain("Chair-approved campaign.");
 		expect(prompt).not.toContain("<ariadne-authorization>");
 		await setContract(host);
@@ -679,7 +772,7 @@ describe("mode shell and prompt", () => {
 	test("the director prompt names the configured isolation preset without a security claim", async () => {
 		const host = await makeHost({ config: { isolationPreset: "worktree" } });
 		await enter(host);
-		const prompt = latestModeContent(host);
+		const prompt = await systemDirectorBlock(host);
 		expect(prompt).toContain('"worktree" isolation preset');
 		expect(prompt).toContain("not a security boundary");
 		for (const claim of ["sandbox", "container"]) {
@@ -2411,7 +2504,7 @@ describe("lessons", () => {
 		await enter(host);
 		const lessonsPath = "campaign-artifacts/lessons.md";
 		const directorRule = `- Lessons: read ${lessonsPath} at Campaign start or during a Recovery round for advisory guidance from sealed Campaigns; a Lesson is never evidence.`;
-		const entryPrompt = latestModeContent(host);
+		const entryPrompt = await systemDirectorBlock(host);
 		expect(entryPrompt).toContain(directorRule);
 		expect(entryPrompt.split("- Lessons:").length - 1).toBe(1);
 		const loop = entryPrompt.slice(
@@ -2438,7 +2531,7 @@ describe("lessons", () => {
 		});
 		restarted.seedBranch([legacyMode()]);
 		await restarted.fire("session_start", { agent: MAIN });
-		expect(latestModeContent(restarted)).toContain(directorRule);
+		expect(await systemDirectorBlock(restarted)).toContain(directorRule);
 	});
 
 	test("a non-main turn receives no Director prompt or Lessons pointer", async () => {
@@ -2452,6 +2545,13 @@ describe("lessons", () => {
 		] as const) {
 			await host.fire(event, { agent: SUB });
 		}
+		expect(
+			await host.fire("before_agent_start", {
+				agent: SUB,
+				reason: "prompt",
+				systemPrompt: ["base"],
+			}),
+		).toBeUndefined();
 		expect(await host.fire("session_compacting", { agent: SUB })).toBeUndefined();
 		expect(host.sentMessages).toEqual([]);
 		expect(modeMessages(host)).toEqual([]);
@@ -2471,9 +2571,11 @@ describe("lessons", () => {
 		const sealed = sealDetails(await ok(host, "seal", {}));
 		expect(sealed.verdict).toBe("proven");
 		expect(host.fs.stat(".omp/ariadne/lessons.md").exists).toBe(false);
-		expect(latestModeContent(host)).not.toContain("lessons.md");
-		expect(latestModeContent(host)).not.toContain("- Lessons:");
-		expect(latestModeContent(host)).not.toContain("Lessons");
+		const prompt = await systemDirectorBlock(host);
+		expect(prompt).toContain("<ariadne-director>");
+		expect(prompt).not.toContain("lessons.md");
+		expect(prompt).not.toContain("- Lessons:");
+		expect(prompt).not.toContain("Lessons");
 
 		const later = details<{ brief: string }>(await open(host, "b2", "c"));
 		expect(later.brief).not.toContain("lessons.md");
@@ -2482,9 +2584,10 @@ describe("lessons", () => {
 		const restarted = await makeHost({ config: { lessons: false } });
 		restarted.seedBranch([legacyMode()]);
 		await restarted.fire("session_start", { agent: MAIN });
-		expect(latestModeContent(restarted)).toContain("<ariadne-director>");
-		expect(latestModeContent(restarted)).not.toContain("- Lessons:");
-		expect(latestModeContent(restarted)).not.toContain("lessons.md");
+		const restartedBlock = await systemDirectorBlock(restarted);
+		expect(restartedBlock).toContain("<ariadne-director>");
+		expect(restartedBlock).not.toContain("- Lessons:");
+		expect(restartedBlock).not.toContain("lessons.md");
 	});
 
 	test("a lesson write failure warns but does not fail seal", async () => {
@@ -5116,7 +5219,8 @@ describe("warning and display coverage", () => {
 		const compactQuiet = await quiet.fire("session_compacting", { agent: MAIN });
 		expect(compactQuiet?.context).toHaveLength(1);
 		expect(compactQuiet?.context?.[0]).toContain('<ariadne-mode status="on">');
-		expect(compactQuiet?.context?.[0]).toContain("<ariadne-director>");
+		expect(compactQuiet?.context?.[0]).toContain("Director protocol in the system prompt");
+		expect(compactQuiet?.context?.[0]).not.toContain("<ariadne-director>");
 		expect(sealDetails(await ok(quiet, "seal", {})).artifacts).toEqual([]);
 
 		const candidates = await makeHost({ config: { maxCandidateIntents: 1 } });
@@ -5465,13 +5569,13 @@ describe("director prompt", () => {
 	test("states the per-key parallel rule", async () => {
 		const host = await makeHost();
 		await enter(host);
-		expect(latestModeContent(host)).toContain("keep each key within its parallel bound");
+		expect(await systemDirectorBlock(host)).toContain("keep each key within its parallel bound");
 	});
 
 	test("guides recon-first Waves and key lanes with running-Worker overlap", async () => {
 		const host = await makeHost();
 		await enter(host);
-		const prompt = latestModeContent(host);
+		const prompt = await systemDirectorBlock(host);
 		const laneRule =
 			prompt.split("\n").find(line => line.startsWith("- Key lanes:")) ?? "";
 
@@ -5887,6 +5991,7 @@ describe("restore sticky tools and mode messages", () => {
 		for (const name of TOOL_NAMES) expect(restarted.getActiveTools()).toContain(name);
 		expect(restarted.sentMessages).toEqual([]);
 		expect(restarted.branchEntries).toEqual(entries);
+		expect(await systemDirectorBlock(restarted)).toContain("<ariadne-director>");
 	});
 
 	test("a never-entered branch exposes no Ariadne tools and clears the default-active suggestion tool", async () => {
@@ -5898,6 +6003,7 @@ describe("restore sticky tools and mode messages", () => {
 		expect(host.getActiveTools()).toEqual(["read", "bash"]);
 		expect(host.sentMessages).toEqual([]);
 		expect(host.branchEntries).toEqual([]);
+		expect(await systemDirectorBlock(host)).toBe("");
 
 		const invalid = await makeHost({ activeTools: ["read", "bash", "suggest"] });
 		invalid.seedBranch([
@@ -5936,6 +6042,7 @@ describe("restore sticky tools and mode messages", () => {
 		expect(invalid.getActiveTools()).toEqual(["read", "bash"]);
 		expect(invalid.sentMessages).toEqual([]);
 		expect(persistedModeMessages(invalid)).toEqual([]);
+		expect(await systemDirectorBlock(invalid)).toBe("");
 	});
 
 	test("an old active branch without a persisted mode message gets one on message and never duplicates it", async () => {
@@ -5948,7 +6055,9 @@ describe("restore sticky tools and mode messages", () => {
 		expect(host.notifications).toEqual([]);
 		expect(modeMessages(host)).toHaveLength(1);
 		expect(latestModeContent(host)).toContain('<ariadne-mode status="on">');
-		expect(latestModeContent(host)).toContain("<ariadne-director>");
+		expect(latestModeContent(host)).toContain("Director protocol in the system prompt");
+		expect(latestModeContent(host)).not.toContain("<ariadne-director>");
+		expect(await systemDirectorBlock(host)).toContain("<ariadne-director>");
 		expect(persistedModeMessages(host)).toHaveLength(1);
 		expect(persistedModeMessages(host)[0]?.content).toBe(latestModeContent(host));
 		expect(host.getBranch().some(entry => entry.type === "custom_message")).toBe(true);
@@ -5985,6 +6094,53 @@ describe("restore sticky tools and mode messages", () => {
 
 		expect(offRestart.sentMessages).toEqual([]);
 		expect(offRestart.branchEntries).toEqual(offEntries);
+	});
+
+	test("old full-prompt mode messages still parse by status and stay untouched on restore", async () => {
+		for (const status of ["on", "off"] as const) {
+			const host = await makeHost({ activeTools: ["read", "bash"] });
+			const legacyMessage = legacyFullPromptModeEntry(status);
+			const seeded: SessionEntryLike[] = [
+				legacyMode(1),
+				...(status === "on"
+					? []
+					: [legacyEvent(2, "mode", { mode: false, autonomy: "autopilot" })]),
+				legacyMessage,
+			];
+			host.seedBranch(seeded);
+			const seededJson = JSON.stringify(seeded);
+
+			await host.fire("session_start", { agent: MAIN });
+			await host.fire("session_switch", { agent: MAIN });
+
+			expect(host.getActiveTools()).toContain("contract");
+			expect(host.sentMessages).toEqual([]);
+			expect(JSON.stringify(host.branchEntries)).toBe(seededJson);
+			expect(persistedModeMessages(host)).toEqual([legacyMessage]);
+			expect(persistedModeMessages(host)[0]?.content).toContain("<ariadne-director>");
+			expect(await systemDirectorBlock(host)).toContain("<ariadne-director>");
+		}
+
+		const stale = await makeHost({ activeTools: ["read", "bash"] });
+		const oldOn = legacyFullPromptModeEntry("on");
+		stale.seedBranch([
+			legacyMode(1),
+			legacyEvent(2, "mode", { mode: false, autonomy: "autopilot" }),
+			oldOn,
+		]);
+		await stale.fire("session_start", { agent: MAIN });
+
+		expect(stale.sentMessages).toHaveLength(1);
+		expect(latestModeContent(stale)).toContain('<ariadne-mode status="off">');
+		expect(latestModeContent(stale)).not.toContain("<ariadne-director>");
+		const persisted = persistedModeMessages(stale);
+		expect(persisted).toHaveLength(2);
+		expect(persisted[0]).toEqual(oldOn);
+		expect(persisted[0]?.content).toBe(oldOn.content);
+
+		await stale.fire("session_start", { agent: MAIN });
+		expect(stale.sentMessages).toHaveLength(1);
+		expect(persistedModeMessages(stale)).toHaveLength(2);
 	});
 
 	test("an entered off branch with a stale on message gets one off message", async () => {
@@ -6025,6 +6181,16 @@ describe("restore sticky tools and mode messages", () => {
 			await never.fire(event, { agent: MAIN });
 			expect(never.getActiveTools()).toEqual(["read", "bash"]);
 			expect(never.sentMessages).toEqual([]);
+			expect(await systemDirectorBlock(never)).toBe("");
+
+			const matching = await makeHost({ activeTools: ["read", "bash"] });
+			matching.seedBranch([legacyMode(), persistedModeEntry("on")]);
+			const matchingJson = JSON.stringify(matching.branchEntries);
+			await matching.fire(event, { agent: MAIN });
+			expect(matching.getActiveTools()).toContain("contract");
+			expect(matching.sentMessages).toEqual([]);
+			expect(JSON.stringify(matching.branchEntries)).toBe(matchingJson);
+			expect(await systemDirectorBlock(matching)).toContain("<ariadne-director>");
 
 			const active = await makeHost({ activeTools: ["read", "bash"] });
 			active.seedBranch([legacyMode()]);
@@ -6032,6 +6198,7 @@ describe("restore sticky tools and mode messages", () => {
 			expect(active.getActiveTools()).toContain("contract");
 			expect(modeMessages(active)).toHaveLength(1);
 			expect(latestModeContent(active)).toContain('<ariadne-mode status="on">');
+			expect(await systemDirectorBlock(active)).toContain("<ariadne-director>");
 
 			const off = await makeHost({ activeTools: ["read", "bash"] });
 			off.seedBranch([
@@ -6043,6 +6210,7 @@ describe("restore sticky tools and mode messages", () => {
 			expect(off.getActiveTools()).toContain("contract");
 			expect(modeMessages(off)).toHaveLength(1);
 			expect(latestModeContent(off)).toContain('<ariadne-mode status="off">');
+			expect(await systemDirectorBlock(off)).toContain("<ariadne-director>");
 		}
 	});
 
@@ -6061,14 +6229,23 @@ describe("restore sticky tools and mode messages", () => {
 		const persisted = persistedModeMessages(host);
 		expect(persisted).toHaveLength(1);
 		expect(persisted[0]?.content).toContain('<ariadne-mode status="off">');
+		expect(await systemDirectorBlock(host)).toBe("");
+
+		await host.fire("session_start", { agent: MAIN });
+		expect(host.getActiveTools()).toEqual(["read", "bash"]);
+		expect(modeMessages(host)).toHaveLength(1);
+		expect(persistedModeMessages(host)).toHaveLength(1);
+		expect(await systemDirectorBlock(host)).toBe("");
 
 		host.sessionModes = { getState: () => ({ vibe: { status: "inactive" } }) };
+		expect(await systemDirectorBlock(host)).toContain("<ariadne-director>");
 		await host.fire("session_start", { agent: MAIN });
 
 		expect(host.getActiveTools()).toContain("contract");
 		expect(host.getActiveTools()).toContain("suggest");
 		expect(modeMessages(host)).toHaveLength(1);
 		expect(persistedModeMessages(host)).toHaveLength(1);
+		expect(await systemDirectorBlock(host)).toContain("<ariadne-director>");
 
 		const off = await makeHost({ activeTools: ["read", "bash", "contract", "suggest"] });
 		off.seedBranch([
@@ -6080,6 +6257,25 @@ describe("restore sticky tools and mode messages", () => {
 		await off.fire("session_start", { agent: MAIN });
 		expect(off.getActiveTools()).toEqual(["read", "bash"]);
 		expect(off.sentMessages).toEqual([]);
+		expect(await systemDirectorBlock(off)).toBe("");
+	});
+
+	test("Vibe-active restore leaves a never-entered branch without block, tools, or message", async () => {
+		const host = await makeHost({ activeTools: ["read", "bash", "contract", "suggest"] });
+		host.sessionModes = { getState: () => ({ vibe: { status: "active" } }) };
+
+		await host.fire("session_start", { agent: MAIN });
+
+		expect(host.getActiveTools()).toEqual(["read", "bash"]);
+		expect(host.sentMessages).toEqual([]);
+		expect(host.branchEntries).toEqual([]);
+		expect(await systemDirectorBlock(host)).toBe("");
+
+		host.sessionModes = { getState: () => ({ vibe: { status: "inactive" } }) };
+		await host.fire("session_start", { agent: MAIN });
+		expect(host.getActiveTools()).toEqual(["read", "bash"]);
+		expect(host.sentMessages).toEqual([]);
+		expect(await systemDirectorBlock(host)).toBe("");
 	});
 
 	test("/ariadne new appends a fresh on-mode message in the new session", async () => {
@@ -6095,7 +6291,9 @@ describe("restore sticky tools and mode messages", () => {
 		const persisted = persistedModeMessages(host);
 		expect(persisted).toHaveLength(1);
 		expect(persisted[0]?.content).toContain('<ariadne-mode status="on">');
-		expect(persisted[0]?.content).toContain("<ariadne-director>");
+		expect(persisted[0]?.content).toContain("Director protocol in the system prompt");
+		expect(persisted[0]?.content).not.toContain("<ariadne-director>");
+		expect(await systemDirectorBlock(host)).toContain("<ariadne-director>");
 		expect(host.getActiveTools()).toContain("contract");
 	});
 });
@@ -6343,7 +6541,7 @@ describe("replay and session lifecycle", () => {
 		expect(codes(sealDetails(await ok(unknown, "seal", {})).warnings)).toContain("REPLAY_WARNING");
 	});
 
-	test("compaction injects the digest, session_clear keeps the ledger, and subagents are ignored", async () => {
+	test("compaction injects the digest and a short on notice without the Director prompt", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);
@@ -6351,7 +6549,9 @@ describe("replay and session lifecycle", () => {
 		expect(compact?.context).toHaveLength(2);
 		expect(compact?.context?.[0]).toContain("Prove the campaign");
 		expect(compact?.context?.[1]).toContain('<ariadne-mode status="on">');
-		expect(compact?.context?.[1]).toContain("<ariadne-director>");
+		expect(compact?.context?.[1]).toContain("Director protocol in the system prompt");
+		expect(compact?.context?.[1]).not.toContain("<ariadne-director>");
+		expect(compact?.context?.[1]).not.toContain("Your loop:");
 		await host.fire("session_clear", { agent: MAIN });
 		expect((await ok(host, "board", {})).content).toContain("Prove the campaign");
 
@@ -6360,37 +6560,84 @@ describe("replay and session lifecycle", () => {
 		expect(host.getActiveTools()).toEqual(before);
 	});
 
-	test("compaction renders the director prompt with current configuration and omits it while off", async () => {
+	test("configuration changes apply to the next system prompt without rewriting the transcript", async () => {
 		const host = await makeHost({ config: { authorization: false, isolationPreset: "worktree" } });
 		await enter(host);
 		await setContract(host);
-		expect(latestModeContent(host)).not.toContain("<ariadne-authorization>");
-		expect(latestModeContent(host)).toContain('"worktree" isolation preset');
+		const initialBlock = await systemDirectorBlock(host);
+		expect(initialBlock).not.toContain("<ariadne-authorization>");
+		expect(initialBlock).toContain('"worktree" isolation preset');
+		const entriesBeforeReset = host.branchEntries.map(entry => ({ ...entry }));
 
 		await host.runCommand("ariadne", "config reset");
+		expect(host.branchEntries).toEqual(entriesBeforeReset);
+		const resetBlock = await systemDirectorBlock(host);
+		expect(resetBlock).toContain("<ariadne-authorization>");
+		expect(resetBlock).not.toContain('"worktree" isolation preset');
+
 		const compact = await host.fire("session_compacting", { agent: MAIN });
 		expect(compact?.context).toHaveLength(2);
 		expect(compact?.context?.[0]).toContain("Prove the campaign");
 		expect(compact?.context?.[1]).toContain('<ariadne-mode status="on">');
-		expect(compact?.context?.[1]).toContain("<ariadne-authorization>");
+		expect(compact?.context?.[1]).not.toContain("<ariadne-authorization>");
 		expect(compact?.context?.[1]).not.toContain('"worktree" isolation preset');
 
 		const off = await makeHost();
 		expect(await off.fire("session_compacting", { agent: MAIN })).toBeUndefined();
 	});
 
-	test("compaction without the digest returns the director prompt while active and nothing after leaving", async () => {
+	test("compaction without the digest returns only the short on notice while active and a short off notice after leaving", async () => {
 		const host = await makeHost({ config: { compactionDigest: false } });
 		await enter(host);
 		await setContract(host);
 		const active = await host.fire("session_compacting", { agent: MAIN });
 		expect(active?.context).toHaveLength(1);
 		expect(active?.context?.[0]).toContain('<ariadne-mode status="on">');
-		expect(active?.context?.[0]).toContain("<ariadne-director>");
+		expect(active?.context?.[0]).toContain("Director protocol in the system prompt");
+		expect(active?.context?.[0]).not.toContain("<ariadne-director>");
 		expect(active?.context?.[0]).not.toContain("Prove the campaign");
 
 		await host.runCommand("ariadne", "off");
+		const off = await host.fire("session_compacting", { agent: MAIN });
+		expect(off?.context).toHaveLength(1);
+		expect(off?.context?.[0]).toContain('<ariadne-mode status="off">');
+		expect(off?.context?.[0]).not.toContain("<ariadne-director>");
+		expect(off?.context?.[0]).not.toContain("Prove the campaign");
+	});
+
+	test("compaction returns no mode context for a branch that has never entered Ariadne", async () => {
+		const host = await makeHost();
 		expect(await host.fire("session_compacting", { agent: MAIN })).toBeUndefined();
+
+		const stale = await makeHost();
+		stale.seedBranch([persistedModeEntry("on")]);
+		await stale.fire("session_start", { agent: MAIN });
+		expect(await stale.fire("session_compacting", { agent: MAIN })).toBeUndefined();
+	});
+
+	test("compaction for an entered-off branch carries only the short off notice from the Ledger", async () => {
+		const host = await makeHost();
+		host.seedBranch([
+			legacyMode(1),
+			legacyEvent(2, "mode", { mode: false, autonomy: "autopilot" }),
+			persistedModeEntry("on"),
+		]);
+		await host.fire("session_start", { agent: MAIN });
+
+		const compact = await host.fire("session_compacting", { agent: MAIN });
+		expect(compact?.context).toHaveLength(1);
+		expect(compact?.context?.[0]).toContain('<ariadne-mode status="off">');
+		expect(compact?.context?.[0]).toContain("ordinary omp agent");
+		expect(compact?.context?.[0]).not.toContain("<ariadne-director>");
+		expect(compact?.context?.[0]).not.toContain("Your loop:");
+		expect(compact?.context?.[0]).not.toContain("Prove the campaign");
+	});
+
+	test("compaction ignores subagents while Ariadne is active", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host);
+		expect(await host.fire("session_compacting", { agent: SUB })).toBeUndefined();
 	});
 
 	test("/ariadne new resets the ledger and re-enters; /ariadne off leaves workers alive", async () => {

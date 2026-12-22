@@ -684,7 +684,7 @@ const BAD_USAGE_DOC: CommandErrorDoc = {
 
 const ON_HELP: CommandHelpDetails = {
 	description:
-		"Enter Ariadne mode. A non-blank directive is sent to the Director after the mode event and the on-mode prompt. When Ariadne mode is already active, no directive is sent.",
+		"Enter Ariadne mode. A non-blank directive is sent to the Director after the mode event and the short on-mode status message. When Ariadne mode is already active, no directive is sent.",
 	arguments: [
 		"[directive] — optional raw text sent to the Director; surrounding whitespace is trimmed and inner spacing is preserved. Whitespace-only text is treated as absent.",
 	],
@@ -696,7 +696,7 @@ const ON_HELP: CommandHelpDetails = {
 	],
 	effects: [
 		"Ledger: appends a mode event with mode=true when entry succeeds; no event when refused.",
-		"Prompt: posts the visible on-mode Director prompt.",
+		"Prompt: posts the visible short on-mode status message pointing to the Director protocol in the system prompt block.",
 		"Message: sends a non-blank directive to the Director as a user message after entry.",
 	],
 	errors: [
@@ -715,7 +715,7 @@ const OFF_HELP: CommandHelpDetails = {
 	preconditions: ["None; works whether Ariadne mode is on or off."],
 	effects: [
 		"Ledger: appends a mode event with mode=false only when Ariadne mode was active; none when already off.",
-		"Prompt: posts the visible off-mode message only when leaving an active mode.",
+		"Prompt: posts the visible short off-mode status message only when leaving an active mode.",
 		"Workers stay alive; Patrol, reclaim, and UI timers stop while off.",
 	],
 	errors: [BAD_USAGE_DOC],
@@ -775,7 +775,7 @@ const COMMAND_TREE: CommandNode = {
 		arguments: ["[subcommand...] — omit to enter Ariadne mode; otherwise resolve a command path."],
 		flags: [],
 		preconditions: ["None; bare invocation enters mode subject to Vibe and Autonomy rules."],
-		effects: ["Bare invocation appends a mode event and posts the on-mode Director prompt; unknown input has no side effects."],
+		effects: ["Bare invocation appends a mode event and posts the short on-mode status message pointing to the Director protocol in the system prompt block; unknown input has no side effects."],
 		errors: [
 			{ code: "UNKNOWN_COMMAND", description: "The first word is not a valid subcommand." },
 			BAD_USAGE_DOC,
@@ -1183,7 +1183,7 @@ const COMMAND_TREE: CommandNode = {
 				],
 				effects: [
 					"Declining the host new-session confirmation warns and leaves the session, Campaign, mode, and model-reuse state unchanged.",
-					"On confirmation, resets the Campaign Ledger and model-reuse state and enters Ariadne mode (appending a mode event and posting the on-mode Director prompt).",
+					"On confirmation, resets the Campaign Ledger and model-reuse state and enters Ariadne mode (appending a mode event and posting the short on-mode status message pointing to the Director protocol in the system prompt block).",
 					"A loaded template is applied through the existing contract path; Contract application failure reports at error level.",
 					"Without --template the fresh Campaign starts with no Contract.",
 				],
@@ -1267,8 +1267,8 @@ const COMMAND_TREE: CommandNode = {
 				],
 				effects: [
 					"Ledger: appends a mode event with mode=true and the chosen Autonomy both when entering and when switching while active.",
-					"When entering from off, posts the on-mode Director prompt before sending any directive.",
-					"Message: sends a non-blank directive to the Director as a user message after the mode event and, when entering, after the on-mode prompt.",
+					"When entering from off, posts the short on-mode status message pointing to the Director protocol in the system prompt block before sending any directive.",
+					"Message: sends a non-blank directive to the Director as a user message after the mode event and, when entering, after the short on-mode status message.",
 					"Invalid values, missing arguments, and refused switches write no Ledger event and send no message.",
 				],
 				errors: [

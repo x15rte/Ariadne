@@ -36,12 +36,18 @@ omp -e src/ariadne.ts
 ```
 
 Bare `/ariadne` enters Ariadne mode; `/ariadne on [directive]` enters and sends
-a non-blank directive to the Director. Every invocation resolves through one
-strict command tree; unknown or malformed input reports `UNKNOWN_COMMAND` or
-`BAD_USAGE` with no side effects. The Chair and the Director talk in the normal
-composer. The Director drives the phases below; `/ariadne help` prints the live
-reference on or off a Campaign, and `/ariadne help <command path...>` or
-`/ariadne <command path...> --help` prints one command's detailed page.
+a non-blank directive to the Director. Entry posts a short on-mode status
+message and appends the conditional Director block to the end of the system
+prompt on main-agent prompt turns for the rest of the branch. That block holds
+the Director protocol and follows the latest `<ariadne-mode>` transcript
+message. Leaving and re-entering append only short status messages, so after
+first entry the system prompt and Campaign tools stay unchanged. Every
+invocation resolves through one strict command tree; unknown or malformed input
+reports `UNKNOWN_COMMAND` or `BAD_USAGE` with no side effects. The Chair and the
+Director talk in the normal composer. The Director drives the phases below;
+`/ariadne help` prints the live reference on or off a Campaign, and
+`/ariadne help <command path...>` or `/ariadne <command path...> --help` prints
+one command's detailed page.
 
 ## How a Campaign runs
 
@@ -64,9 +70,9 @@ reference on or off a Campaign, and `/ariadne help <command path...>` or
 
 | Command | Effect |
 | --- | --- |
-| `/ariadne` | Enter Ariadne mode without a directive. |
-| `/ariadne on [directive]` | Enter Ariadne mode; a non-blank directive is sent to the Director after entry. Reports `MODE_ALREADY_ACTIVE` while active without sending the directive. |
-| `/ariadne off` | Leave Ariadne mode; Workers stay alive and Campaign tools stay listed but refuse calls until `/ariadne`; already off is an info no-op. |
+| `/ariadne` | Enter Ariadne mode without a directive; posts a short on-mode status message and enables the system-prompt Director block. |
+| `/ariadne on [directive]` | Enter Ariadne mode; posts a short on-mode status message and sends a non-blank directive to the Director after entry. Reports `MODE_ALREADY_ACTIVE` while active without sending the directive. |
+| `/ariadne off` | Append a short off-mode status message and leave Ariadne mode; Workers stay alive and Campaign tools stay listed but refuse calls until `/ariadne`; already off is an info no-op. |
 | `/ariadne help [path...]` | Print the reference index, or detailed help for one command path such as `config reset`; `<command path...> --help` shows the same detailed page. |
 | `/ariadne config` | List settings that differ from their built-in defaults, with the winning layer and the command that clears a stored key. |
 | `/ariadne config reset` | Restore built-in defaults for the rest of this session; stored plugin settings and `ARIADNE_CONFIG` are untouched. |
@@ -77,7 +83,7 @@ reference on or off a Campaign, and `/ariadne help <command path...>` or
 | `/ariadne steer <branch> <text>` | Requires Ariadne mode on and non-observer Autonomy. Send Steer text to the live Branch's Worker and record the Steer in the Ledger only after delivery succeeds. |
 | `/ariadne cancel` | Requires Ariadne mode on and non-observer Autonomy. Cancel every live Branch, continuing past per-Branch failures; zero live Branches is an info no-op. |
 | `/ariadne seal [note]` | Requires Ariadne mode on. Journal a non-blank Chair note, run the Seal, and post the report; a Campaign without a Contract seals with the normal `incomplete` verdict. |
-| `/ariadne new [--template <name>]` | Confirm a new omp session and Campaign, optionally applying a Contract template loaded from `<artifactRoot>/templates/<name>.json`, then enter Ariadne mode. |
+| `/ariadne new [--template <name>]` | Confirm a new omp session and Campaign, optionally applying a Contract template loaded from `<artifactRoot>/templates/<name>.json`, then enter Ariadne mode with a short on-mode status message and the system-prompt Director block. |
 | `/ariadne autonomy <chair\|autopilot\|observer> [directive]` | Set the Autonomy preset, entering Ariadne with it when off, and send a non-blank directive after the switch or entry; `observer` requires an existing Contract. |
 
 Flags are long and explicit: `--overlay` on `board`, `--template <name>` on

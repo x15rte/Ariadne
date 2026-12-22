@@ -59,12 +59,26 @@ function modeBlock(status: AriadneModeStatus, body: string): string {
 	return `<ariadne-mode status="${status}">\n${body}\n</ariadne-mode>`;
 }
 
-export interface ModeOnMessageInput extends DirectorPromptInput {
+export interface DirectorSystemPromptInput extends DirectorPromptInput {
 	toolNames: readonly string[];
 }
 
-export function renderModeOnMessage(input: ModeOnMessageInput): string {
-	return modeBlock("on", renderDirectorPrompt(input.toolNames, input));
+export function renderDirectorSystemPromptBlock(input: DirectorSystemPromptInput): string {
+	const gate = [
+		"<ariadne-director-gate>",
+		"Ariadne mode follows the latest <ariadne-mode> message in the transcript.",
+		'With status="on", run the Director protocol below.',
+		'With status="off" or no mode message yet, use ordinary omp-agent target behavior.',
+		"</ariadne-director-gate>",
+	].join("\n");
+	return `${gate}\n\n${renderDirectorPrompt(input.toolNames, input)}`;
+}
+
+export function renderModeOnMessage(): string {
+	return modeBlock(
+		"on",
+		"Ariadne mode is on. Follow the Director protocol in the system prompt.",
+	);
 }
 
 export interface ModeOffMessageInput {
