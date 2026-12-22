@@ -1,5 +1,5 @@
 import type { AriadneSchemaBuilder } from "./host";
-import { REPORT_FIELD_DESCRIPTIONS } from "./brief";
+import { REPORT_FIELD_DESCRIPTIONS } from "./report-contract";
 
 export type AriadneToolName =
 	| "contract"
@@ -366,7 +366,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 				id: schema.describe(schema.string(), "Branch id"),
 				outcome: schema.describe(
 					schema.optional(schema.string()),
-					`${REPORT_FIELD_DESCRIPTIONS.status} Outcome values: covered, refuted, blocked, exhausted, progress, and paused (Director-only; kill the Worker first); omitted when acceptDraft is true.`,
+					`${REPORT_FIELD_DESCRIPTIONS.status} Paused is Director-only and requires killing the Worker first; omit when acceptDraft is true.`,
 				),
 				summary: schema.describe(
 					schema.optional(schema.string()),
