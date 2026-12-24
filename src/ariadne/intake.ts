@@ -9,7 +9,7 @@ import type {
 	Checkpoint,
 	Crosscheck,
 	Entity,
-	EntityProps,
+	EntityInput,
 	EntityProvenance,
 	Evidence,
 	Fact,
@@ -155,19 +155,11 @@ function parseEvidence(value: unknown, field: string): Evidence[] {
 	});
 }
 
-interface ParsedEntityInput {
-	type: string;
-	key: string;
-	identity: string;
-	props: EntityProps;
-	evidence: Evidence[];
-}
-
 function parseReportEntities(
 	value: unknown,
 	reportEvidence: readonly Evidence[],
 	field: string,
-): ParsedEntityInput[] {
+): EntityInput[] {
 	if (value === undefined || value === null) return [];
 	if (!Array.isArray(value)) {
 		throw new AriadneError("ENTITY_INVALID", `${field} must be an array.`);
@@ -195,7 +187,7 @@ interface PlannedEntityResult {
 
 function planEntities(
 	state: AriadneState,
-	inputs: readonly ParsedEntityInput[],
+	inputs: readonly EntityInput[],
 	provenance: EntityProvenance,
 	newId: () => string,
 ): PlannedEntityResult {
@@ -253,6 +245,15 @@ function sameEntitySnapshot(left: Entity, right: Entity): boolean {
 		left.key === right.key &&
 		JSON.stringify(left.props) === JSON.stringify(right.props) &&
 		JSON.stringify(left.evidence ?? []) === JSON.stringify(right.evidence ?? [])
+	);
+}
+
+function sameEntityInputSnapshot(left: EntityInput, right: EntityInput): boolean {
+	return (
+		left.type === right.type &&
+		left.key === right.key &&
+		JSON.stringify(left.props) === JSON.stringify(right.props) &&
+		JSON.stringify(left.evidence) === JSON.stringify(right.evidence)
 	);
 }
 
@@ -591,11 +592,17 @@ export function reportIntake(
 				);
 			});
 		const sameEntities =
-			plannedEntities.entities.length === (attempt.entities?.length ?? 0) &&
-			plannedEntities.entities.every((entity, index) => {
-				const other = attempt.entities?.[index];
-				return other !== undefined && sameEntitySnapshot(other, entity);
-			});
+			attempt.entityInputs !== undefined
+				? entityInputs.length === attempt.entityInputs.length &&
+					entityInputs.every((input, index) => {
+						const other = attempt.entityInputs?.[index];
+						return other !== undefined && sameEntityInputSnapshot(input, other);
+					})
+				: plannedEntities.entities.length === (attempt.entities?.length ?? 0) &&
+					plannedEntities.entities.every((entity, index) => {
+						const other = attempt.entities?.[index];
+						return other !== undefined && sameEntitySnapshot(other, entity);
+					});
 		return (
 			attempt.outcome === outcome &&
 			attempt.summary === summary &&
@@ -672,6 +679,7 @@ export function reportIntake(
 		evidence,
 		candidateIntents,
 		...(plannedEntities.entities.length === 0 ? {} : { entities: plannedEntities.entities }),
+		...(entityInputs.length === 0 ? {} : { entityInputs }),
 		...(nextAngle === undefined ? {} : { nextAngle }),
 		...(branch.spawn?.model === undefined ? {} : { model: branch.spawn.model }),
 		...((branch.spawn?.tier ?? branch.tier) === undefined
@@ -825,7 +833,7 @@ export function recordIntake(request: RecordRequest, context: RecordContext): Re
 		throw new AriadneError("INVALID_INPUT", "Pass at least one item, supersede, or retire.");
 	}
 
-	const entityInputs: ParsedEntityInput[] = [];
+	const entityInputs: EntityInput[] = [];
 	const pendingFacts: PendingFact[] = [];
 	for (const [index, rawItem] of itemInputs.entries()) {
 		const field = `items[${index}]`;

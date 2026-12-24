@@ -55,6 +55,21 @@ function details<T>(result: ToolResult): T {
 	return result.details as T;
 }
 
+function untrustedPayloads(content: string, label: string): unknown[] {
+	const pattern = new RegExp(
+		`<ariadne-untrusted label="${label}">\\n(.*)\\n</ariadne-untrusted>`,
+		"g",
+	);
+	return [...content.matchAll(pattern)].map(match => JSON.parse(match[1] ?? ""));
+}
+
+function outsideUntrusted(content: string): string {
+	return content.replace(
+		/<ariadne-untrusted label="[^"]*">\n[\s\S]*?\n<\/ariadne-untrusted>/g,
+		"",
+	);
+}
+
 function eventEntry(
 	seq: number,
 	type: string,
@@ -1048,6 +1063,118 @@ describe("recall entities and replay", () => {
 		const byOther = queryRecall(state, parseRecallQuery({ entity: "service" }));
 		expect(byOther.total).toBe(0);
 	});
+
+	test("verified covering attempt upgrades only evidence-matched facts and lifecycle still wins", () => {
+		const base = initialState({
+			campaignId: "verified-campaign",
+			sessionId: "session-1",
+			directorAgentId: "Main",
+			autonomy: "autopilot",
+			now: BASE,
+		});
+		const proof = { kind: "path" as const, value: "proof.txt", sha256: "abc" };
+		const outside = { kind: "path" as const, value: "outside.txt" };
+		const fact = (
+			id: string,
+			text: string,
+			evidence: { kind: "path"; value: string; sha256?: string }[],
+			attemptAt: number,
+		) => ({
+			id,
+			text,
+			status: "observed" as const,
+			kind: "fact" as const,
+			evidence,
+			provenance: { branchId: "b1", attemptAt },
+		});
+		const branch = {
+			id: "b1",
+			role: "explore" as const,
+			scope: "Prove a",
+			entryPoints: [],
+			covers: "a",
+			angle: "angle-a",
+			contractRev: 1,
+			status: "covered" as const,
+			createdAt: BASE,
+			updatedAt: BASE + 50,
+			leaseUntil: 0,
+			attempts: [
+				{
+					at: BASE + 10,
+					angle: "angle-a",
+					outcome: "covered" as const,
+					summary: "older covering attempt",
+					facts: [fact("older-covered", "older covering fact", [proof], BASE + 10)],
+					evidence: [proof],
+					candidateIntents: [],
+				},
+				{
+					at: BASE + 20,
+					angle: "angle-a",
+					outcome: "progress" as const,
+					summary: "progress attempt",
+					facts: [fact("progress-fact", "progress attempt fact", [proof], BASE + 20)],
+					evidence: [proof],
+					candidateIntents: [],
+				},
+				{
+					at: BASE + 30,
+					angle: "angle-a",
+					outcome: "covered" as const,
+					summary: "latest covering attempt",
+					facts: [
+						fact("matching", "matching fact", [{ ...proof }], BASE + 30),
+						fact("mixed", "mixed evidence fact", [{ ...proof }, outside], BASE + 30),
+						fact("outside", "outside evidence fact", [outside], BASE + 30),
+						fact("no-evidence", "evidence-less fact", [], BASE + 30),
+						fact("superseded-match", "superseded matching fact", [{ ...proof }], BASE + 30),
+						fact("retired-match", "retired matching fact", [{ ...proof }], BASE + 30),
+					],
+					evidence: [proof],
+					candidateIntents: [],
+				},
+			],
+			evidence: [proof],
+			verified: true,
+		};
+		const state: AriadneState = {
+			...base,
+			branches: { b1: branch },
+			lifecycle: [
+				{
+					id: "superseded-match",
+					status: "superseded",
+					at: BASE + 60,
+					author: "director",
+					reason: "replaced",
+				},
+				{
+					id: "retired-match",
+					status: "retired",
+					at: BASE + 61,
+					author: "director",
+					reason: "withdrawn",
+				},
+			],
+		};
+		const all = queryRecall(state, parseRecallQuery({ includeInactive: true, limit: 100 }));
+		const byId = new Map(all.entries.map(entry => [entry.id, entry]));
+		expect(byId.get("matching")?.status).toBe("verified");
+		expect(byId.get("mixed")?.status).toBe("observed");
+		expect(byId.get("outside")?.status).toBe("observed");
+		expect(byId.get("no-evidence")?.status).toBe("observed");
+		expect(byId.get("older-covered")?.status).toBe("observed");
+		expect(byId.get("progress-fact")?.status).toBe("observed");
+		expect(byId.get("superseded-match")?.status).toBe("superseded");
+		expect(byId.get("retired-match")?.status).toBe("retired");
+
+		const defaults = queryRecall(state, parseRecallQuery({ limit: 100 }));
+		const activeIds = new Set(defaults.entries.map(entry => entry.id));
+		expect(activeIds.has("superseded-match")).toBe(false);
+		expect(activeIds.has("retired-match")).toBe(false);
+		expect(activeIds.has("matching")).toBe(true);
+	});
 });
 
 describe("worker Entity brief integration", () => {
@@ -1227,7 +1354,12 @@ describe("worker Entity report and recall integration", () => {
 			evidence: [{ kind: "path", value: "proof.txt" }],
 		});
 		expect(firstDetails.conflicts).toEqual([]);
-		expect(first.content).toContain("Entities host:Web 01");
+		expect(first.content).toContain("Entities 1.");
+		expect(untrustedPayloads(first.content, "entity-merge")).toContainEqual({
+			entities: ["host:Web 01"],
+			conflicts: [],
+		});
+		expect(outsideUntrusted(first.content)).not.toContain("host:Web 01");
 
 		const summary = recallDetails(await ok(host, "recall", { kind: ["entity"] }, SUB));
 		expect(summary.total).toBe(1);
@@ -1244,6 +1376,12 @@ describe("worker Entity report and recall integration", () => {
 		expect(summary.entries[0]).not.toHaveProperty("props");
 		expect(summary.entries[0]).not.toHaveProperty("evidenceDetails");
 		expect(summary.entries[0]?.provenance.attemptAt).toBe(summary.entries[0]?.createdAt);
+		const renderedSummary = await ok(host, "recall", { kind: ["entity"] });
+		expect(renderedSummary.content).not.toContain("entity=host:Web 01");
+		expect(outsideUntrusted(renderedSummary.content)).not.toContain("host:Web 01");
+		expect(untrustedPayloads(renderedSummary.content, "entity")).toContainEqual(
+			expect.objectContaining({ identity: "host:Web 01" }),
+		);
 
 		const full = recallDetails(await ok(host, "recall", { kind: ["entity"], detail: "full" }));
 		expect(full.entries[0]?.props).toEqual({
@@ -1304,8 +1442,26 @@ describe("worker Entity report and recall integration", () => {
 			{ identity: "host:Web 01", path: "meta.region", existing: "us", incoming: "eu" },
 			{ identity: "host:Web 01", path: "os", existing: "linux", incoming: "windows" },
 		]);
-		expect(merged.content).toContain("Entities host:Web 01");
-		expect(merged.content).toContain("Entity conflicts host:Web 01 meta.owner");
+		expect(merged.content).toContain("Entities 1.");
+		expect(merged.content).toContain("Entity conflicts 3.");
+		expect(merged.content).not.toContain("Entity conflicts host:Web 01");
+		expect(untrustedPayloads(merged.content, "entity-merge")).toContainEqual({
+			entities: ["host:Web 01"],
+			conflicts: [
+				{ identity: "host:Web 01", path: "meta.owner" },
+				{ identity: "host:Web 01", path: "meta.region" },
+				{ identity: "host:Web 01", path: "os" },
+			],
+		});
+		expect(outsideUntrusted(merged.content)).not.toContain("host:Web 01");
+		expect(outsideUntrusted(merged.content)).not.toContain("meta.owner");
+		const entityBoard = await ok(host, "board", { detail: "full" });
+		const entityRetro = await ok(host, "retro", {});
+		for (const content of [entityBoard.content, entityRetro.content]) {
+			expect(content).toContain('<ariadne-untrusted label="memory">');
+			expect(content).toContain("host:Web 01");
+			expect(outsideUntrusted(content)).not.toContain("host:Web 01");
+		}
 
 		const after = recallDetails(await ok(host, "recall", { kind: ["entity"], detail: "full" }));
 		expect(after.total).toBe(1);
@@ -1477,6 +1633,144 @@ describe("worker Entity report and recall integration", () => {
 		const recalled = recallDetails(await ok(host, "recall", { entity: "service:API" }, SUB));
 		expect(recalled.total).toBe(1);
 		expect(recalled.entries[0]?.identity).toBe("service:API");
+	});
+
+	test("resubmitting a report stays a duplicate after another Entity merge changes the Entity", async () => {
+		const host = await setup();
+		await ok(host, "open_branch", {
+			id: "b1",
+			role: "explore",
+			scope: "Retry entity report",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-b1",
+		});
+		const payload = {
+			id: "b1",
+			outcome: "progress",
+			summary: "Entity retry report",
+			evidence: ["path:retry.txt"],
+			entities: [{ type: "host", key: "Web 01", props: { os: "linux" } }],
+		};
+		await ok(host, "report", payload);
+		await ok(host, "record", {
+			items: [
+				{
+					kind: "entity",
+					entity: { type: "host", key: "Web 01", props: { region: "eu" } },
+				},
+			],
+		});
+		const entriesBefore = host.entries.length;
+		const attemptEventsBefore = host.entries.filter(
+			entry => (entry.data as { type?: string } | undefined)?.type === "attempt",
+		).length;
+		const retry = await host.runTool("report", payload);
+		expect(retry.isError).toBe(true);
+		expect(retry.content).toContain("DUPLICATE_DELIVERY");
+		expect(host.entries.length).toBe(entriesBefore);
+		const attemptEventsAfter = host.entries.filter(
+			entry => (entry.data as { type?: string } | undefined)?.type === "attempt",
+		).length;
+		expect(attemptEventsAfter).toBe(attemptEventsBefore);
+		const entities = recallDetails(
+			await ok(host, "recall", { kind: ["entity"], detail: "full" }),
+		);
+		expect(entities.total).toBe(1);
+		expect(entities.entries[0]?.props).toEqual({ os: "linux", region: "eu" });
+	});
+});
+
+describe("verified fact association integration", () => {
+	test("verify upgrades matching covering facts while lifecycle still hides them", async () => {
+		const host = await makeHost();
+		await host.runCommand("ariadne");
+		await ok(host, "contract", {
+			goal: "Verified facts",
+			covers: [{ id: "a", description: "Key A", required: true }],
+		});
+		await ok(host, "open_branch", {
+			id: "b1",
+			role: "explore",
+			scope: "Prove a",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-a",
+		});
+		await ok(host, "open_branch", {
+			id: "b2",
+			role: "explore",
+			scope: "Declare status",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-b",
+		});
+		await host.fs.write("proof.txt", "proof");
+		host.advance(1_000);
+		await ok(host, "report", {
+			id: "b2",
+			outcome: "progress",
+			summary: "Declared status",
+			evidence: ["cmd:echo ok"],
+			facts: [{ text: "declared verified fact", status: "verified" }],
+		});
+		await ok(host, "report", {
+			id: "b1",
+			outcome: "covered",
+			summary: "Proved key a",
+			evidence: ["path:proof.txt"],
+			facts: [
+				{ text: "matching covering fact", evidence: ["path:proof.txt"] },
+				{ text: "mixed covering fact", evidence: ["path:proof.txt", "path:other.txt"] },
+				{ text: "outside covering fact", evidence: ["cmd:echo other"] },
+			],
+		});
+		const declared = recallDetails(await ok(host, "recall", { q: "declared verified fact" }));
+		expect(declared.entries.map(entry => entry.status)).toEqual(["observed"]);
+		const rejected = await host.runTool("record", {
+			items: [
+				{
+					kind: "fact",
+					text: "declared verified record",
+					evidence: ["path:proof.txt"],
+					status: "verified",
+				},
+			],
+		});
+		expect(rejected.isError).toBe(true);
+		expect(rejected.content).toContain("VERIFIED_REJECTED");
+
+		const beforeVerify = recallDetails(await ok(host, "recall", { q: "covering fact" }));
+		expect(new Set(beforeVerify.entries.map(entry => entry.status))).toEqual(new Set(["observed"]));
+		await ok(host, "verify", { id: "b1" });
+		const afterVerify = recallDetails(await ok(host, "recall", { q: "covering fact" }));
+		const byText = new Map(afterVerify.entries.map(entry => [entry.text, entry]));
+		expect(byText.get("matching covering fact")?.status).toBe("verified");
+		expect(byText.get("mixed covering fact")?.status).toBe("observed");
+		expect(byText.get("outside covering fact")?.status).toBe("observed");
+		const matching = byText.get("matching covering fact");
+		const mixed = byText.get("mixed covering fact");
+		if (matching === undefined || mixed === undefined) {
+			throw new Error("Expected covering facts to be recalled");
+		}
+		await ok(host, "record", {
+			supersede: [{ id: matching.id, reason: "replaced" }],
+			retire: [{ id: mixed.id, reason: "withdrawn" }],
+		});
+		const defaults = recallDetails(await ok(host, "recall", { q: "covering fact" }));
+		expect(defaults.entries.map(entry => entry.text)).toEqual(["outside covering fact"]);
+		const all = recallDetails(
+			await ok(host, "recall", { q: "covering fact", includeInactive: true }),
+		);
+		const allById = new Map(all.entries.map(entry => [entry.id, entry]));
+		expect(allById.get(matching.id)).toMatchObject({
+			status: "superseded",
+			lifecycle: { reason: "replaced" },
+		});
+		expect(allById.get(mixed.id)).toMatchObject({
+			status: "retired",
+			lifecycle: { reason: "withdrawn" },
+		});
 	});
 });
 
@@ -2232,12 +2526,14 @@ describe("board and retro shared-memory renderers", () => {
 			"Memory status counts: observed=4 · inferred=0 · verified=0 · refuted=0 · superseded=1 · retired=1",
 		);
 		expect(board).toContain("- f-active · delta · observed");
-		expect(board).toContain("- e-1 · entity · observed · identity=host:web-01");
+		expect(board).toContain("- e-1 · entity · observed");
+		expect(board).not.toContain("identity=host:web-01");
 		expect(board).toContain("- decision:0 · decision · observed");
 		expect(board).toContain("- h-1 · hint · observed");
 		expect(board).toContain("Chair hint text");
 		expect(board).toContain("Decision text");
 		expect(board).toContain("host:web-01");
+		expect(outsideUntrusted(board)).not.toContain("host:web-01");
 		expect(board).not.toContain(longText);
 		expect(board).not.toContain("f-retired");
 		expect(board).not.toContain("f-superseded");
@@ -2251,7 +2547,9 @@ describe("board and retro shared-memory renderers", () => {
 		expect(retro).toContain("Memory status counts: observed=4");
 		expect(retro).toContain("## Shared memory");
 		expect(retro).toContain("- f-active · delta · observed");
-		expect(retro).toContain("- e-1 · entity · observed · identity=host:web-01");
+		expect(retro).toContain("- e-1 · entity · observed");
+		expect(retro).not.toContain("identity=host:web-01");
+		expect(outsideUntrusted(retro)).not.toContain("host:web-01");
 		expect(retro).toContain("- h-1 · hint · observed");
 		expect(retro).toContain("Chair hint text");
 		expect(retro).toContain("## Candidate ranking");

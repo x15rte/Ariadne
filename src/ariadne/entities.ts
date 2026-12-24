@@ -344,13 +344,47 @@ export function boundEntityProps(props: EntityProps, limits: EntityPropLimits): 
 	return boundValue(props, 0, limits) as EntityProps;
 }
 
+export interface EntityRefFilter {
+	type: string;
+	key?: string;
+}
+
+/** Parse a `type` or `type:key` Entity reference with the shared normalization rules. */
+export function parseEntityRef(ref: string): EntityRefFilter {
+	const trimmed = ref.trim();
+	const colon = trimmed.indexOf(":");
+	if (colon === -1) return { type: normalizeEntityType(trimmed) };
+	return {
+		type: normalizeEntityType(trimmed.slice(0, colon)),
+		key: normalizeEntityKey(trimmed.slice(colon + 1)),
+	};
+}
+
+/** True when an Entity reference matches a `type` or `type:key` filter. */
+export function entityRefMatchesFilter(ref: string, filter: string): boolean {
+	const wanted = parseEntityRef(filter);
+	if (wanted.type === "") return false;
+	const candidate = parseEntityRef(ref);
+	if (candidate.type !== wanted.type) return false;
+	return wanted.key === undefined || candidate.key === wanted.key;
+}
+
+export function entityRefsMatchFilter(refs: readonly string[], filter: string): boolean {
+	return refs.some(ref => entityRefMatchesFilter(ref, filter));
+}
+
+/** True when a normalized `type:key` identity matches a `type` or `type:key` filter. */
+export function entityIdentityMatchesFilter(identity: string, filter: string): boolean {
+	const wanted = parseEntityRef(filter);
+	if (wanted.type === "") return false;
+	if (wanted.key === undefined) return identity.startsWith(`${wanted.type}:`);
+	return identity === `${wanted.type}:${wanted.key}`;
+}
+
 /** True when an Entity ref (type or type:key) identifies the given Entity identity. */
 export function entityRefMatchesEntity(ref: string, entity: Pick<Entity, "type" | "key" | "identity">): boolean {
-	const trimmed = ref.trim();
-	if (trimmed === "") return false;
-	const colon = trimmed.indexOf(":");
-	if (colon === -1) return normalizeEntityType(trimmed) === entity.type;
-	const type = normalizeEntityType(trimmed.slice(0, colon));
-	const key = normalizeEntityKey(trimmed.slice(colon + 1));
-	return type === entity.type && key === entity.key;
+	const parsed = parseEntityRef(ref);
+	if (parsed.type === "") return false;
+	if (parsed.type !== entity.type) return false;
+	return parsed.key === undefined || parsed.key === entity.key;
 }

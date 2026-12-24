@@ -167,6 +167,15 @@ export interface UsageRecord {
 	cost?: number;
 }
 
+/** Normalized Entity input carried by a report, kept for duplicate delivery detection. */
+export interface EntityInput {
+	type: string;
+	key: string;
+	identity: string;
+	props: EntityProps;
+	evidence: Evidence[];
+}
+
 export interface Attempt {
 	at: number;
 	angle: string;
@@ -177,6 +186,8 @@ export interface Attempt {
 	candidateIntents: string[];
 	/** Entities merged by this Attempt; omitted when the report carried none. */
 	entities?: Entity[];
+	/** Normalized Entity inputs from this report; omitted when the report carried none. */
+	entityInputs?: EntityInput[];
 	nextAngle?: string;
 	model?: string;
 	tier?: Tier;

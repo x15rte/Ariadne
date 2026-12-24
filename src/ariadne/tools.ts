@@ -24,6 +24,7 @@ import {
 	renderSuggestionMessage,
 } from "./prompts";
 import {
+	isRecallInactive,
 	parseRecallQuery,
 	queryRecall,
 	recallSnapshot,
@@ -105,16 +106,14 @@ function reportEntityNote(
 	entities: readonly { identity: string }[],
 	conflicts: readonly { identity: string; path: string }[],
 ): string {
+	if (entities.length === 0 && conflicts.length === 0) return "";
 	const parts: string[] = [];
-	if (entities.length > 0) {
-		parts.push(`Entities ${entities.map(entity => entity.identity).join(", ")}.`);
-	}
-	if (conflicts.length > 0) {
-		parts.push(
-			`Entity conflicts ${conflicts.map(item => `${item.identity} ${item.path}`).join(", ")}.`,
-		);
-	}
-	return parts.length === 0 ? "" : ` ${parts.join(" ")}`;
+	if (entities.length > 0) parts.push(`Entities ${entities.length}.`);
+	if (conflicts.length > 0) parts.push(`Entity conflicts ${conflicts.length}.`);
+	return ` ${parts.join(" ")}\n${renderUntrusted("entity-merge", {
+		entities: entities.map(entity => entity.identity),
+		conflicts: conflicts.map(item => ({ identity: item.identity, path: item.path })),
+	})}`;
 }
 
 async function executeHandler(
@@ -506,26 +505,19 @@ function renderBranchTree(state: AriadneState): string[] {
 	return lines;
 }
 
-function memoryInactive(status: FactStatus | undefined): boolean {
-	return status === "superseded" || status === "retired";
-}
-
-function renderMemoryCountLines(counts: RecallCounts): string[] {
+function renderRecallCountLines(counts: RecallCounts): string[] {
 	return [
 		`Shared memory: total=${counts.total} · fact=${counts.byKind.fact} · negative=${counts.byKind.negative} · delta=${counts.byKind.delta} · entity=${counts.byKind.entity} · decision=${counts.byKind.decision} · hint=${counts.byKind.hint}`,
 		`Memory status counts: observed=${counts.byStatus.observed} · inferred=${counts.byStatus.inferred} · verified=${counts.byStatus.verified} · refuted=${counts.byStatus.refuted} · superseded=${counts.byStatus.superseded} · retired=${counts.byStatus.retired}`,
 	];
 }
 
-function renderMemoryEntries(entries: readonly RecallEntry[]): string[] {
-	const active = entries.filter(entry => !memoryInactive(entry.status));
+function renderRecallEntries(entries: readonly RecallEntry[]): string[] {
+	const active = entries.filter(entry => !isRecallInactive(entry.status));
 	if (active.length === 0) return ["- none"];
 	return active.flatMap(entry => {
 		const inline = [entry.id, entry.kind, entry.status];
 		if (entry.keyId !== undefined) inline.push(`key=${entry.keyId}`);
-		if (entry.identity !== undefined) inline.push(`identity=${entry.identity}`);
-		if (entry.type !== undefined) inline.push(`type=${entry.type}`);
-		if (entry.key !== undefined) inline.push(`entityKey=${entry.key}`);
 		inline.push(`author=${entry.provenance.author}`);
 		if (entry.provenance.branchId !== undefined) inline.push(`branch=${entry.provenance.branchId}`);
 		if (entry.provenance.intentId !== undefined) inline.push(`intent=${entry.provenance.intentId}`);
@@ -560,7 +552,7 @@ function renderFullFacts(
 		for (const attempt of branch.attempts) {
 			const facts = attempt.facts.filter(
 				fact =>
-					!memoryInactive(
+					!isRecallInactive(
 						(fact.id === undefined ? undefined : statuses?.get(fact.id)) ?? fact.status,
 					),
 			);
@@ -635,7 +627,7 @@ function renderDecisions(
 	if (decisions.length === 0) return ["- none"];
 	return decisions.flatMap((note, index) => {
 		const status = statuses?.get(`decision:${index}`);
-		if (memoryInactive(status)) return [];
+		if (isRecallInactive(status)) return [];
 		const refs = noteReferences(note).map(ref => `${ref.kind}=${ref.id}`);
 		return [
 			`- ${renderUntrusted("decision", { text: note.text })}${refs.length === 0 ? "" : ` (${refs.join(", ")})`}`,
@@ -685,8 +677,8 @@ export function renderBoard(
 		lines.push(...renderObservations(state, detail === "full"));
 		lines.push("Decisions:");
 		lines.push(...renderDecisions(state, statuses));
-		lines.push(...renderMemoryCountLines(memory.counts));
-		lines.push(...renderMemoryEntries(memory.entries));
+		lines.push(...renderRecallCountLines(memory.counts));
+		lines.push(...renderRecallEntries(memory.entries));
 		if (detail === "full") {
 			lines.push("Untracked agents:");
 			lines.push(...renderUntrackedAgents(state, host.agents.list()));
@@ -712,7 +704,7 @@ export function renderBoard(
 			const drafts = renderDrafts(state);
 			lines.push(...(drafts.length === 0 ? ["- none"] : drafts));
 			lines.push("Hints:");
-			const hints = state.hints.filter(hint => !memoryInactive(statuses.get(hint.id)));
+			const hints = state.hints.filter(hint => !isRecallInactive(statuses.get(hint.id)));
 			lines.push(...(hints.length === 0 ? ["- none"] : hints.map(hint => `- ${hint.text}`)));
 			lines.push("Steers:");
 			lines.push(...(state.steers.length === 0 ? ["- none"] : renderSteers(state)));
@@ -756,7 +748,7 @@ export function renderRetro(
 	if (state.contract === undefined) return EMPTY_STATUS;
 	const memory = recallSnapshot(state, "summary", { includeInactive: true });
 	const statuses = new Map(memory.entries.map(entry => [entry.id, entry.status]));
-	const lines = [`Retro · ${state.campaignId}`, ...renderMemoryCountLines(memory.counts)];
+	const lines = [`Retro · ${state.campaignId}`, ...renderRecallCountLines(memory.counts)];
 	const current = new Set(state.contract.covers.map(key => key.id));
 	const retired = state.retired
 		.map(entry => entry.key)
@@ -791,7 +783,7 @@ export function renderRetro(
 			for (const fact of attempt.facts) {
 				const factStatus =
 					(fact.id === undefined ? undefined : statuses.get(fact.id)) ?? fact.status ?? "observed";
-				if (memoryInactive(factStatus)) continue;
+				if (isRecallInactive(factStatus)) continue;
 				const kind = fact.kind ?? "fact";
 				const factEvidence = fact.evidence.map(item => `${item.kind}:${item.value}`).join(", ");
 				lines.push(renderUntrusted(kind, { text: fact.text }));
@@ -805,8 +797,8 @@ export function renderRetro(
 		}
 	}
 	lines.push("## Shared memory");
-	lines.push(...renderMemoryEntries(memory.entries));
-	const activeHints = state.hints.filter(hint => !memoryInactive(statuses.get(hint.id)));
+	lines.push(...renderRecallEntries(memory.entries));
+	const activeHints = state.hints.filter(hint => !isRecallInactive(statuses.get(hint.id)));
 	if (activeHints.length > 0) {
 		lines.push("## Hints");
 		for (const hint of activeHints) lines.push(`- ${hint.text}`);

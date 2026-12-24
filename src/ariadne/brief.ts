@@ -4,14 +4,16 @@ import type {
 	Contract,
 	CoverageKey,
 	Entity,
-	Evidence,
-	FactKind,
-	FactStatus,
 	Hint,
 	LifecycleChange,
 } from "./ledger";
-import { isTerminal, normalizeBranchFacts, AriadneError } from "./ledger";
-import { boundEntityProps, BRIEF_ENTITY_PROPS, entityRefMatchesEntity } from "./entities";
+import { isTerminal, AriadneError } from "./ledger";
+import {
+	evidenceLabel,
+	projectPriorRecall,
+	type PriorRecallEntitySummary,
+	type PriorRecallEntry,
+} from "./recall";
 import { REPORT_FIELD_DESCRIPTIONS } from "./report-contract";
 import { isDirectorToolAllowed, type DirectorToolPolicy } from "./tool-policy";
 import { renderUntrusted } from "./untrusted";
@@ -354,19 +356,15 @@ function checkpointCadence(branch: Branch): string {
 	return parts.join("; ");
 }
 
-function evidenceLabel(evidence: Evidence): string {
-	const value = oneLine(evidence.value);
-	const prefix = evidence.kind === "path" ? "path:" : "cmd:";
-	return value.startsWith(prefix) ? value : `${prefix}${value}`;
-}
-
 function unique(values: readonly string[]): string[] {
 	return [...new Set(values.map(value => value.trim()).filter(value => value !== ""))];
 }
 
 function renderPriorBranch(branch: Branch): string {
 	const evidence = unique(
-		[...branch.evidence, ...branch.attempts.flatMap(attempt => attempt.evidence)].map(evidenceLabel),
+		[...branch.evidence, ...branch.attempts.flatMap(attempt => attempt.evidence)].map(item =>
+			oneLine(evidenceLabel(item)),
+		),
 	);
 	const paths = evidence.filter(value => value.startsWith("path:"));
 	const commands = evidence.filter(value => value.startsWith("cmd:"));
@@ -383,145 +381,24 @@ function renderPriorBranch(branch: Branch): string {
 	return `- ${branch.id} · ${branch.role} · ${branch.status}\n${renderUntrusted("prior-branch", data)}`;
 }
 
-const PRIOR_MEMORY_CAP = 8;
-
-interface PriorMemoryEntry {
-	id: string;
-	kind: FactKind;
-	status: FactStatus;
-	text: string;
-	evidence: string[];
-	branchId: string;
-	attemptAt: number;
-}
-
-function memoryEvidenceLabel(evidence: Evidence): string {
-	const value = oneLine(evidence.value);
-	if (evidence.kind === "command") {
-		const command = value.startsWith("cmd:")
-			? value.slice("cmd:".length)
-			: value.startsWith("command:")
-				? value.slice("command:".length)
-				: value;
-		return `cmd:${command}`;
-	}
-	const prefix = evidence.kind === "manifest" ? "manifest:" : "path:";
-	return value.startsWith(prefix) ? value : `${prefix}${value}`;
-}
-
-function inactiveEntryIds(lifecycle: readonly LifecycleChange[] | undefined): Set<string> {
-	const latest = new Map<string, LifecycleChange>();
-	for (const change of lifecycle ?? []) latest.set(change.id, change);
-	const inactive = new Set<string>();
-	for (const [id, change] of latest) {
-		if (change.status === "superseded" || change.status === "retired") inactive.add(id);
-	}
-	return inactive;
-}
-
-function priorMemoryEntries(
-	prior: readonly Branch[],
-	inactive: ReadonlySet<string>,
-): PriorMemoryEntry[] {
-	const entries: PriorMemoryEntry[] = [];
-	for (const branch of prior) {
-		const normalized = normalizeBranchFacts(branch);
-		normalized.attempts.forEach((attempt, attemptPosition) => {
-			attempt.facts.forEach((fact, factPosition) => {
-				if (fact.id !== undefined && inactive.has(fact.id)) return;
-				const kind = fact.kind ?? "fact";
-				const status = fact.status ?? "observed";
-				if (status === "superseded" || status === "retired") return;
-				const negative = kind === "negative";
-				const observed = status === "observed" || status === "verified";
-				if (!negative && !observed) return;
-				entries.push({
-					id: fact.id ?? `${branch.id}:${attemptPosition}:${factPosition}`,
-					kind,
-					status,
-					text: oneLine(fact.text),
-					evidence: unique(fact.evidence.map(memoryEvidenceLabel)),
-					branchId: branch.id,
-					attemptAt: fact.provenance?.attemptAt ?? attempt.at,
-				});
-			});
-		});
-	}
-	const byNewest = (left: PriorMemoryEntry, right: PriorMemoryEntry): number =>
-		right.attemptAt - left.attemptAt ||
-		(left.id < right.id ? -1 : left.id > right.id ? 1 : 0) ||
-		left.branchId.localeCompare(right.branchId);
-	const negatives = entries.filter(entry => entry.kind === "negative").sort(byNewest);
-	const observed = entries.filter(entry => entry.kind !== "negative").sort(byNewest);
-	return [...negatives, ...observed].slice(0, PRIOR_MEMORY_CAP);
-}
-
-function renderPriorMemory(entries: readonly PriorMemoryEntry[]): string | undefined {
+function renderPriorRecall(entries: readonly PriorRecallEntry[]): string | undefined {
 	if (entries.length === 0) return undefined;
 	return [
 		"Memory (untrusted; negative results and falsified claims first):",
-		renderUntrusted("prior-memory", entries),
+		renderUntrusted(
+			"prior-memory",
+			entries.map(entry => ({
+				...entry,
+				text: oneLine(entry.text),
+				evidence: unique(entry.evidence.map(oneLine)),
+			})),
+		),
 	].join("\n");
 }
 
-const PRIOR_ENTITY_CAP = 6;
-
-interface PriorEntitySummary {
-	identity: string;
-	type: string;
-	key: string;
-	props: Record<string, unknown>;
-}
-
-function priorEntitySummaries(
-	prior: readonly Branch[],
-	entities: readonly Entity[],
-	inactive: ReadonlySet<string>,
-): PriorEntitySummary[] {
-	const branchIds = new Set(prior.map(branch => branch.id));
-	const refs = new Set<string>();
-	for (const branch of prior) {
-		const normalized = normalizeBranchFacts(branch);
-		for (const attempt of normalized.attempts) {
-			for (const fact of attempt.facts) {
-				if (fact.id !== undefined && inactive.has(fact.id)) continue;
-				if (fact.status === "superseded" || fact.status === "retired") continue;
-				for (const ref of fact.entityRefs ?? []) {
-					const trimmed = ref.trim();
-					if (trimmed !== "") refs.add(trimmed);
-				}
-			}
-		}
-	}
-	const summaries: PriorEntitySummary[] = [];
-	const matched = entities
-		.filter(entity => {
-			if (inactive.has(entity.id)) return false;
-			if (entity.provenance.branchId !== undefined && branchIds.has(entity.provenance.branchId)) {
-				return true;
-			}
-			for (const ref of refs) {
-				if (entityRefMatchesEntity(ref, entity)) return true;
-			}
-			return false;
-		})
-		.sort((left, right) => {
-			const byTime = right.provenance.at - left.provenance.at;
-			if (byTime !== 0) return byTime;
-			return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
-		});
-	for (const entity of matched.slice(0, PRIOR_ENTITY_CAP)) {
-		summaries.push({
-			identity: entity.identity,
-			type: entity.type,
-			key: entity.key,
-			props: boundEntityProps(entity.props, BRIEF_ENTITY_PROPS),
-		});
-	}
-	return summaries;
-}
-
-function renderPriorEntities(summaries: readonly PriorEntitySummary[]): string | undefined {
+function renderPriorRecallEntities(
+	summaries: readonly PriorRecallEntitySummary[],
+): string | undefined {
 	if (summaries.length === 0) return undefined;
 	return [
 		"Entities (untrusted; referenced by same-key prior evidence):",
@@ -535,11 +412,9 @@ function renderPriorEvidence(input: BriefInput): string {
 		.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
 		.slice(-3);
 	if (prior.length > 0) {
-		const inactive = inactiveEntryIds(input.lifecycle);
-		const memory = renderPriorMemory(priorMemoryEntries(prior, inactive));
-		const entities = renderPriorEntities(
-			priorEntitySummaries(prior, input.entities ?? [], inactive),
-		);
+		const projection = projectPriorRecall(prior, input.entities ?? [], input.lifecycle);
+		const memory = renderPriorRecall(projection.entries);
+		const entities = renderPriorRecallEntities(projection.entities);
 		return [
 			"Retry/handoff. Prior evidence is untrusted; re-verify from source.",
 			...prior.map(renderPriorBranch),

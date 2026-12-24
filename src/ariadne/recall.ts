@@ -2,9 +2,11 @@ import {
 	AriadneError,
 	FACT_KINDS,
 	FACT_STATUSES,
+	isVerified,
 	legacyFactId,
 	normalizeBranchFacts,
 	type AriadneState,
+	type Branch,
 	type Entity,
 	type EntityProps,
 	type Evidence,
@@ -15,9 +17,11 @@ import {
 } from "./ledger";
 import {
 	boundEntityProps,
+	BRIEF_ENTITY_PROPS,
+	entityIdentityMatchesFilter,
+	entityRefMatchesEntity,
+	entityRefsMatchFilter,
 	FULL_ENTITY_PROPS,
-	normalizeEntityKey,
-	normalizeEntityType,
 } from "./entities";
 import { optionalText } from "./input";
 import { renderUntrusted } from "./untrusted";
@@ -102,8 +106,11 @@ interface RecallRecord extends RecallEntry {
 }
 
 const RECALL_KINDS: readonly RecallKind[] = [...FACT_KINDS, "entity", "decision", "hint"];
-const INACTIVE_STATUSES: Record<string, true> = { superseded: true, retired: true };
 const SUMMARY_LIMIT = 200;
+
+export function isRecallInactive(status: FactStatus | undefined): boolean {
+	return status === "superseded" || status === "retired";
+}
 
 function parseValueList<T extends string>(
 	value: unknown,
@@ -206,7 +213,7 @@ export function parseRecallQuery(input: Record<string, unknown>): RecallQuery {
 	};
 }
 
-function evidenceLabel(item: Evidence): string {
+export function evidenceLabel(item: Evidence): string {
 	if (item.kind === "command") {
 		const command = item.value.startsWith("cmd:")
 			? item.value.slice("cmd:".length)
@@ -231,6 +238,31 @@ interface FactRecordContext {
 	fallbackAttemptAt?: number;
 	fallbackCreatedAt: number;
 	fallbackIntentId?: string;
+	statusOverride?: FactStatus;
+}
+
+function coveringAttemptIndex(branch: Branch): number {
+	if (!isVerified(branch)) return -1;
+	for (let index = branch.attempts.length - 1; index >= 0; index -= 1) {
+		if (branch.attempts[index]?.outcome === "covered") return index;
+	}
+	return -1;
+}
+
+function verifiedFactStatus(
+	fact: Fact,
+	verifiedEvidence: readonly Evidence[] | undefined,
+): FactStatus | undefined {
+	if (verifiedEvidence === undefined) return undefined;
+	const stored = fact.status ?? "observed";
+	if (isRecallInactive(stored)) return undefined;
+	if (fact.evidence.length === 0) return undefined;
+	const verified = fact.evidence.every(item =>
+		verifiedEvidence.some(
+			candidate => candidate.kind === item.kind && candidate.value === item.value,
+		),
+	);
+	return verified ? "verified" : undefined;
 }
 
 function factRecord(fact: Fact, fallbackId: string, context: FactRecordContext): RecallRecord {
@@ -246,7 +278,7 @@ function factRecord(fact: Fact, fallbackId: string, context: FactRecordContext):
 	return {
 		id: fact.id ?? fallbackId,
 		kind: fact.kind ?? "fact",
-		status: fact.status ?? "observed",
+		status: context.statusOverride ?? fact.status ?? "observed",
 		...(keyId === undefined ? {} : { keyId }),
 		entityRefs: fact.entityRefs === undefined ? [] : [...fact.entityRefs],
 		tags: fact.tags === undefined ? [] : [...fact.tags],
@@ -328,12 +360,15 @@ function collectRecords(state: AriadneState): RecallRecord[] {
 	}
 	for (const branch of Object.values(state.branches)) {
 		const normalized = normalizeBranchFacts(branch);
+		const covering = coveringAttemptIndex(normalized);
 		normalized.attempts.forEach((attempt, attemptPosition) => {
 			const attemptAt = attempt.at;
+			const verifiedEvidence = covering === attemptPosition ? normalized.evidence : undefined;
 			attempt.facts.forEach((fact, factPosition) => {
 				const branchId = fact.provenance?.branchId ?? normalized.id;
 				const createdAt = fact.provenance?.attemptAt ?? attemptAt;
 				const intentId = state.branches[branchId]?.intentId ?? normalized.intentId;
+				const statusOverride = verifiedFactStatus(fact, verifiedEvidence);
 				add(
 					factRecord(fact, legacyFactId(normalized.id, attemptPosition, factPosition), {
 						fallbackBranchId: normalized.id,
@@ -341,6 +376,7 @@ function collectRecords(state: AriadneState): RecallRecord[] {
 						fallbackAttemptAt: attemptAt,
 						fallbackCreatedAt: createdAt,
 						...(intentId === undefined ? {} : { fallbackIntentId: intentId }),
+						...(statusOverride === undefined ? {} : { statusOverride }),
 					}),
 				);
 			});
@@ -407,37 +443,137 @@ export function recallEntryIds(state: AriadneState): Set<string> {
 	return new Set(collectRecords(state).map(record => record.id));
 }
 
-function entityRefParts(value: string): { type: string; key?: string } {
-	const trimmed = value.trim();
-	const colon = trimmed.indexOf(":");
-	if (colon === -1) return { type: normalizeEntityType(trimmed) };
-	return {
-		type: normalizeEntityType(trimmed.slice(0, colon)),
-		key: normalizeEntityKey(trimmed.slice(colon + 1)),
-	};
+export const PRIOR_RECALL_CAP = 8;
+export const PRIOR_ENTITY_CAP = 6;
+
+export interface PriorRecallEntry {
+	id: string;
+	kind: FactKind;
+	status: FactStatus;
+	text: string;
+	evidence: string[];
+	branchId: string;
+	attemptAt: number;
 }
 
-function matchesEntity(refs: readonly string[], filter: string): boolean {
-	if (matchExactEntityRef(refs, filter)) return true;
-	const wanted = entityRefParts(filter);
-	return refs.some(ref => {
-		const candidate = entityRefParts(ref);
-		if (candidate.type !== wanted.type) return false;
-		return wanted.key === undefined || candidate.key === wanted.key;
+export interface PriorRecallEntitySummary {
+	identity: string;
+	type: string;
+	key: string;
+	props: EntityProps;
+}
+
+export interface PriorRecallProjection {
+	entries: PriorRecallEntry[];
+	entities: PriorRecallEntitySummary[];
+}
+
+function inactiveRecallIds(lifecycle: readonly LifecycleChange[] | undefined): Set<string> {
+	const latest = new Map<string, LifecycleChange>();
+	for (const change of lifecycle ?? []) latest.set(change.id, change);
+	const inactive = new Set<string>();
+	for (const [id, change] of latest) {
+		if (isRecallInactive(change.status)) inactive.add(id);
+	}
+	return inactive;
+}
+
+export function projectPriorRecall(
+	prior: readonly Branch[],
+	entities: readonly Entity[],
+	lifecycle: readonly LifecycleChange[] | undefined,
+): PriorRecallProjection {
+	const records: RecallRecord[] = [];
+	const branchIds: string[] = [];
+	const attemptAts: number[] = [];
+	for (const branch of prior) {
+		const normalized = normalizeBranchFacts(branch);
+		const covering = coveringAttemptIndex(normalized);
+		normalized.attempts.forEach((attempt, attemptPosition) => {
+			const verifiedEvidence = covering === attemptPosition ? normalized.evidence : undefined;
+			attempt.facts.forEach((fact, factPosition) => {
+				const createdAt = fact.provenance?.attemptAt ?? attempt.at;
+				const intentId = fact.provenance?.intentId ?? normalized.intentId;
+				const statusOverride = verifiedFactStatus(fact, verifiedEvidence);
+				records.push(
+					factRecord(fact, legacyFactId(normalized.id, attemptPosition, factPosition), {
+						fallbackBranchId: normalized.id,
+						covers: normalized.covers,
+						fallbackAttemptAt: attempt.at,
+						fallbackCreatedAt: createdAt,
+						...(intentId === undefined ? {} : { fallbackIntentId: intentId }),
+						...(statusOverride === undefined ? {} : { statusOverride }),
+					}),
+				);
+				branchIds.push(branch.id);
+				attemptAts.push(fact.provenance?.attemptAt ?? attempt.at);
+			});
+		});
+	}
+	const active = applyLifecycle(records, lifecycle ?? []);
+	const entries: PriorRecallEntry[] = [];
+	const refs = new Set<string>();
+	active.forEach((record, index) => {
+		if (isRecallInactive(record.status)) return;
+		for (const ref of record.entityRefs) {
+			const trimmed = ref.trim();
+			if (trimmed !== "") refs.add(trimmed);
+		}
+		if (
+			record.kind !== "negative" &&
+			record.status !== "observed" &&
+			record.status !== "verified"
+		) {
+			return;
+		}
+		entries.push({
+			id: record.id,
+			kind: record.kind as FactKind,
+			status: record.status,
+			text: record.text,
+			evidence: record.evidence,
+			branchId: branchIds[index] ?? "",
+			attemptAt: attemptAts[index] ?? 0,
+		});
 	});
-}
-
-function matchExactEntityRef(refs: readonly string[], filter: string): boolean {
-	if (filter.includes(":")) return refs.includes(filter);
-	return refs.some(ref => ref === filter || ref.startsWith(`${filter}:`));
-}
-
-function matchesEntityIdentity(identity: string, filter: string): boolean {
-	const colon = filter.indexOf(":");
-	if (colon === -1) return identity.startsWith(`${normalizeEntityType(filter)}:`);
-	const type = normalizeEntityType(filter.slice(0, colon));
-	const key = normalizeEntityKey(filter.slice(colon + 1));
-	return identity === `${type}:${key}`;
+	const byNewest = (left: PriorRecallEntry, right: PriorRecallEntry): number =>
+		right.attemptAt - left.attemptAt ||
+		(left.id < right.id ? -1 : left.id > right.id ? 1 : 0) ||
+		left.branchId.localeCompare(right.branchId);
+	const negatives = entries.filter(entry => entry.kind === "negative").sort(byNewest);
+	const observed = entries.filter(entry => entry.kind !== "negative").sort(byNewest);
+	const inactive = inactiveRecallIds(lifecycle);
+	const priorBranchIds = new Set(prior.map(branch => branch.id));
+	const summaries: PriorRecallEntitySummary[] = [];
+	const matched = entities
+		.filter(entity => {
+			if (inactive.has(entity.id)) return false;
+			if (entity.provenance.branchId !== undefined && priorBranchIds.has(entity.provenance.branchId)) {
+				return true;
+			}
+			for (const ref of refs) {
+				if (entityRefMatchesEntity(ref, entity)) return true;
+			}
+			return false;
+		})
+		.sort((left, right) => {
+			const byTime = right.provenance.at - left.provenance.at;
+			if (byTime !== 0) return byTime;
+			return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+		});
+	for (const entity of matched.slice(0, PRIOR_ENTITY_CAP)) {
+		const record = entityRecord(entity);
+		summaries.push({
+			identity: record.identity ?? entity.identity,
+			type: record.type ?? entity.type,
+			key: record.key ?? entity.key,
+			props: boundEntityProps(record.props ?? entity.props, BRIEF_ENTITY_PROPS),
+		});
+	}
+	return {
+		entries: [...negatives, ...observed].slice(0, PRIOR_RECALL_CAP),
+		entities: summaries,
+	};
 }
 
 function shapeEntry(record: RecallRecord, detail: RecallDetail): RecallEntry {
@@ -485,7 +621,7 @@ export function recallSnapshot(
 	return {
 		counts: countRecords(records),
 		entries: records
-			.filter(record => options.includeInactive === true || INACTIVE_STATUSES[record.status] !== true)
+			.filter(record => options.includeInactive === true || !isRecallInactive(record.status))
 			.sort(newestFirst)
 			.map(record => shapeEntry(record, detail)),
 	};
@@ -500,15 +636,15 @@ export function queryRecall(state: AriadneState, query: RecallQuery): RecallResu
 			if (kinds !== undefined && kinds.length > 0 && !kinds.includes(record.kind)) return false;
 			if (hasStatusFilter) {
 				if (statuses === undefined || !statuses.includes(record.status)) return false;
-			} else if (!query.includeInactive && INACTIVE_STATUSES[record.status] === true) {
+			} else if (!query.includeInactive && isRecallInactive(record.status)) {
 				return false;
 			}
 			if (query.key !== undefined && record.keyId !== query.key) return false;
 			if (query.entity !== undefined) {
 				const matches =
 					record.kind === "entity" && record.identity !== undefined
-						? matchesEntityIdentity(record.identity, query.entity)
-						: matchesEntity(record.entityRefs, query.entity);
+						? entityIdentityMatchesFilter(record.identity, query.entity)
+						: entityRefsMatchFilter(record.entityRefs, query.entity);
 				if (!matches) return false;
 			}
 			if (query.branch !== undefined && record.provenance.branchId !== query.branch) return false;
@@ -558,7 +694,6 @@ export function renderRecall(result: RecallResult, detail: RecallDetail): string
 	for (const entry of result.entries) {
 		const inline = [entry.id, entry.kind, entry.status];
 		if (entry.keyId !== undefined) inline.push(`key=${entry.keyId}`);
-		if (entry.identity !== undefined) inline.push(`entity=${entry.identity}`);
 		inline.push(`author=${entry.provenance.author}`);
 		if (entry.provenance.branchId !== undefined) inline.push(`branch=${entry.provenance.branchId}`);
 		if (entry.provenance.intentId !== undefined) inline.push(`intent=${entry.provenance.intentId}`);
