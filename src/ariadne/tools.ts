@@ -15,7 +15,7 @@ import type { AriadneHost, ToolCallContext, ToolResult } from "./host";
 import { verifyEvidence } from "./evidence";
 import { attentionLines, scanFindings } from "./findings";
 import { optionalText, requiredText } from "./input";
-import { reportIntake, verifyIntake } from "./intake";
+import { recordIntake, reportIntake, verifyIntake } from "./intake";
 import { appendLesson, lessonsPathFor } from "./lessons";
 import type { ModelReuseNoticer } from "./models";
 import {
@@ -1948,6 +1948,32 @@ export function registerTools(
 			const query = parseRecallQuery(params);
 			const result = queryRecall(state, query);
 			return text(renderRecall(result, query.detail), { ...result });
+		},
+		async record(params, call) {
+			requireDirector(call);
+			const state = campaign.state();
+			requireMode(state);
+			const result = recordIntake(
+				{
+					items: params["items"],
+					supersede: params["supersede"],
+					retire: params["retire"],
+				},
+				{
+					state,
+					now: host.now(),
+					newId: () => host.newId(),
+					append: event => campaign.append(event),
+				},
+			);
+			const content = [
+				`Recorded: created=${result.created.length}`,
+				`entities created=${result.createdEntities.length} merged=${result.mergedEntities.length}`,
+				`conflicts=${result.conflicts.length}`,
+				`superseded=${result.superseded.length}`,
+				`retired=${result.retired.length}.`,
+			].join(" · ");
+			return text(content, { ...result });
 		},
 		async cancel(params, call) {
 			requireDirector(call);

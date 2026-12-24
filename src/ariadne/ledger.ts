@@ -103,11 +103,26 @@ export type FactKind = (typeof FACT_KINDS)[number];
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type EntityProps = { [key: string]: JsonValue };
 
-/** Worker provenance for a reported Entity; at is the report time. */
+export type EntryAuthor = "worker" | "director";
+
+export type LifecycleStatus = "superseded" | "retired";
+
+/** A Director lifecycle transition stored in the top-level status overlay. */
+export interface LifecycleChange {
+	id: string;
+	status: LifecycleStatus;
+	at: number;
+	author: "director";
+	byId?: string;
+	reason?: string;
+}
+
+/** Provenance for a reported or Director-recorded Entity; at is the record time. */
 export interface EntityProvenance {
-	author: "worker";
-	branchId: string;
-	attemptAt: number;
+	author: EntryAuthor;
+	branchId?: string;
+	attemptAt?: number;
+	intentId?: string;
 	at: number;
 }
 
@@ -124,8 +139,11 @@ export interface Entity {
 
 /** The recorded activity a Fact was produced by; a Fact without it is context, not proof. */
 export interface FactProvenance {
-	branchId: string;
-	attemptAt: number;
+	author?: EntryAuthor;
+	branchId?: string;
+	attemptAt?: number;
+	intentId?: string;
+	at?: number;
 }
 
 export interface Fact {
@@ -385,6 +403,10 @@ export interface AriadneState {
 	intents: Record<string, Intent>;
 	observations: ObservedItem[];
 	entities: Entity[];
+	/** Director-recorded top-level facts, negative results, and observed deltas. */
+	facts: Fact[];
+	/** Top-level status overlay for superseded and retired entries. */
+	lifecycle: LifecycleChange[];
 	hints: Hint[];
 	steers: Steer[];
 	notes: Note[];
@@ -443,6 +465,13 @@ export interface ObservationEventInput {
 export interface EntityEventInput {
 	type: "entity";
 	entities: Entity[];
+}
+
+export interface RecordEventInput {
+	type: "record";
+	facts: Fact[];
+	entities: Entity[];
+	lifecycle: LifecycleChange[];
 }
 
 export interface VerifyEventInput {
@@ -518,6 +547,7 @@ export type AriadneEventInput =
 	| AttemptEventInput
 	| ObservationEventInput
 	| EntityEventInput
+	| RecordEventInput
 	| VerifyEventInput
 	| HintEventInput
 	| SteerEventInput
@@ -538,6 +568,7 @@ export type AriadneEvent =
 	| (AttemptEventInput & EventEnvelope)
 	| (ObservationEventInput & EventEnvelope)
 	| (EntityEventInput & EventEnvelope)
+	| (RecordEventInput & EventEnvelope)
 	| (VerifyEventInput & EventEnvelope)
 	| (HintEventInput & EventEnvelope)
 	| (SteerEventInput & EventEnvelope)
@@ -582,6 +613,8 @@ export function initialState(input: InitialStateInput): AriadneState {
 		intents: {},
 		observations: [],
 		entities: [],
+		facts: [],
+		lifecycle: [],
 		hints: [],
 		steers: [],
 		notes: [],
@@ -769,6 +802,22 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 			return { ...next, observations: upsertObservations(event.observations) };
 		case "entity":
 			return { ...next, entities: upsertEntities(event.entities) };
+		case "record": {
+			let recorded = state.facts;
+			for (const fact of event.facts) {
+				const index = recorded.findIndex(existing => existing.id === fact.id);
+				recorded =
+					index === -1
+						? [...recorded, fact]
+						: recorded.map((existing, position) => (position === index ? fact : existing));
+			}
+			return {
+				...next,
+				facts: recorded,
+				entities: upsertEntities(event.entities),
+				lifecycle: [...state.lifecycle, ...event.lifecycle],
+			};
+		}
 		case "intent":
 			return { ...next, intents: upsertIntent(event.intent) };
 		case "claim":
@@ -898,6 +947,7 @@ const EVENT_TYPES: Record<string, true> = {
 	attempt: true,
 	observation: true,
 	entity: true,
+	record: true,
 	verify: true,
 	hint: true,
 	steer: true,
@@ -1014,16 +1064,89 @@ function isEntityRecord(value: unknown): boolean {
 	const props = objectRecord(entity["props"]);
 	if (props === undefined) return false;
 	const provenance = objectRecord(entity["provenance"]);
+	if (provenance === undefined || typeof provenance["at"] !== "number") return false;
+	const author = provenance["author"];
+	if (author !== "worker" && author !== "director") return false;
+	if (provenance["branchId"] !== undefined && typeof provenance["branchId"] !== "string") return false;
+	if (provenance["attemptAt"] !== undefined && typeof provenance["attemptAt"] !== "number") return false;
+	if (provenance["intentId"] !== undefined && typeof provenance["intentId"] !== "string") return false;
+	return entity["evidence"] === undefined || Array.isArray(entity["evidence"]);
+}
+
+function isFactProvenanceRecord(value: unknown): boolean {
+	const provenance = objectRecord(value);
+	if (provenance === undefined) return false;
 	if (
-		provenance === undefined ||
-		provenance["author"] !== "worker" ||
-		typeof provenance["branchId"] !== "string" ||
-		typeof provenance["attemptAt"] !== "number" ||
-		typeof provenance["at"] !== "number"
+		provenance["author"] !== undefined &&
+		provenance["author"] !== "worker" &&
+		provenance["author"] !== "director"
 	) {
 		return false;
 	}
-	return entity["evidence"] === undefined || Array.isArray(entity["evidence"]);
+	if (provenance["branchId"] !== undefined && typeof provenance["branchId"] !== "string") return false;
+	if (provenance["attemptAt"] !== undefined && typeof provenance["attemptAt"] !== "number") return false;
+	if (provenance["intentId"] !== undefined && typeof provenance["intentId"] !== "string") return false;
+	if (provenance["at"] !== undefined && typeof provenance["at"] !== "number") return false;
+	return true;
+}
+
+function isFactRecord(value: unknown): boolean {
+	const fact = objectRecord(value);
+	if (fact === undefined) return false;
+	if (
+		typeof fact["id"] !== "string" ||
+		fact["id"] === "" ||
+		typeof fact["text"] !== "string" ||
+		!Array.isArray(fact["evidence"])
+	) {
+		return false;
+	}
+	if (fact["status"] !== undefined && typeof fact["status"] !== "string") return false;
+	if (fact["kind"] !== undefined && typeof fact["kind"] !== "string") return false;
+	if (fact["keyId"] !== undefined && (typeof fact["keyId"] !== "string" || fact["keyId"] === "")) {
+		return false;
+	}
+	if (
+		fact["entityRefs"] !== undefined &&
+		(!Array.isArray(fact["entityRefs"]) ||
+			!fact["entityRefs"].every(item => typeof item === "string"))
+	) {
+		return false;
+	}
+	if (
+		fact["tags"] !== undefined &&
+		(!Array.isArray(fact["tags"]) || !fact["tags"].every(item => typeof item === "string"))
+	) {
+		return false;
+	}
+	if (fact["provenance"] !== undefined && !isFactProvenanceRecord(fact["provenance"])) return false;
+	return true;
+}
+
+function isLifecycleRecord(value: unknown): boolean {
+	const change = objectRecord(value);
+	if (change === undefined) return false;
+	if (
+		typeof change["id"] !== "string" ||
+		change["id"] === "" ||
+		typeof change["at"] !== "number" ||
+		change["author"] !== "director"
+	) {
+		return false;
+	}
+	if (change["byId"] !== undefined && (typeof change["byId"] !== "string" || change["byId"] === "")) {
+		return false;
+	}
+	if (change["reason"] !== undefined && typeof change["reason"] !== "string") return false;
+	if (change["status"] === "retired") {
+		return typeof change["reason"] === "string" && change["reason"].trim() !== "";
+	}
+	if (change["status"] === "superseded") {
+		const byId = typeof change["byId"] === "string" && change["byId"] !== "";
+		const reason = typeof change["reason"] === "string" && change["reason"].trim() !== "";
+		return byId || reason;
+	}
+	return false;
 }
 
 function isResumeRecord(value: unknown): boolean {
@@ -1150,6 +1273,21 @@ function isEvent(value: unknown): value is AriadneEvent {
 		if (!Array.isArray(items) || items.length === 0) return false;
 		for (const item of items) {
 			if (!isEntityRecord(item)) return false;
+		}
+	}
+	if (type === "record") {
+		const facts = record["facts"];
+		const entities = record["entities"];
+		const lifecycle = record["lifecycle"];
+		if (!Array.isArray(facts) || !Array.isArray(entities) || !Array.isArray(lifecycle)) return false;
+		for (const item of facts) {
+			if (!isFactRecord(item)) return false;
+		}
+		for (const item of entities) {
+			if (!isEntityRecord(item)) return false;
+		}
+		for (const item of lifecycle) {
+			if (!isLifecycleRecord(item)) return false;
 		}
 	}
 	if (type === "checkpoint" && !isCheckpointRecord(record["checkpoint"])) return false;

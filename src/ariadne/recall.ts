@@ -11,6 +11,7 @@ import {
 	type Fact,
 	type FactKind,
 	type FactStatus,
+	type LifecycleChange,
 } from "./ledger";
 import {
 	boundEntityProps,
@@ -33,6 +34,13 @@ export interface RecallProvenance {
 	intentId?: string;
 }
 
+export interface RecallLifecycle {
+	author: "director";
+	at: number;
+	byId?: string;
+	reason?: string;
+}
+
 export interface RecallEntry {
 	id: string;
 	kind: RecallKind;
@@ -44,6 +52,7 @@ export interface RecallEntry {
 	evidence: string[];
 	provenance: RecallProvenance;
 	createdAt: number;
+	lifecycle?: RecallLifecycle;
 	/** Entity identity fields; props are present only in full detail. */
 	type?: string;
 	key?: string;
@@ -206,16 +215,22 @@ function summarizeText(text: string): string {
 }
 
 interface FactRecordContext {
-	branchId: string;
+	fallbackBranchId?: string;
 	covers: string;
-	createdAt: number;
-	attemptAt: number;
-	intentId?: string;
+	fallbackAttemptAt?: number;
+	fallbackCreatedAt: number;
+	fallbackIntentId?: string;
 }
 
 function factRecord(fact: Fact, fallbackId: string, context: FactRecordContext): RecallRecord {
-	const { branchId, covers, createdAt, attemptAt, intentId } = context;
-	const rawKeyId = fact.keyId !== undefined && fact.keyId !== "" ? fact.keyId : covers;
+	const provenance = fact.provenance;
+	const author = provenance?.author ?? "worker";
+	const isWorker = author === "worker";
+	const branchId = provenance?.branchId ?? (isWorker ? context.fallbackBranchId : undefined);
+	const attemptAt = provenance?.attemptAt ?? (isWorker ? context.fallbackAttemptAt : undefined);
+	const createdAt = provenance?.at ?? attemptAt ?? context.fallbackCreatedAt;
+	const intentId = provenance?.intentId ?? (isWorker ? context.fallbackIntentId : undefined);
+	const rawKeyId = fact.keyId !== undefined && fact.keyId !== "" ? fact.keyId : context.covers;
 	const keyId = rawKeyId === "" ? undefined : rawKeyId;
 	return {
 		id: fact.id ?? fallbackId,
@@ -227,10 +242,10 @@ function factRecord(fact: Fact, fallbackId: string, context: FactRecordContext):
 		text: fact.text,
 		evidence: fact.evidence.map(evidenceLabel),
 		provenance: {
-			author: "worker",
+			author,
 			at: createdAt,
-			branchId,
-			attemptAt,
+			...(branchId === undefined ? {} : { branchId }),
+			...(attemptAt === undefined ? {} : { attemptAt }),
 			...(intentId === undefined ? {} : { intentId }),
 		},
 		createdAt,
@@ -240,6 +255,7 @@ function factRecord(fact: Fact, fallbackId: string, context: FactRecordContext):
 
 function entityRecord(entity: Entity): RecallRecord {
 	const evidence = entity.evidence ?? [];
+	const provenance = entity.provenance;
 	return {
 		id: entity.id,
 		kind: "entity",
@@ -249,12 +265,13 @@ function entityRecord(entity: Entity): RecallRecord {
 		text: entity.identity,
 		evidence: evidence.map(evidenceLabel),
 		provenance: {
-			author: entity.provenance.author,
-			at: entity.provenance.at,
-			branchId: entity.provenance.branchId,
-			attemptAt: entity.provenance.attemptAt,
+			author: provenance.author,
+			at: provenance.at,
+			...(provenance.branchId === undefined ? {} : { branchId: provenance.branchId }),
+			...(provenance.attemptAt === undefined ? {} : { attemptAt: provenance.attemptAt }),
+			...(provenance.intentId === undefined ? {} : { intentId: provenance.intentId }),
 		},
-		createdAt: entity.provenance.at,
+		createdAt: provenance.at,
 		type: entity.type,
 		key: entity.key,
 		identity: entity.identity,
@@ -263,12 +280,41 @@ function entityRecord(entity: Entity): RecallRecord {
 	};
 }
 
+function applyLifecycle(records: RecallRecord[], lifecycle: readonly LifecycleChange[]): RecallRecord[] {
+	if (lifecycle.length === 0) return records;
+	const latest = new Map<string, LifecycleChange>();
+	for (const change of lifecycle) latest.set(change.id, change);
+	return records.map(record => {
+		const change = latest.get(record.id);
+		if (change === undefined) return record;
+		return {
+			...record,
+			status: change.status,
+			lifecycle: {
+				author: change.author,
+				at: change.at,
+				...(change.byId === undefined ? {} : { byId: change.byId }),
+				...(change.reason === undefined ? {} : { reason: change.reason }),
+			},
+		};
+	});
+}
+
 function collectRecords(state: AriadneState): RecallRecord[] {
 	const records = new Map<string, RecallRecord>();
 	const add = (record: RecallRecord): void => {
 		if (!records.has(record.id)) records.set(record.id, record);
 	};
 	for (const entity of state.entities) add(entityRecord(entity));
+	for (const fact of state.facts) {
+		const at = fact.provenance?.at ?? state.createdAt;
+		add(
+			factRecord(fact, fact.id ?? "", {
+				covers: "",
+				fallbackCreatedAt: at,
+			}),
+		);
+	}
 	for (const branch of Object.values(state.branches)) {
 		const normalized = normalizeBranchFacts(branch);
 		normalized.attempts.forEach((attempt, attemptPosition) => {
@@ -279,11 +325,11 @@ function collectRecords(state: AriadneState): RecallRecord[] {
 				const intentId = state.branches[branchId]?.intentId ?? normalized.intentId;
 				add(
 					factRecord(fact, legacyFactId(normalized.id, attemptPosition, factPosition), {
-						branchId: normalized.id,
+						fallbackBranchId: normalized.id,
 						covers: normalized.covers,
-						createdAt,
-						attemptAt: createdAt,
-						...(intentId === undefined ? {} : { intentId }),
+						fallbackAttemptAt: attemptAt,
+						fallbackCreatedAt: createdAt,
+						...(intentId === undefined ? {} : { fallbackIntentId: intentId }),
 					}),
 				);
 			});
@@ -297,11 +343,11 @@ function collectRecords(state: AriadneState): RecallRecord[] {
 				const intentId = state.branches[branchId]?.intentId ?? normalized.intentId;
 				add(
 					factRecord(fact, legacyFactId(normalized.id, normalized.attempts.length, factPosition), {
-						branchId: normalized.id,
+						fallbackBranchId: normalized.id,
 						covers: normalized.covers,
-						createdAt,
-						attemptAt: checkpointAt,
-						...(intentId === undefined ? {} : { intentId }),
+						fallbackAttemptAt: checkpointAt,
+						fallbackCreatedAt: createdAt,
+						...(intentId === undefined ? {} : { fallbackIntentId: intentId }),
 					}),
 				);
 			});
@@ -343,7 +389,11 @@ function collectRecords(state: AriadneState): RecallRecord[] {
 			evidenceDetails: [],
 		});
 	}
-	return [...records.values()];
+	return applyLifecycle([...records.values()], state.lifecycle);
+}
+
+export function recallEntryIds(state: AriadneState): Set<string> {
+	return new Set(collectRecords(state).map(record => record.id));
 }
 
 function entityRefParts(value: string): { type: string; key?: string } {
@@ -487,6 +537,7 @@ export function renderRecall(result: RecallResult, detail: RecallDetail): string
 				...(entry.evidenceDetails === undefined
 					? {}
 					: { evidenceDetails: entry.evidenceDetails }),
+				...(entry.lifecycle === undefined ? {} : { lifecycle: entry.lifecycle }),
 			}),
 		);
 	}

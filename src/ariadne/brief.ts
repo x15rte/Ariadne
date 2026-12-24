@@ -477,7 +477,9 @@ function priorEntitySummaries(
 	const summaries: PriorEntitySummary[] = [];
 	const matched = entities
 		.filter(entity => {
-			if (branchIds.has(entity.provenance.branchId)) return true;
+			if (entity.provenance.branchId !== undefined && branchIds.has(entity.provenance.branchId)) {
+				return true;
+			}
 			for (const ref of refs) {
 				if (entityRefMatchesEntity(ref, entity)) return true;
 			}

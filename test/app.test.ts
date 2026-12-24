@@ -23,6 +23,7 @@ const TOOL_NAMES = [
 	"board",
 	"retro",
 	"recall",
+	"record",
 	"seal",
 	"attach",
 	"adopt",

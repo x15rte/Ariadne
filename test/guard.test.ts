@@ -66,6 +66,7 @@ describe("observer autonomy", () => {
 			"attach",
 			"adopt",
 			"record_decision",
+			"record",
 			"task",
 		]) {
 			expect(decide({ autonomy: "observer", toolName }).outcome).toEqual({

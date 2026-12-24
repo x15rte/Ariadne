@@ -212,6 +212,7 @@ describe("guard invariants", () => {
 			"correct",
 			"resume",
 			"record_decision",
+			"record",
 			"task",
 		]) {
 			const decision = await call(host, toolName);

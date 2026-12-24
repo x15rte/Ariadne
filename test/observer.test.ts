@@ -121,6 +121,7 @@ describe("observer autonomy", () => {
 			"correct",
 			"resume",
 			"record_decision",
+			"record",
 		]) {
 			const decision = await host.fire("tool_call", { agent: MAIN, toolName, input: {} });
 			expect(decision?.block).toBe(true);
@@ -149,7 +150,7 @@ describe("observer autonomy", () => {
 		expect(content).toContain("mid-Campaign switch");
 		expect(content).toContain("report, verify, hint, board, retro, recall, seal");
 		expect(content).toContain(
-			"contract, add_intents, open_branch_for_intent, open_branch, open_wave, attach, adopt, cancel, correct, resume, record_decision",
+			"contract, add_intents, open_branch_for_intent, open_branch, open_wave, attach, adopt, cancel, correct, resume, record_decision, record",
 		);
 		expect(content).toContain(
 			"chair and autopilot differ only in whether a Contract change waits for confirmation",

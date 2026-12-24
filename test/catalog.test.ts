@@ -33,6 +33,7 @@ const TOOL_ORDER: readonly AriadneToolName[] = [
 	"board",
 	"retro",
 	"recall",
+	"record",
 	"attach",
 	"adopt",
 	"cancel",
@@ -55,6 +56,7 @@ const OBSERVER_BLOCKED: readonly AriadneToolName[] = [
 	"attach",
 	"adopt",
 	"record_decision",
+	"record",
 ];
 
 const OBSERVER_ALLOWED: readonly AriadneToolName[] = [
@@ -105,6 +107,10 @@ const DIRECTOR_HELP_LINES: readonly (readonly [AriadneToolName, string])[] = [
 		"Read-only normalized recall over Facts, Negative results, Observed deltas, Entities, Decisions, and Hints across the Campaign.",
 	],
 	[
+		"record",
+		"Director-only record tool for Facts, Negative results, Observed deltas, and Entities, plus supersede and retire lifecycle transitions.",
+	],
+	[
 		"attach",
 		"Bind a revived idle or parked agent to its live Branch, refresh the claim, and set it running.",
 	],
@@ -147,14 +153,14 @@ const GUARD_FACTS: GuardFacts = {
 };
 
 describe("Ariadne tool catalog", () => {
-	test("registers exactly nineteen unique tools", () => {
-		expect(ARIADNE_TOOL_NAMES).toHaveLength(19);
-		expect(new Set(ARIADNE_TOOL_NAMES).size).toBe(19);
+	test("registers exactly twenty unique tools", () => {
+		expect(ARIADNE_TOOL_NAMES).toHaveLength(20);
+		expect(new Set(ARIADNE_TOOL_NAMES).size).toBe(20);
 		expect(Object.keys(TOOL_CATALOG).sort()).toEqual([...ARIADNE_TOOL_NAMES].sort());
 	});
 
 	test("keeps the registration order", () => {
-		expect(TOOL_ORDER).toHaveLength(19);
+		expect(TOOL_ORDER).toHaveLength(20);
 		expect([...ARIADNE_TOOL_NAMES]).toEqual([...TOOL_ORDER]);
 	});
 
@@ -304,6 +310,47 @@ describe("Ariadne tool catalog", () => {
 			"limit",
 			"detail",
 		]);
+	});
+
+	test("record is a director-only single-event write tool", () => {
+		const entry = TOOL_CATALOG.record;
+		expect(entry.observerBlocked).toBe(true);
+		expect(entry.workerOnly).toBe(false);
+		expect(entry.defaultInactive).toBe(true);
+		expect(entry.approval).toBe("read");
+		expect(entry.description).toContain("Director-only record tool");
+		expect(entry.description).toContain("cannot edit text or delete entries");
+		expect(entry.description).toContain("verified is rejected");
+		expect(entry.description).toContain("evidence-less entries must declare inferred");
+		expect(entry.description).toContain("status overlay");
+		const parameters = entry.parameters(minimalSchema) as Record<string, unknown>;
+		expect(Object.keys(parameters)).toEqual(["items", "supersede", "retire"]);
+		const items = parameters["items"] as {
+			value?: { value?: { items?: Record<string, unknown> } };
+		};
+		const itemFields = items.value?.value?.items ?? {};
+		for (const field of [
+			"kind",
+			"text",
+			"evidence",
+			"status",
+			"keyId",
+			"entityRefs",
+			"tags",
+			"branchId",
+			"intentId",
+			"entity",
+		]) {
+			expect(itemFields).toHaveProperty(field);
+		}
+		const supersede = parameters["supersede"] as {
+			value?: { value?: { items?: Record<string, unknown> } };
+		};
+		expect(Object.keys(supersede.value?.value?.items ?? {})).toEqual(["id", "byId", "reason"]);
+		const retire = parameters["retire"] as {
+			value?: { value?: { items?: Record<string, unknown> } };
+		};
+		expect(Object.keys(retire.value?.value?.items ?? {})).toEqual(["id", "reason"]);
 	});
 
 	test("record_decision is a director-only narrow note tool", () => {

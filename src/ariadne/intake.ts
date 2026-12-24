@@ -10,12 +10,14 @@ import type {
 	Crosscheck,
 	Entity,
 	EntityProps,
+	EntityProvenance,
 	Evidence,
 	Fact,
 	FactKind,
 	FactProvenance,
 	FactStatus,
 	Intent,
+	LifecycleChange,
 	ObservedItem,
 	ReviewVerdict,
 } from "./ledger";
@@ -30,6 +32,7 @@ import {
 } from "./ledger";
 import {
 	cloneEntityProps,
+	entityRefMatchesEntity,
 	mergeEntityProps,
 	parseEntityFields,
 	sortEntityConflicts,
@@ -38,6 +41,7 @@ import {
 } from "./entities";
 import { parseEvidenceLine } from "./evidence";
 import type { VerifyEvidenceOptions, VerifyEvidenceResult } from "./evidence";
+import { recallEntryIds } from "./recall";
 import { branchLiveness } from "./coverage";
 import { optionalText, requiredText } from "./input";
 import { hasAttemptUsage } from "./usage";
@@ -184,22 +188,23 @@ function parseReportEntities(
 
 interface PlannedEntityResult {
 	entities: Entity[];
+	created: Entity[];
+	merged: Entity[];
 	conflicts: EntityConflict[];
 }
 
-function planReportEntities(
+function planEntities(
 	state: AriadneState,
 	inputs: readonly ParsedEntityInput[],
-	branchId: string,
-	now: number,
+	provenance: EntityProvenance,
 	newId: () => string,
 ): PlannedEntityResult {
 	const working = new Map<string, Entity>();
 	for (const entity of state.entities) working.set(entity.identity, entity);
+	const initial = new Set(working.keys());
 	const order: string[] = [];
 	const latest = new Map<string, Entity>();
 	const conflicts: EntityConflict[] = [];
-	const provenance = { author: "worker" as const, branchId, attemptAt: now, at: now };
 	for (const input of inputs) {
 		const existing = working.get(input.identity);
 		let next: Entity;
@@ -210,7 +215,7 @@ function planReportEntities(
 				key: input.key,
 				identity: input.identity,
 				props: cloneEntityProps(input.props),
-				provenance,
+				provenance: { ...provenance },
 				...(input.evidence.length === 0 ? {} : { evidence: input.evidence }),
 			};
 		} else {
@@ -223,7 +228,7 @@ function planReportEntities(
 				key: existing.key,
 				identity: existing.identity,
 				props: merged.props,
-				provenance,
+				provenance: { ...provenance },
 				...(evidence.length === 0 ? {} : { evidence }),
 			};
 		}
@@ -231,8 +236,13 @@ function planReportEntities(
 		if (!latest.has(next.identity)) order.push(next.identity);
 		latest.set(next.identity, next);
 	}
+	const entities = order
+		.map(identity => latest.get(identity))
+		.filter((entity): entity is Entity => entity !== undefined);
 	return {
-		entities: order.map(identity => latest.get(identity)).filter((entity): entity is Entity => entity !== undefined),
+		entities,
+		created: entities.filter(entity => !initial.has(entity.identity)),
+		merged: entities.filter(entity => initial.has(entity.identity)),
 		conflicts: sortEntityConflicts(conflicts),
 	};
 }
@@ -520,11 +530,10 @@ export function reportIntake(
 		acceptedDraft === undefined
 			? parseReportEntities(request.entities, evidence, "entities")
 			: parseReportEntities(acceptedDraft.entities ?? [], evidence, "draft.entities");
-	const plannedEntities = planReportEntities(
+	const plannedEntities = planEntities(
 		context.state,
 		entityInputs,
-		branch.id,
-		now,
+		{ author: "worker", branchId: branch.id, attemptAt: now, at: now },
 		context.newId,
 	);
 	const factProvenance: FactProvenance = { branchId: branch.id, attemptAt: now };
@@ -756,6 +765,283 @@ export function reportIntake(
 		observations,
 		entities: plannedEntities.entities,
 		conflicts: plannedEntities.conflicts,
+	};
+}
+
+export interface RecordRequest {
+	items?: unknown;
+	supersede?: unknown;
+	retire?: unknown;
+}
+
+export interface RecordContext {
+	state: AriadneState;
+	now: number;
+	newId: () => string;
+	append: (event: AriadneEventInput) => void;
+}
+
+export interface RecordResult {
+	created: Fact[];
+	entities: Entity[];
+	createdEntities: Entity[];
+	mergedEntities: Entity[];
+	conflicts: EntityConflict[];
+	superseded: LifecycleChange[];
+	retired: LifecycleChange[];
+}
+
+interface PendingFact {
+	field: string;
+	kind: FactKind;
+	text: string;
+	status: FactStatus;
+	evidence: Evidence[];
+	keyId?: string;
+	tags?: string[];
+	entityRefs?: string[];
+	branchId?: string;
+	intentId?: string;
+}
+
+export function recordIntake(request: RecordRequest, context: RecordContext): RecordResult {
+	const { state, now, newId } = context;
+	const rawItems = request.items;
+	const rawSupersede = request.supersede;
+	const rawRetire = request.retire;
+	if (rawItems !== undefined && rawItems !== null && !Array.isArray(rawItems)) {
+		throw new AriadneError("INVALID_INPUT", "items must be an array.");
+	}
+	if (rawSupersede !== undefined && rawSupersede !== null && !Array.isArray(rawSupersede)) {
+		throw new AriadneError("INVALID_INPUT", "supersede must be an array.");
+	}
+	if (rawRetire !== undefined && rawRetire !== null && !Array.isArray(rawRetire)) {
+		throw new AriadneError("INVALID_INPUT", "retire must be an array.");
+	}
+	const itemInputs = rawItems ?? [];
+	const supersedeInputs = rawSupersede ?? [];
+	const retireInputs = rawRetire ?? [];
+	if (itemInputs.length === 0 && supersedeInputs.length === 0 && retireInputs.length === 0) {
+		throw new AriadneError("INVALID_INPUT", "Pass at least one item, supersede, or retire.");
+	}
+
+	const entityInputs: ParsedEntityInput[] = [];
+	const pendingFacts: PendingFact[] = [];
+	for (const [index, rawItem] of itemInputs.entries()) {
+		const field = `items[${index}]`;
+		if (typeof rawItem !== "object" || rawItem === null || Array.isArray(rawItem)) {
+			throw new AriadneError("INVALID_INPUT", `${field} must be an object.`);
+		}
+		const item = rawItem as Record<string, unknown>;
+		const kind = requiredText(item["kind"], `${field}.kind`);
+		if (kind === "entity") {
+			const entityValue = item["entity"];
+			const fields = parseEntityFields(entityValue, `${field}.entity`);
+			const entityRecord = entityValue as Record<string, unknown>;
+			const evidence = parseEvidence(entityRecord["evidence"], `${field}.entity.evidence`);
+			entityInputs.push({
+				type: fields.type,
+				key: fields.key,
+				identity: fields.identity,
+				props: fields.props,
+				evidence,
+			});
+			continue;
+		}
+		if (kind !== "fact" && kind !== "negative" && kind !== "delta") {
+			throw new AriadneError(
+				"INVALID_INPUT",
+				`${field}.kind must be fact, negative, delta, or entity.`,
+			);
+		}
+		const text = requiredText(item["text"], `${field}.text`);
+		const evidence = parseEvidence(item["evidence"], `${field}.evidence`);
+		const rawStatus = optionalText(item["status"], `${field}.status`);
+		let status: "observed" | "inferred" | "refuted";
+		if (rawStatus === "verified") {
+			throw new AriadneError(
+				"VERIFIED_REJECTED",
+				`${field}.status cannot be verified; verified comes only from the Cover verify path.`,
+			);
+		}
+		if (rawStatus !== undefined) {
+			if (rawStatus !== "observed" && rawStatus !== "inferred" && rawStatus !== "refuted") {
+				throw new AriadneError(
+					"STATUS_INVALID",
+					`${field}.status must be observed, inferred, or refuted.`,
+				);
+			}
+			status = rawStatus;
+		} else if (evidence.length > 0) {
+			status = "observed";
+		} else {
+			throw new AriadneError(
+				"INFERRED_REQUIRED",
+				`${field} needs evidence or explicit status inferred.`,
+			);
+		}
+		if (evidence.length === 0) {
+			if (status === "refuted") {
+				throw new AriadneError(
+					"REFUTED_REQUIRES_EVIDENCE",
+					`${field} status refuted needs evidence.`,
+				);
+			}
+			if (status === "observed") {
+				throw new AriadneError(
+					"INFERRED_REQUIRED",
+					`${field} has no evidence; declare status inferred instead of observed.`,
+				);
+			}
+		}
+		const keyId = optionalText(item["keyId"], `${field}.keyId`);
+		if (keyId !== undefined) {
+			const known =
+				state.contract?.covers.some(key => key.id === keyId) === true ||
+				state.retiredKeys.includes(keyId);
+			if (!known) throw new AriadneError("UNKNOWN_KEY", `Coverage key ${keyId} is not in the contract.`);
+		}
+		const branchId = optionalText(item["branchId"], `${field}.branchId`);
+		if (branchId !== undefined && state.branches[branchId] === undefined) {
+			throw new AriadneError("UNKNOWN_BRANCH", `Branch ${branchId} does not exist.`);
+		}
+		const intentId = optionalText(item["intentId"], `${field}.intentId`);
+		if (intentId !== undefined && state.intents[intentId] === undefined) {
+			throw new AriadneError("UNKNOWN_INTENT", `Intent ${intentId} does not exist.`);
+		}
+		const tags = parseNormalizedList(item["tags"], `${field}.tags`, true);
+		const entityRefs = parseNormalizedList(item["entityRefs"], `${field}.entityRefs`, false);
+		pendingFacts.push({
+			field,
+			kind,
+			text,
+			status,
+			evidence,
+			...(keyId === undefined ? {} : { keyId }),
+			...(tags === undefined ? {} : { tags }),
+			...(entityRefs === undefined ? {} : { entityRefs }),
+			...(branchId === undefined ? {} : { branchId }),
+			...(intentId === undefined ? {} : { intentId }),
+		});
+	}
+
+	const plannedEntities = planEntities(
+		state,
+		entityInputs,
+		{ author: "director", at: now },
+		newId,
+	);
+	const entitiesForRefs = [...state.entities, ...plannedEntities.created];
+	for (const pending of pendingFacts) {
+		for (const [index, ref] of (pending.entityRefs ?? []).entries()) {
+			if (!entitiesForRefs.some(entity => entityRefMatchesEntity(ref, entity))) {
+				throw new AriadneError(
+					"UNKNOWN_ENTITY",
+					`${pending.field}.entityRefs[${index}] ${ref} does not match an existing or same-call Entity.`,
+				);
+			}
+		}
+	}
+
+	const created: Fact[] = pendingFacts.map(pending => ({
+		id: newId(),
+		text: pending.text,
+		status: pending.status,
+		kind: pending.kind,
+		...(pending.keyId === undefined ? {} : { keyId: pending.keyId }),
+		...(pending.entityRefs === undefined ? {} : { entityRefs: pending.entityRefs }),
+		...(pending.tags === undefined ? {} : { tags: pending.tags }),
+		evidence: pending.evidence,
+		provenance: {
+			author: "director",
+			at: now,
+			...(pending.branchId === undefined ? {} : { branchId: pending.branchId }),
+			...(pending.intentId === undefined ? {} : { intentId: pending.intentId }),
+		},
+	}));
+
+	const knownIds = recallEntryIds(state);
+	for (const fact of created) {
+		if (fact.id !== undefined) knownIds.add(fact.id);
+	}
+	for (const entity of plannedEntities.created) knownIds.add(entity.id);
+
+	const superseded: LifecycleChange[] = [];
+	for (const [index, raw] of supersedeInputs.entries()) {
+		const field = `supersede[${index}]`;
+		if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+			throw new AriadneError("INVALID_INPUT", `${field} must be an object.`);
+		}
+		const entry = raw as Record<string, unknown>;
+		const id = requiredText(entry["id"], `${field}.id`);
+		const byId = optionalText(entry["byId"], `${field}.byId`);
+		const reason = optionalText(entry["reason"], `${field}.reason`);
+		if (byId === undefined && reason === undefined) {
+			throw new AriadneError(
+				"SUPERSEDE_REQUIRES_BY_OR_REASON",
+				`${field} needs at least one of byId or reason.`,
+			);
+		}
+		if (!knownIds.has(id)) {
+			throw new AriadneError("UNKNOWN_ENTRY", `${field}.id ${id} does not match a Recall entry.`);
+		}
+		if (byId !== undefined) {
+			if (byId === id) {
+				throw new AriadneError("SUPERSEDE_SELF", `${field}.byId cannot reference the same entry.`);
+			}
+			if (!knownIds.has(byId)) {
+				throw new AriadneError("UNKNOWN_ENTRY", `${field}.byId ${byId} does not match a Recall entry.`);
+			}
+		}
+		superseded.push({
+			id,
+			status: "superseded",
+			at: now,
+			author: "director",
+			...(byId === undefined ? {} : { byId }),
+			...(reason === undefined ? {} : { reason }),
+		});
+	}
+
+	const retired: LifecycleChange[] = [];
+	for (const [index, raw] of retireInputs.entries()) {
+		const field = `retire[${index}]`;
+		if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+			throw new AriadneError("INVALID_INPUT", `${field} must be an object.`);
+		}
+		const entry = raw as Record<string, unknown>;
+		const id = requiredText(entry["id"], `${field}.id`);
+		const reason = optionalText(entry["reason"], `${field}.reason`);
+		if (reason === undefined) {
+			throw new AriadneError("RETIRE_REASON", `${field}.reason must be non-empty.`);
+		}
+		if (!knownIds.has(id)) {
+			throw new AriadneError("UNKNOWN_ENTRY", `${field}.id ${id} does not match a Recall entry.`);
+		}
+		retired.push({
+			id,
+			status: "retired",
+			at: now,
+			author: "director",
+			reason,
+		});
+	}
+
+	const lifecycle = [...superseded, ...retired];
+	context.append({
+		type: "record",
+		facts: created,
+		entities: plannedEntities.entities,
+		lifecycle,
+	});
+	return {
+		created,
+		entities: plannedEntities.entities,
+		createdEntities: plannedEntities.created,
+		mergedEntities: plannedEntities.merged,
+		conflicts: plannedEntities.conflicts,
+		superseded,
+		retired,
 	};
 }
 

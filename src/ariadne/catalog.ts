@@ -13,6 +13,7 @@ export type AriadneToolName =
 	| "board"
 	| "retro"
 	| "recall"
+	| "record"
 	| "seal"
 	| "attach"
 	| "adopt"
@@ -43,6 +44,7 @@ export const ARIADNE_TOOL_NAMES: readonly AriadneToolName[] = [
 	"board",
 	"retro",
 	"recall",
+	"record",
 	"attach",
 	"adopt",
 	"cancel",
@@ -592,6 +594,114 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 		defaultInactive: true,
 		approval: "read",
 		observerBlocked: false,
+		workerOnly: false,
+	},
+	record: {
+		description:
+			"Director-only record tool for Facts, Negative results, Observed deltas, and Entities, plus supersede and retire lifecycle transitions. It appends one Ledger event and cannot edit text or delete entries; creation accepts observed, inferred, or refuted only, evidence-less entries must declare inferred, refuted needs evidence, verified is rejected, and supersede/retire mark Recall-visible entries through a status overlay without rewriting the original text or evidence. The parameter schema and result details carry the structured fields.",
+		parameters: (schema) =>
+			schema.object({
+				items: schema.describe(
+					schema.optional(
+						schema.array(
+							schema.object({
+								kind: schema.describe(
+									schema.string(),
+									"fact | negative | delta | entity; selects the item shape",
+								),
+								text: schema.describe(
+									schema.optional(schema.string()),
+									"entry text for fact, negative, or delta",
+								),
+								evidence: schema.describe(
+									schema.optional(schema.array(schema.string())),
+									'path:<file>, manifest:<file>, or cmd:<command> => {"expect":{...},"observed":{...}} lines; evidence-bearing entries default observed',
+								),
+								status: schema.describe(
+									schema.optional(schema.string()),
+									"observed | inferred | refuted; evidence-less entries must declare inferred, refuted needs evidence, verified is rejected",
+								),
+								keyId: schema.describe(
+									schema.optional(schema.string()),
+									"Coverage key id from the Contract or its retired keys",
+								),
+								entityRefs: schema.describe(
+									schema.optional(schema.array(schema.string())),
+									"Entity refs as type or type:key; each must resolve to an existing or same-call Entity",
+								),
+								tags: schema.describe(
+									schema.optional(schema.array(schema.string())),
+									"entry tags, normalized lowercase",
+								),
+								branchId: schema.describe(
+									schema.optional(schema.string()),
+									"optional Branch id recorded in provenance",
+								),
+								intentId: schema.describe(
+									schema.optional(schema.string()),
+									"optional Intent id recorded in provenance",
+								),
+								entity: schema.describe(
+									schema.optional(
+										schema.object({
+											type: schema.describe(
+												schema.string(),
+												"Entity type, normalized trimmed lowercase",
+											),
+											key: schema.describe(
+												schema.string(),
+												"Entity key, trimmed with internal whitespace collapsed and case preserved",
+											),
+											props: schema.describe(
+												schema.record === undefined ? schema.object({}) : schema.record(),
+												"non-secret Entity properties; fill-only scalar merge and array union",
+											),
+											evidence: schema.describe(
+												schema.optional(schema.array(schema.string())),
+												"optional path:, manifest:, or cmd: evidence lines",
+											),
+										}),
+									),
+									"for kind entity: {type, key, props, evidence?}",
+								),
+							}),
+						),
+					),
+					"Fact, Negative result, Observed delta, or Entity items; each item requires kind",
+				),
+				supersede: schema.describe(
+					schema.optional(
+						schema.array(
+							schema.object({
+								id: schema.describe(schema.string(), "Recall entry id to mark superseded"),
+								byId: schema.describe(
+									schema.optional(schema.string()),
+									"superseding Recall entry id; at least one of byId or reason is required",
+								),
+								reason: schema.describe(
+									schema.optional(schema.string()),
+									"why the entry is superseded",
+								),
+							}),
+						),
+					),
+					"lifecycle transitions marked superseded without rewriting the entry; at least one of byId or reason per entry",
+				),
+				retire: schema.describe(
+					schema.optional(
+						schema.array(
+							schema.object({
+								id: schema.describe(schema.string(), "Recall entry id to mark retired"),
+								reason: schema.describe(schema.string(), "why the entry is retired"),
+							}),
+						),
+					),
+					"lifecycle transitions marked retired without rewriting the entry; reason is required",
+				),
+			}),
+		defaultInactive: true,
+		approval: "read",
+		observerBlocked: true,
 		workerOnly: false,
 	},
 	attach: {

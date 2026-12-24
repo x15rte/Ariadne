@@ -7,6 +7,7 @@ import type { AriadneConfig } from "../src/ariadne/config";
 import type { AgentIdentity, SessionEntryLike, ToolResult } from "../src/ariadne/host";
 import { EVENT_VERSION, initialState, replayEvents, type AriadneState } from "../src/ariadne/ledger";
 import { parseRecallQuery, queryRecall, type RecallEntry } from "../src/ariadne/recall";
+import type { RecordResult } from "../src/ariadne/intake";
 import { FakeHost } from "./fake-host";
 
 const MAIN: AgentIdentity = { kind: "main", id: "Main", name: "main", depth: 0 };
@@ -1471,5 +1472,659 @@ describe("worker Entity report and recall integration", () => {
 		const recalled = recallDetails(await ok(host, "recall", { entity: "service:API" }, SUB));
 		expect(recalled.total).toBe(1);
 		expect(recalled.entries[0]?.identity).toBe("service:API");
+	});
+});
+
+describe("director record integration", () => {
+	async function setupRecordHost(): Promise<FakeHost> {
+		const host = await makeHost();
+		await host.runCommand("ariadne");
+		await ok(host, "contract", {
+			goal: "Record the campaign",
+			covers: [{ id: "a", description: "Key A", required: true }],
+		});
+		return host;
+	}
+
+	test("is director-only, requires mode, and appends one ledger event per call", async () => {
+		const host = await makeHost();
+		const inactive = await host.runTool("record", {
+			items: [{ kind: "fact", text: "inactive", evidence: ["path:p.txt"] }],
+		});
+		expect(inactive.isError).toBe(true);
+		expect(inactive.content).toContain("MODE_NOT_ACTIVE");
+		expect(host.entries.length).toBe(0);
+
+		await host.runCommand("ariadne");
+		await ok(host, "contract", {
+			goal: "Record the campaign",
+			covers: [{ id: "a", description: "Key A", required: true }],
+		});
+		const entriesBefore = host.entries.length;
+		const branchEntriesBefore = host.branchEntries.length;
+		const worker = await host.runTool(
+			"record",
+			{ items: [{ kind: "fact", text: "worker write", evidence: ["path:p.txt"] }] },
+			SUB,
+		);
+		expect(worker.isError).toBe(true);
+		expect(worker.content).toContain("DIRECTOR_ONLY");
+		expect(host.entries.length).toBe(entriesBefore);
+
+		const recorded = await ok(host, "record", {
+			items: [{ kind: "fact", text: "director fact", evidence: ["path:p.txt"] }],
+		});
+		expect(recorded.content).toBe(
+			"Recorded: created=1 · entities created=0 merged=0 · conflicts=0 · superseded=0 · retired=0.",
+		);
+		expect(host.entries.length).toBe(entriesBefore + 1);
+		expect(host.branchEntries.length).toBe(branchEntriesBefore + 1);
+		const recalled = recallDetails(await ok(host, "recall", {}, SUB));
+		expect(recalled.total).toBe(1);
+		expect(recalled.entries[0]).toMatchObject({
+			kind: "fact",
+			status: "observed",
+			text: "director fact",
+			evidence: ["path:p.txt"],
+			provenance: { author: "director" },
+		});
+		expect(recalled.entries[0]?.provenance.at).toBe(recalled.entries[0]?.createdAt);
+		expect(recalled.entries[0]?.provenance.branchId).toBeUndefined();
+		expect(recalled.entries[0]?.provenance.attemptAt).toBeUndefined();
+	});
+
+	test("enforces creation status and evidence rules without journaling failures", async () => {
+		const host = await setupRecordHost();
+		const reject = async (params: Record<string, unknown>, code: string): Promise<void> => {
+			const before = host.entries.length;
+			const result = await host.runTool("record", params);
+			expect(result.isError).toBe(true);
+			expect(result.content).toContain(code);
+			expect(host.entries.length).toBe(before);
+		};
+		await reject({ items: [{ kind: "fact", text: "no evidence or status" }] }, "INFERRED_REQUIRED");
+		await reject(
+			{ items: [{ kind: "fact", text: "observed without evidence", status: "observed" }] },
+			"INFERRED_REQUIRED",
+		);
+		await reject(
+			{ items: [{ kind: "negative", text: "refuted without evidence", status: "refuted" }] },
+			"REFUTED_REQUIRES_EVIDENCE",
+		);
+		await reject(
+			{ items: [{ kind: "delta", text: "verified", evidence: ["path:p.txt"], status: "verified" }] },
+			"VERIFIED_REJECTED",
+		);
+		await reject(
+			{ items: [{ kind: "delta", text: "verified no evidence", status: "verified" }] },
+			"VERIFIED_REJECTED",
+		);
+		await reject(
+			{ items: [{ kind: "delta", text: "superseded", status: "superseded" }] },
+			"STATUS_INVALID",
+		);
+		await reject({}, "INVALID_INPUT");
+
+		const recorded = await ok(host, "record", {
+			items: [
+				{ kind: "fact", text: "evidence default", evidence: ["path:p.txt"] },
+				{ kind: "negative", text: "inferred no evidence", status: "inferred" },
+				{
+					kind: "delta",
+					text: "refuted with evidence",
+					evidence: ["cmd:false"],
+					status: "refuted",
+				},
+				{
+					kind: "delta",
+					text: "inferred with evidence",
+					evidence: ["path:q.txt"],
+					status: "inferred",
+				},
+				{ kind: "negative", text: "negative default", evidence: ["path:r.txt"] },
+			],
+		});
+		const details = recorded.details as RecordResult;
+		expect(details.created.map(fact => [fact.kind, fact.status])).toEqual([
+			["fact", "observed"],
+			["negative", "inferred"],
+			["delta", "refuted"],
+			["delta", "inferred"],
+			["negative", "observed"],
+		]);
+		expect(details.created.every(fact => fact.id !== undefined && fact.provenance?.author === "director")).toBe(
+			true,
+		);
+		const recalled = recallDetails(await ok(host, "recall", {}));
+		expect(recalled.total).toBe(5);
+		expect(new Set(recalled.entries.map(entry => entry.status))).toEqual(
+			new Set(["observed", "inferred", "refuted"]),
+		);
+	});
+
+	test("validates keys, references, and normalizes recorded fields", async () => {
+		const host = await makeHost();
+		await host.runCommand("ariadne");
+		await ok(host, "contract", {
+			goal: "Record the campaign",
+			covers: [
+				{ id: "a", description: "Key A", required: true },
+				{ id: "b", description: "Key B", required: false },
+			],
+		});
+		await ok(host, "contract", {
+			goal: "Record the campaign",
+			covers: [{ id: "a", description: "Key A", required: true }],
+			revise: true,
+			reason: "archive b",
+		});
+		const opened = await ok(host, "open_branch", {
+			id: "b1",
+			role: "explore",
+			scope: "Probe a",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-b1",
+		});
+		const openedDetails = opened.details as { branch?: { intentId?: string } };
+		const intentId = openedDetails.branch?.intentId ?? "";
+		expect(intentId).not.toBe("");
+
+		const recorded = await ok(host, "record", {
+			items: [
+				{
+					kind: "entity",
+					entity: {
+						type: " Host ",
+						key: " Web   01 ",
+						props: { os: "linux", ports: [80, 443] },
+						evidence: ["path:host.txt"],
+					},
+				},
+				{
+					kind: "fact",
+					text: "web is up",
+					evidence: ["path:web.txt"],
+					keyId: "b",
+					tags: [" Auth ", "auth", "Recon"],
+					entityRefs: [" host:Web   01 ", "host:Web   01"],
+					branchId: "b1",
+					intentId,
+				},
+				{ kind: "delta", text: "web changed", status: "inferred", entityRefs: ["host"] },
+			],
+		});
+		const details = recorded.details as RecordResult;
+		expect(details.createdEntities).toHaveLength(1);
+		expect(details.createdEntities[0]).toMatchObject({
+			type: "host",
+			key: "Web 01",
+			identity: "host:Web 01",
+			props: { os: "linux", ports: [80, 443] },
+			provenance: { author: "director" },
+			evidence: [{ kind: "path", value: "host.txt" }],
+		});
+		expect(details.created).toHaveLength(2);
+		expect(details.created[0]).toMatchObject({
+			text: "web is up",
+			kind: "fact",
+			status: "observed",
+			keyId: "b",
+			tags: ["auth", "recon"],
+			entityRefs: ["host:Web   01"],
+			evidence: [{ kind: "path", value: "web.txt" }],
+			provenance: { author: "director", branchId: "b1", intentId },
+		});
+		expect(details.created[1]).toMatchObject({
+			text: "web changed",
+			kind: "delta",
+			status: "inferred",
+			entityRefs: ["host"],
+			evidence: [],
+		});
+		const recalled = recallDetails(await ok(host, "recall", { detail: "full" }, SUB));
+		const factEntry = recalled.entries.find(entry => entry.id === details.created[0]?.id);
+		expect(factEntry).toMatchObject({
+			keyId: "b",
+			tags: ["auth", "recon"],
+			entityRefs: ["host:Web   01"],
+			provenance: { author: "director", branchId: "b1", intentId },
+			evidenceDetails: [{ kind: "path", value: "web.txt" }],
+		});
+		const existingRef = await ok(host, "record", {
+			items: [
+				{
+					kind: "fact",
+					text: "existing entity ref",
+					status: "inferred",
+					entityRefs: ["host:Web 01"],
+				},
+			],
+		});
+		const existingRefDetails = existingRef.details as RecordResult;
+		expect(existingRefDetails.created[0]?.entityRefs).toEqual(["host:Web 01"]);
+
+		const reject = async (params: Record<string, unknown>, code: string): Promise<void> => {
+			const beforeEntries = host.entries.length;
+			const beforeRecall = recallDetails(await ok(host, "recall", {})).total;
+			const result = await host.runTool("record", params);
+			expect(result.isError).toBe(true);
+			expect(result.content).toContain(code);
+			expect(host.entries.length).toBe(beforeEntries);
+			expect(recallDetails(await ok(host, "recall", {})).total).toBe(beforeRecall);
+		};
+		await reject({ items: [{ kind: "fact", text: "bad key", status: "inferred", keyId: "c" }] }, "UNKNOWN_KEY");
+		await reject(
+			{ items: [{ kind: "fact", text: "bad branch", status: "inferred", branchId: "missing" }] },
+			"UNKNOWN_BRANCH",
+		);
+		await reject(
+			{ items: [{ kind: "fact", text: "bad intent", status: "inferred", intentId: "missing" }] },
+			"UNKNOWN_INTENT",
+		);
+		await reject(
+			{
+				items: [
+					{ kind: "fact", text: "bad ref", status: "inferred", entityRefs: ["host:missing"] },
+				],
+			},
+			"UNKNOWN_ENTITY",
+		);
+		await reject(
+			{
+				items: [
+					{ kind: "entity", entity: { type: "service", key: "phantom", props: { port: 1 } } },
+					{
+						kind: "fact",
+						text: "phantom",
+						status: "inferred",
+						entityRefs: ["service:missing"],
+					},
+				],
+			},
+			"UNKNOWN_ENTITY",
+		);
+		expect(recallDetails(await ok(host, "recall", { q: "phantom" })).total).toBe(0);
+	});
+
+	test("merges Entities via record, reports conflicts, and rejects secrets atomically", async () => {
+		const host = await setupRecordHost();
+		const first = await ok(host, "record", {
+			items: [
+				{
+					kind: "entity",
+					entity: {
+						type: "Host",
+						key: "Web 01",
+						props: { os: "linux", ports: [80, 443], meta: { owner: "alice" }, note: "" },
+						evidence: ["path:first.txt"],
+					},
+				},
+			],
+		});
+		expect(first.content).toBe(
+			"Recorded: created=0 · entities created=1 merged=0 · conflicts=0 · superseded=0 · retired=0.",
+		);
+		const firstDetails = first.details as RecordResult;
+		expect(firstDetails.createdEntities).toHaveLength(1);
+		expect(firstDetails.mergedEntities).toEqual([]);
+		expect(firstDetails.conflicts).toEqual([]);
+
+		host.advance(1_000);
+		const second = await ok(host, "record", {
+			items: [
+				{
+					kind: "entity",
+					entity: {
+						type: " HOST ",
+						key: " Web   01 ",
+						props: {
+							os: "windows",
+							ports: [443, 8080, 8080],
+							meta: { owner: "bob", region: "eu" },
+							note: "filled",
+							extra: true,
+						},
+						evidence: ["path:second.txt"],
+					},
+				},
+			],
+		});
+		expect(second.content).toBe(
+			"Recorded: created=0 · entities created=0 merged=1 · conflicts=2 · superseded=0 · retired=0.",
+		);
+		const secondDetails = second.details as RecordResult;
+		expect(secondDetails.createdEntities).toEqual([]);
+		expect(secondDetails.mergedEntities).toHaveLength(1);
+		expect(secondDetails.mergedEntities[0]?.props).toEqual({
+			extra: true,
+			meta: { owner: "alice", region: "eu" },
+			note: "filled",
+			os: "linux",
+			ports: [80, 443, 8080],
+		});
+		expect(secondDetails.mergedEntities[0]?.evidence).toEqual([
+			{ kind: "path", value: "first.txt" },
+			{ kind: "path", value: "second.txt" },
+		]);
+		expect(secondDetails.conflicts).toEqual([
+			{ identity: "host:Web 01", path: "meta.owner", existing: "alice", incoming: "bob" },
+			{ identity: "host:Web 01", path: "os", existing: "linux", incoming: "windows" },
+		]);
+		const recalled = recallDetails(await ok(host, "recall", { kind: ["entity"], detail: "full" }));
+		expect(recalled.total).toBe(1);
+		expect(recalled.entries[0]?.props).toEqual({
+			extra: true,
+			meta: { owner: "alice", region: "eu" },
+			note: "filled",
+			os: "linux",
+			ports: [80, 443, 8080],
+		});
+		expect(recalled.entries[0]?.provenance.author).toBe("director");
+		expect(recalled.entries[0]?.provenance.at).toBe(recalled.entries[0]?.createdAt);
+		expect(recalled.entries[0]?.provenance.branchId).toBeUndefined();
+		expect(recalled.entries[0]?.provenance.attemptAt).toBeUndefined();
+
+		const entriesBefore = host.entries.length;
+		const notificationsBefore = host.notifications.length;
+		const recallBefore = recallDetails(await ok(host, "recall", {})).total;
+		const secrets = [
+			"hunter2",
+			"Bearer abcdef123456",
+			"-----BEGIN PRIVATE KEY-----",
+			"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature",
+		];
+		const propsCases: Record<string, unknown>[] = [
+			{ password: "hunter2" },
+			{ headers: { Authorization: "Bearer abcdef123456" } },
+			{ pem: "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----" },
+			{ jwt: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature" },
+		];
+		for (const props of propsCases) {
+			const result = await host.runTool("record", {
+				items: [
+					{ kind: "fact", text: "must not persist", status: "inferred" },
+					{ kind: "entity", entity: { type: "host", key: "web", props } },
+				],
+			});
+			expect(result.isError).toBe(true);
+			expect(result.content).toContain("ENTITY_SECRET_REJECTED");
+			const serialized = `${result.content}\n${JSON.stringify(result.details)}`;
+			for (const secret of secrets) expect(serialized).not.toContain(secret);
+		}
+		expect(host.entries.length).toBe(entriesBefore);
+		expect(host.notifications.length).toBe(notificationsBefore);
+		const ledgerText = JSON.stringify(host.entries);
+		for (const secret of secrets) expect(ledgerText).not.toContain(secret);
+		expect(ledgerText).not.toContain("password");
+		expect(recallDetails(await ok(host, "recall", {})).total).toBe(recallBefore);
+		expect(recallDetails(await ok(host, "recall", { q: "must not persist" })).total).toBe(0);
+	});
+
+	test("requires supersede/retire targets and reasons, overlays status, and recalls inactive entries on request", async () => {
+		const host = await setupRecordHost();
+		const created = await ok(host, "record", {
+			items: [
+				{ kind: "fact", text: "old fact", evidence: ["path:old.txt"], keyId: "a" },
+				{ kind: "fact", text: "withdrawn fact", status: "inferred", keyId: "a" },
+			],
+		});
+		const createdDetails = created.details as RecordResult;
+		const f1 = createdDetails.created[0]?.id ?? "";
+		const f2 = createdDetails.created[1]?.id ?? "";
+		expect(f1).toMatch(/^id-\d+$/);
+		expect(f2).toMatch(/^id-\d+$/);
+
+		await ok(host, "open_branch", {
+			id: "b1",
+			role: "explore",
+			scope: "Probe a",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-b1",
+		});
+		host.advance(1_000);
+		await ok(host, "report", {
+			id: "b1",
+			outcome: "progress",
+			summary: "worker report",
+			evidence: ["path:report.txt"],
+			facts: [{ text: "worker fact" }],
+		});
+		const workerEntry = recallDetails(await ok(host, "recall", { q: "worker fact" })).entries[0];
+		const workerId = workerEntry?.id ?? "";
+		expect(workerId).toMatch(/^id-\d+$/);
+
+		const reject = async (params: Record<string, unknown>, code: string): Promise<void> => {
+			const before = host.entries.length;
+			const result = await host.runTool("record", params);
+			expect(result.isError).toBe(true);
+			expect(result.content).toContain(code);
+			expect(host.entries.length).toBe(before);
+		};
+		await reject({ supersede: [{ id: f1 }] }, "SUPERSEDE_REQUIRES_BY_OR_REASON");
+		await reject({ supersede: [{ id: "missing", reason: "gone" }] }, "UNKNOWN_ENTRY");
+		await reject({ supersede: [{ id: f1, byId: f1 }] }, "SUPERSEDE_SELF");
+		await reject({ supersede: [{ id: f1, byId: "missing" }] }, "UNKNOWN_ENTRY");
+		await reject({ retire: [{ id: f1 }] }, "RETIRE_REASON");
+		await reject({ retire: [{ id: "missing", reason: "gone" }] }, "UNKNOWN_ENTRY");
+
+		host.advance(1_000);
+		const combined = await ok(host, "record", {
+			items: [{ kind: "fact", text: "active fact", evidence: ["path:active.txt"], keyId: "a" }],
+			supersede: [
+				{ id: f1, byId: workerId },
+				{ id: workerId, reason: "superseded by director" },
+			],
+			retire: [{ id: f2, reason: "withdrawn" }],
+		});
+		const combinedDetails = combined.details as RecordResult;
+		expect(combined.content).toBe(
+			"Recorded: created=1 · entities created=0 merged=0 · conflicts=0 · superseded=2 · retired=1.",
+		);
+		expect(combinedDetails.created).toHaveLength(1);
+		expect(combinedDetails.superseded).toEqual([
+			{
+				id: f1,
+				status: "superseded",
+				at: expect.any(Number),
+				author: "director",
+				byId: workerId,
+			},
+			{
+				id: workerId,
+				status: "superseded",
+				at: expect.any(Number),
+				author: "director",
+				reason: "superseded by director",
+			},
+		]);
+		expect(combinedDetails.retired).toEqual([
+			{
+				id: f2,
+				status: "retired",
+				at: expect.any(Number),
+				author: "director",
+				reason: "withdrawn",
+			},
+		]);
+		const f3 = combinedDetails.created[0]?.id ?? "";
+
+		const defaults = recallDetails(await ok(host, "recall", {}, SUB));
+		expect(defaults.entries.map(entry => entry.id)).toEqual([f3]);
+		const all = recallDetails(await ok(host, "recall", { includeInactive: true }, SUB));
+		expect(new Set(all.entries.map(entry => entry.id))).toEqual(new Set([f1, f2, f3, workerId]));
+		const f1Entry = all.entries.find(entry => entry.id === f1);
+		expect(f1Entry).toMatchObject({
+			status: "superseded",
+			text: "old fact",
+			evidence: ["path:old.txt"],
+			provenance: { author: "director" },
+			lifecycle: { author: "director", byId: workerId },
+		});
+		const f2Entry = all.entries.find(entry => entry.id === f2);
+		expect(f2Entry).toMatchObject({
+			status: "retired",
+			text: "withdrawn fact",
+			provenance: { author: "director" },
+			lifecycle: { author: "director", reason: "withdrawn" },
+		});
+		const workerOverlay = all.entries.find(entry => entry.id === workerId);
+		expect(workerOverlay).toMatchObject({
+			status: "superseded",
+			text: "worker fact",
+			evidence: ["path:report.txt"],
+			provenance: { author: "worker", branchId: "b1" },
+			lifecycle: { author: "director", reason: "superseded by director" },
+		});
+		expect(recallDetails(await ok(host, "recall", { status: ["superseded"] })).entries.map(entry => entry.id).sort()).toEqual(
+			[f1, workerId].sort(),
+		);
+		expect(recallDetails(await ok(host, "recall", { status: ["retired"] })).entries.map(entry => entry.id)).toEqual([
+			f2,
+		]);
+		expect(recallDetails(await ok(host, "recall", { status: ["observed"] })).entries.map(entry => entry.id)).toEqual([
+			f3,
+		]);
+		const rendered = (await ok(host, "recall", { status: ["superseded"] })).content;
+		expect(rendered).toContain(`- ${f1} · fact · superseded`);
+		expect(rendered).toContain(`- ${workerId} · fact · superseded`);
+		expect(rendered).toContain("<ariadne-untrusted");
+
+		const checkpointEvent = host.entries
+			.map(entry => entry.data as Record<string, unknown> | undefined)
+			.find(data => data?.["type"] === "checkpoint");
+		const checkpoint = checkpointEvent?.["checkpoint"] as
+			| { facts?: { text?: string; status?: string }[] }
+			| undefined;
+		expect(checkpoint?.facts?.[0]).toMatchObject({ text: "worker fact", status: "observed" });
+	});
+});
+
+describe("record ledger replay", () => {
+	test("replays director facts, Entities, and lifecycle overlays without rewriting Attempt facts", () => {
+		const workerFact = {
+			id: "worker-fact",
+			text: "worker fact",
+			status: "observed",
+			kind: "fact",
+			keyId: "a",
+			evidence: [{ kind: "path", value: "proof.txt" }],
+			provenance: { branchId: "b1", attemptAt: BASE + 10 },
+		};
+		const branch = {
+			id: "b1",
+			role: "explore" as const,
+			scope: "Probe web",
+			entryPoints: [],
+			covers: "a",
+			angle: "angle-a",
+			contractRev: 1,
+			status: "checkpointed" as const,
+			createdAt: BASE,
+			updatedAt: BASE + 10,
+			leaseUntil: 0,
+			attempts: [
+				{
+					at: BASE + 10,
+					angle: "angle-a",
+					outcome: "progress" as const,
+					summary: "reported",
+					facts: [workerFact],
+					evidence: [],
+					candidateIntents: [],
+				},
+			],
+			evidence: [],
+			verified: false,
+		};
+		const directorFact = {
+			id: "director-fact",
+			text: "director fact",
+			status: "inferred" as const,
+			kind: "delta" as const,
+			keyId: "a",
+			tags: ["edge"],
+			entityRefs: ["host:Web 01"],
+			evidence: [],
+			provenance: { author: "director" as const, at: BASE + 20, intentId: "intent-1" },
+		};
+		const entity = {
+			id: "entity-1",
+			type: "host",
+			key: "Web 01",
+			identity: "host:Web 01",
+			props: { os: "linux" },
+			provenance: { author: "director" as const, at: BASE + 20 },
+			evidence: [{ kind: "path" as const, value: "host.txt" }],
+		};
+		const entries = [
+			eventEntry(1, "mode", EVENT_VERSION, { mode: true, autonomy: "autopilot" }),
+			eventEntry(2, "contract", EVENT_VERSION, contractPayload()),
+			eventEntry(3, "open", EVENT_VERSION, { branch }),
+			eventEntry(4, "record", EVENT_VERSION, {
+				facts: [directorFact],
+				entities: [entity],
+				lifecycle: [
+					{
+						id: "worker-fact",
+						status: "superseded",
+						at: BASE + 21,
+						author: "director",
+						byId: "director-fact",
+					},
+				],
+			}),
+		];
+		const replayed = replayEvents(entries, {
+			sessionId: "session-1",
+			directorAgentId: "Main",
+			autonomy: "autopilot",
+			now: BASE,
+		});
+		expect(replayed.warnings).toEqual([]);
+		expect(replayed.state.facts).toEqual([directorFact]);
+		expect(replayed.state.entities).toEqual([entity]);
+		expect(replayed.state.lifecycle).toHaveLength(1);
+		const attemptFact = replayed.state.branches["b1"]?.attempts[0]?.facts[0];
+		expect(attemptFact).toMatchObject({
+			id: "worker-fact",
+			text: "worker fact",
+			status: "observed",
+			evidence: [{ kind: "path", value: "proof.txt" }],
+		});
+
+		const defaults = queryRecall(replayed.state, parseRecallQuery({}));
+		expect(defaults.entries.map(entry => entry.id)).toEqual(["director-fact", "entity-1"]);
+		const all = queryRecall(replayed.state, parseRecallQuery({ includeInactive: true }));
+		expect(all.entries).toHaveLength(3);
+		const workerEntry = all.entries.find(entry => entry.id === "worker-fact");
+		expect(workerEntry).toMatchObject({
+			status: "superseded",
+			provenance: { author: "worker", branchId: "b1" },
+			lifecycle: { author: "director", at: BASE + 21, byId: "director-fact" },
+		});
+		const directorEntry = all.entries.find(entry => entry.id === "director-fact");
+		expect(directorEntry).toMatchObject({
+			kind: "delta",
+			status: "inferred",
+			tags: ["edge"],
+			entityRefs: ["host:Web 01"],
+			provenance: { author: "director", at: BASE + 20, intentId: "intent-1" },
+		});
+		expect(directorEntry?.provenance.branchId).toBeUndefined();
+		expect(directorEntry?.provenance.attemptAt).toBeUndefined();
+		expect(all.entries.find(entry => entry.id === "entity-1")?.provenance).toEqual({
+			author: "director",
+			at: BASE + 20,
+		});
+
+		const second = replayEvents(entries, {
+			sessionId: "session-1",
+			directorAgentId: "Main",
+			autonomy: "autopilot",
+			now: BASE,
+		});
+		expect(second.state).toEqual(replayed.state);
 	});
 });
