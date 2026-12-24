@@ -1,4 +1,11 @@
-import type { AttemptOutcome, FactKind, ReportDraft, ReportDraftFact } from "./ledger";
+import type {
+	AttemptOutcome,
+	FactKind,
+	ReportDraft,
+	ReportDraftDebrief,
+	ReportDraftDebriefItem,
+	ReportDraftFact,
+} from "./ledger";
 import { FACT_KINDS } from "./ledger";
 
 const DRAFT_OUTCOMES: Record<string, true> = {
@@ -132,6 +139,44 @@ function parseStructuredFacts(
 	return facts;
 }
 
+function parseDebriefItems(
+	value: unknown,
+	reportEvidence: readonly string[],
+): ReportDraftDebriefItem[] | undefined {
+	if (value === undefined || value === null) return [];
+	if (!Array.isArray(value)) return undefined;
+	const items: ReportDraftDebriefItem[] = [];
+	for (const raw of value) {
+		if (typeof raw === "string") {
+			const text = textValue(raw);
+			if (text === undefined) return undefined;
+			items.push({ text, evidence: [...reportEvidence] });
+			continue;
+		}
+		const item = objectValue(raw);
+		if (item === undefined) return undefined;
+		const text = textValue(item["text"]);
+		if (text === undefined) return undefined;
+		const own = evidenceItems(item["evidence"]);
+		if (own === undefined) return undefined;
+		const evidence = own.length > 0 ? own : [...reportEvidence];
+		items.push({ text, evidence });
+	}
+	return items;
+}
+
+/** Undefined means no debrief, null means a malformed debrief. */
+function parseDebrief(value: unknown, reportEvidence: readonly string[]): ReportDraftDebrief | null | undefined {
+	if (value === undefined || value === null) return undefined;
+	const record = objectValue(value);
+	if (record === undefined) return null;
+	const falsifiedClaims = parseDebriefItems(record["falsifiedClaims"], reportEvidence);
+	if (falsifiedClaims === undefined) return null;
+	const observedDeltas = parseDebriefItems(record["observedDeltas"], reportEvidence);
+	if (observedDeltas === undefined) return null;
+	return { falsifiedClaims, observedDeltas };
+}
+
 function parseStructured(input: ReportDraftInput, payload: Record<string, unknown>): ReportDraft | undefined {
 	const outcome = draftOutcome(payload["status"]);
 	if (outcome === undefined) return undefined;
@@ -141,6 +186,8 @@ function parseStructured(input: ReportDraftInput, payload: Record<string, unknow
 	if (evidence === undefined) return undefined;
 	const facts = parseStructuredFacts(payload["facts"], evidence);
 	if (facts === undefined) return undefined;
+	const debrief = parseDebrief(payload["debrief"], evidence);
+	if (debrief === null) return undefined;
 	return {
 		at: input.at,
 		outcome,
@@ -148,6 +195,7 @@ function parseStructured(input: ReportDraftInput, payload: Record<string, unknow
 		evidence,
 		facts,
 		candidateIntents: stringItems(payload["candidateIntents"]),
+		...(debrief === undefined ? {} : { debrief }),
 	};
 }
 

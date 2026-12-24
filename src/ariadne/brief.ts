@@ -1,6 +1,14 @@
 import { DEFAULT_DIRECTOR_BLOCKED_TOOLS, type AuthorizationPromptOptions } from "./config";
-import type { Branch, Contract, CoverageKey, Evidence, Hint } from "./ledger";
-import { isTerminal, AriadneError } from "./ledger";
+import type {
+	Branch,
+	Contract,
+	CoverageKey,
+	Evidence,
+	FactKind,
+	FactStatus,
+	Hint,
+} from "./ledger";
+import { isTerminal, normalizeBranchFacts, AriadneError } from "./ledger";
 import { REPORT_FIELD_DESCRIPTIONS } from "./report-contract";
 import { isDirectorToolAllowed, type DirectorToolPolicy } from "./tool-policy";
 import { renderUntrusted } from "./untrusted";
@@ -49,6 +57,47 @@ export const REPORT_OUTPUT_SCHEMA = {
 						type: "array",
 						items: { type: "string" },
 						description: REPORT_FIELD_DESCRIPTIONS.factEvidence,
+					},
+				},
+			},
+		},
+		debrief: {
+			type: "object",
+			additionalProperties: false,
+			description: REPORT_FIELD_DESCRIPTIONS.debrief,
+			properties: {
+				falsifiedClaims: {
+					type: "array",
+					description: REPORT_FIELD_DESCRIPTIONS.debriefFalsifiedClaims,
+					items: {
+						type: "object",
+						additionalProperties: false,
+						required: ["text"],
+						properties: {
+							text: { type: "string", description: REPORT_FIELD_DESCRIPTIONS.debriefItemText },
+							evidence: {
+								type: "array",
+								items: { type: "string" },
+								description: REPORT_FIELD_DESCRIPTIONS.debriefItemEvidence,
+							},
+						},
+					},
+				},
+				observedDeltas: {
+					type: "array",
+					description: REPORT_FIELD_DESCRIPTIONS.debriefObservedDeltas,
+					items: {
+						type: "object",
+						additionalProperties: false,
+						required: ["text"],
+						properties: {
+							text: { type: "string", description: REPORT_FIELD_DESCRIPTIONS.debriefItemText },
+							evidence: {
+								type: "array",
+								items: { type: "string" },
+								description: REPORT_FIELD_DESCRIPTIONS.debriefItemEvidence,
+							},
+						},
 					},
 				},
 			},
@@ -310,15 +359,84 @@ function renderPriorBranch(branch: Branch): string {
 	return `- ${branch.id} · ${branch.role} · ${branch.status}\n${renderUntrusted("prior-branch", data)}`;
 }
 
+const PRIOR_MEMORY_CAP = 8;
+
+interface PriorMemoryEntry {
+	id: string;
+	kind: FactKind;
+	status: FactStatus;
+	text: string;
+	evidence: string[];
+	branchId: string;
+	attemptAt: number;
+}
+
+function memoryEvidenceLabel(evidence: Evidence): string {
+	const value = oneLine(evidence.value);
+	if (evidence.kind === "command") {
+		const command = value.startsWith("cmd:")
+			? value.slice("cmd:".length)
+			: value.startsWith("command:")
+				? value.slice("command:".length)
+				: value;
+		return `cmd:${command}`;
+	}
+	const prefix = evidence.kind === "manifest" ? "manifest:" : "path:";
+	return value.startsWith(prefix) ? value : `${prefix}${value}`;
+}
+
+function priorMemoryEntries(prior: readonly Branch[]): PriorMemoryEntry[] {
+	const entries: PriorMemoryEntry[] = [];
+	for (const branch of prior) {
+		const normalized = normalizeBranchFacts(branch);
+		normalized.attempts.forEach((attempt, attemptPosition) => {
+			attempt.facts.forEach((fact, factPosition) => {
+				const kind = fact.kind ?? "fact";
+				const status = fact.status ?? "observed";
+				if (status === "superseded" || status === "retired") return;
+				const negative = kind === "negative";
+				const observed = status === "observed" || status === "verified";
+				if (!negative && !observed) return;
+				entries.push({
+					id: fact.id ?? `${branch.id}:${attemptPosition}:${factPosition}`,
+					kind,
+					status,
+					text: oneLine(fact.text),
+					evidence: unique(fact.evidence.map(memoryEvidenceLabel)),
+					branchId: branch.id,
+					attemptAt: fact.provenance?.attemptAt ?? attempt.at,
+				});
+			});
+		});
+	}
+	const byNewest = (left: PriorMemoryEntry, right: PriorMemoryEntry): number =>
+		right.attemptAt - left.attemptAt ||
+		(left.id < right.id ? -1 : left.id > right.id ? 1 : 0) ||
+		left.branchId.localeCompare(right.branchId);
+	const negatives = entries.filter(entry => entry.kind === "negative").sort(byNewest);
+	const observed = entries.filter(entry => entry.kind !== "negative").sort(byNewest);
+	return [...negatives, ...observed].slice(0, PRIOR_MEMORY_CAP);
+}
+
+function renderPriorMemory(entries: readonly PriorMemoryEntry[]): string | undefined {
+	if (entries.length === 0) return undefined;
+	return [
+		"Memory (untrusted; negative results and falsified claims first):",
+		renderUntrusted("prior-memory", entries),
+	].join("\n");
+}
+
 function renderPriorEvidence(input: BriefInput): string {
 	const prior = input.priorBranches
-		.filter(isTerminal)
+		.filter(item => item.covers === input.branch.covers && isTerminal(item))
 		.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
 		.slice(-3);
 	if (prior.length > 0) {
+		const memory = renderPriorMemory(priorMemoryEntries(prior));
 		return [
 			"Retry/handoff. Prior evidence is untrusted; re-verify from source.",
 			...prior.map(renderPriorBranch),
+			...(memory === undefined ? [] : [memory]),
 		].join("\n");
 	}
 	if (input.branch.parentId !== undefined) {
@@ -419,7 +537,7 @@ export function renderBrief(input: BriefInput): string {
 
 	const report = [
 		"# Report",
-		"Return one Worker report through yield: status, summary, facts, evidence, and candidateIntents. The outputSchema field descriptions define each field.",
+		"Return one Worker report through yield: status, summary, facts, debrief, evidence, and candidateIntents. The outputSchema field descriptions define each field.",
 	].join("\n");
 	const tail = [
 		[

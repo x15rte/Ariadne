@@ -160,6 +160,16 @@ export interface ReportDraftFact {
 	entityRefs?: string[];
 }
 
+export interface ReportDraftDebriefItem {
+	text: string;
+	evidence: string[];
+}
+
+export interface ReportDraftDebrief {
+	falsifiedClaims: ReportDraftDebriefItem[];
+	observedDeltas: ReportDraftDebriefItem[];
+}
+
 export interface ReportDraft {
 	at: number;
 	outcome: AttemptOutcome;
@@ -167,6 +177,7 @@ export interface ReportDraft {
 	evidence: string[];
 	facts: ReportDraftFact[];
 	candidateIntents: string[];
+	debrief?: ReportDraftDebrief;
 }
 
 export interface Branch {

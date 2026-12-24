@@ -12,6 +12,7 @@ import type {
 	Fact,
 	FactKind,
 	FactProvenance,
+	FactStatus,
 	Intent,
 	ObservedItem,
 	ReviewVerdict,
@@ -48,6 +49,7 @@ export interface ReportRequest {
 	summary?: unknown;
 	evidence?: unknown;
 	facts?: unknown;
+	debrief?: unknown;
 	candidateIntents?: unknown;
 	review?: unknown;
 	nextAngle?: unknown;
@@ -214,6 +216,99 @@ function parseFacts(
 	});
 }
 
+type DebriefKind = Exclude<FactKind, "fact">;
+
+function parseDebriefItems(
+	value: unknown,
+	field: string,
+	kind: DebriefKind,
+	reportEvidence: readonly Evidence[],
+	provenance: FactProvenance,
+	keyId: string | undefined,
+	newId: () => string,
+): Fact[] {
+	if (value === undefined || value === null) return [];
+	if (!Array.isArray(value)) throw new AriadneError("INVALID_INPUT", `${field} must be an array.`);
+	return value.map((item, index) => {
+		let text: string;
+		let own: Evidence[];
+		if (typeof item === "string") {
+			text = requiredText(item, `${field}[${index}]`);
+			own = [];
+		} else if (typeof item === "object" && item !== null && !Array.isArray(item)) {
+			const record = item as Record<string, unknown>;
+			text = requiredText(record["text"], `${field}[${index}].text`);
+			own = parseEvidence(record["evidence"], `${field}[${index}].evidence`);
+		} else {
+			throw new AriadneError("INVALID_INPUT", `${field}[${index}] must be a string or object.`);
+		}
+		const evidence = own.length > 0 ? own : [...reportEvidence];
+		const status: FactStatus =
+			evidence.length === 0 ? "inferred" : kind === "negative" ? "refuted" : "observed";
+		return {
+			id: newId(),
+			text,
+			status,
+			kind,
+			...(keyId === undefined ? {} : { keyId }),
+			evidence,
+			provenance,
+		};
+	});
+}
+
+function parseDebrief(
+	value: unknown,
+	reportEvidence: readonly Evidence[],
+	provenance: FactProvenance,
+	keyId: string | undefined,
+	newId: () => string,
+): Fact[] {
+	if (value === undefined || value === null) return [];
+	if (typeof value !== "object" || Array.isArray(value)) {
+		throw new AriadneError("INVALID_INPUT", "debrief must be an object.");
+	}
+	const record = value as Record<string, unknown>;
+	return [
+		...parseDebriefItems(
+			record["falsifiedClaims"],
+			"debrief.falsifiedClaims",
+			"negative",
+			reportEvidence,
+			provenance,
+			keyId,
+			newId,
+		),
+		...parseDebriefItems(
+			record["observedDeltas"],
+			"debrief.observedDeltas",
+			"delta",
+			reportEvidence,
+			provenance,
+			keyId,
+			newId,
+		),
+	];
+}
+
+function derivedRefutedFact(
+	summary: string,
+	evidence: readonly Evidence[],
+	provenance: FactProvenance,
+	keyId: string | undefined,
+	newId: () => string,
+): Fact {
+	return {
+		id: newId(),
+		text: summary,
+		status: evidence.length > 0 ? "refuted" : "inferred",
+		kind: "negative",
+		...(keyId === undefined ? {} : { keyId }),
+		evidence: [...evidence],
+		provenance,
+	};
+}
+
 function parseCandidates(value: unknown, cap: number | undefined): string[] {
 	if (value !== undefined && value !== null && !Array.isArray(value)) {
 		throw new AriadneError("INVALID_INPUT", "candidateIntents must be an array.");
@@ -311,10 +406,19 @@ export function reportIntake(
 			: parseEvidence(acceptedDraft.evidence, "draft.evidence");
 	const factProvenance: FactProvenance = { branchId: branch.id, attemptAt: now };
 	const factKeyId = branch.covers === "" ? undefined : branch.covers;
-	const facts =
+	const reportedFacts =
 		acceptedDraft === undefined
 			? parseFacts(request.facts, evidence, factProvenance, factKeyId, context.newId)
 			: parseFacts(acceptedDraft.facts, evidence, factProvenance, factKeyId, context.newId);
+	const debrief =
+		acceptedDraft === undefined ? request.debrief : acceptedDraft.debrief;
+	const facts = [
+		...reportedFacts,
+		...parseDebrief(debrief, evidence, factProvenance, factKeyId, context.newId),
+		...(outcome === "refuted"
+			? [derivedRefutedFact(summary, evidence, factProvenance, factKeyId, context.newId)]
+			: []),
+	];
 	if (
 		outcome === "covered" &&
 		winner === undefined &&

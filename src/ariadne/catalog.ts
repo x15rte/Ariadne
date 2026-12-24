@@ -362,7 +362,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	report: {
 		description:
-			"Record one Attempt for a Branch. Accept the worker's structured Worker report fields status, summary, facts, evidence, and candidateIntents. A covered Attempt needs path or manifest evidence; a refuted Attempt needs evidence and its summary names the falsifier. Set acceptDraft to record the delivered Report draft without retyping its fields. A progress outcome records a Checkpoint, renews the claim, and is not an outcome. A terminal outcome sets the disposition and resolves its Intent; a recon Attempt records candidate Intents as observed items. A terminal outcome records even at a budget cap. A paused outcome is Director-only and requires killing the Worker first.",
+			"Record one Attempt for a Branch. Accept the worker's structured Worker report fields status, summary, facts, debrief, evidence, and candidateIntents; a Debrief records falsified claims and observed deltas. A covered Attempt needs path or manifest evidence; a refuted Attempt needs evidence and its summary names the falsifier. Set acceptDraft to record the delivered Report draft without retyping its fields. A progress outcome records a Checkpoint, renews the claim, and is not an outcome. A terminal outcome sets the disposition and resolves its Intent; a recon Attempt records candidate Intents as observed items. A terminal outcome records even at a budget cap. A paused outcome is Director-only and requires killing the Worker first.",
 		parameters: (schema) =>
 			schema.object({
 				id: schema.describe(schema.string(), "Branch id"),
@@ -403,6 +403,47 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 						),
 					),
 					REPORT_FIELD_DESCRIPTIONS.facts,
+				),
+				debrief: schema.describe(
+					schema.optional(
+						schema.object({
+							falsifiedClaims: schema.describe(
+								schema.optional(
+									schema.array(
+										schema.object({
+											text: schema.describe(
+												schema.string(),
+												REPORT_FIELD_DESCRIPTIONS.debriefItemText,
+											),
+											evidence: schema.describe(
+												schema.optional(schema.array(schema.string())),
+												REPORT_FIELD_DESCRIPTIONS.debriefItemEvidence,
+											),
+										}),
+									),
+								),
+								REPORT_FIELD_DESCRIPTIONS.debriefFalsifiedClaims,
+							),
+							observedDeltas: schema.describe(
+								schema.optional(
+									schema.array(
+										schema.object({
+											text: schema.describe(
+												schema.string(),
+												REPORT_FIELD_DESCRIPTIONS.debriefItemText,
+											),
+											evidence: schema.describe(
+												schema.optional(schema.array(schema.string())),
+												REPORT_FIELD_DESCRIPTIONS.debriefItemEvidence,
+											),
+										}),
+									),
+								),
+								REPORT_FIELD_DESCRIPTIONS.debriefObservedDeltas,
+							),
+						}),
+					),
+					REPORT_FIELD_DESCRIPTIONS.debrief,
 				),
 				evidence: schema.describe(
 					schema.optional(schema.array(schema.string())),

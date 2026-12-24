@@ -1021,3 +1021,333 @@ describe("report fact metadata", () => {
 		]);
 	});
 });
+
+describe("report debrief", () => {
+	test("parseReportDraft preserves debrief items with inherited and own evidence", () => {
+		const draft = parseReportDraft({
+			at: NOW,
+			structuredOutput: {
+				data: {
+					status: "blocked",
+					summary: "Debrief draft",
+					evidence: ["path:report.txt"],
+					debrief: {
+						falsifiedClaims: [
+							{ text: "claim with own", evidence: ["cmd:check"] },
+							{ text: "claim inherits" },
+						],
+						observedDeltas: ["string delta", { text: "object delta" }],
+					},
+				},
+			},
+		});
+
+		expect(draft?.debrief).toEqual({
+			falsifiedClaims: [
+				{ text: "claim with own", evidence: ["cmd:check"] },
+				{ text: "claim inherits", evidence: ["path:report.txt"] },
+			],
+			observedDeltas: [
+				{ text: "string delta", evidence: ["path:report.txt"] },
+				{ text: "object delta", evidence: ["path:report.txt"] },
+			],
+		});
+	});
+
+	test("parseReportDraft keeps evidence-less debrief items and rejects malformed debriefs", () => {
+		const inferred = parseReportDraft({
+			at: NOW,
+			structuredOutput: {
+				data: {
+					status: "progress",
+					summary: "No evidence",
+					debrief: {
+						falsifiedClaims: [{ text: "unsupported claim" }],
+						observedDeltas: ["unsupported delta"],
+					},
+				},
+			},
+		});
+		expect(inferred?.debrief).toEqual({
+			falsifiedClaims: [{ text: "unsupported claim", evidence: [] }],
+			observedDeltas: [{ text: "unsupported delta", evidence: [] }],
+		});
+
+		const malformed: unknown[] = [
+			{ debrief: "not an object" },
+			{ debrief: { falsifiedClaims: "not an array" } },
+			{ debrief: { observedDeltas: [{ text: "bad evidence", evidence: ["inline notes"] }] } },
+			{ debrief: { falsifiedClaims: [{ text: "" }] } },
+		];
+		for (const extra of malformed) {
+			const draft = parseReportDraft({
+				at: NOW,
+				structuredOutput: {
+					data: { status: "progress", summary: "Malformed", ...(extra as Record<string, unknown>) },
+				},
+			});
+			expect(draft).toBeUndefined();
+		}
+	});
+
+	test("a refuted attempt derives one negative entry; blocked and exhausted do not", () => {
+		const refutedBranch = makeBranch({ status: "running" });
+		const refutedContext = makeReportContext(makeState([refutedBranch]));
+		const refuted = report(
+			refutedBranch,
+			{ outcome: "refuted", summary: "counterexample", evidence: ["cmd:check"] },
+			refutedContext,
+		);
+		if (refuted.kind !== "attempt") throw new Error("Expected an attempt result");
+		expect(refuted.attempt.facts).toEqual([
+			{
+				id: "id-1",
+				text: "counterexample",
+				status: "refuted",
+				kind: "negative",
+				keyId: "a",
+				evidence: [{ kind: "command", value: "check" }],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+		]);
+
+		for (const outcome of ["blocked", "exhausted"] as const) {
+			const branch = makeBranch({ status: "running" });
+			const context = makeReportContext(makeState([branch]));
+			const result = report(
+				branch,
+				{ outcome, summary: `${outcome} report`, evidence: ["cmd:check"] },
+				context,
+			);
+			if (result.kind !== "attempt") throw new Error("Expected an attempt result");
+			expect(result.attempt.facts).toEqual([]);
+		}
+	});
+
+	test("debrief entries derive negative and delta facts with inherited, own, and inferred evidence", () => {
+		const branch = makeBranch({ status: "running" });
+		const context = makeReportContext(makeState([branch]));
+		const result = report(
+			branch,
+			{
+				outcome: "progress",
+				summary: "Debrief entries",
+				evidence: ["path:report.txt"],
+				debrief: {
+					falsifiedClaims: [
+						{ text: "claim with own", evidence: ["cmd:check"] },
+						{ text: "claim inherited" },
+					],
+					observedDeltas: [{ text: "delta inherited" }, { text: "delta with own", evidence: ["path:delta.txt"] }],
+				},
+			},
+			context,
+		);
+		if (result.kind !== "checkpoint") throw new Error("Expected a checkpoint result");
+		expect(result.attempt.facts).toEqual([
+			{
+				id: "id-1",
+				text: "claim with own",
+				status: "refuted",
+				kind: "negative",
+				keyId: "a",
+				evidence: [{ kind: "command", value: "check" }],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+			{
+				id: "id-2",
+				text: "claim inherited",
+				status: "refuted",
+				kind: "negative",
+				keyId: "a",
+				evidence: [{ kind: "path", value: "report.txt" }],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+			{
+				id: "id-3",
+				text: "delta inherited",
+				status: "observed",
+				kind: "delta",
+				keyId: "a",
+				evidence: [{ kind: "path", value: "report.txt" }],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+			{
+				id: "id-4",
+				text: "delta with own",
+				status: "observed",
+				kind: "delta",
+				keyId: "a",
+				evidence: [{ kind: "path", value: "delta.txt" }],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+		]);
+
+		const unsupportedBranch = makeBranch({ status: "running" });
+		const unsupportedContext = makeReportContext(makeState([unsupportedBranch]));
+		const unsupported = report(
+			unsupportedBranch,
+			{
+				outcome: "progress",
+				summary: "Inferred debrief",
+				debrief: {
+					falsifiedClaims: ["unsupported claim"],
+					observedDeltas: [{ text: "unsupported delta" }],
+				},
+			},
+			unsupportedContext,
+		);
+		if (unsupported.kind !== "checkpoint") throw new Error("Expected a checkpoint result");
+		expect(unsupported.attempt.facts).toEqual([
+			{
+				id: "id-1",
+				text: "unsupported claim",
+				status: "inferred",
+				kind: "negative",
+				keyId: "a",
+				evidence: [],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+			{
+				id: "id-2",
+				text: "unsupported delta",
+				status: "inferred",
+				kind: "delta",
+				keyId: "a",
+				evidence: [],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+		]);
+	});
+
+	test("a keyless branch debrief omits keyId and malformed debrief throws without appending", () => {
+		const branch = makeBranch({ covers: "", status: "running" });
+		const context = makeReportContext(makeState([branch]));
+		const result = report(
+			branch,
+			{
+				outcome: "progress",
+				summary: "Keyless debrief",
+				debrief: { falsifiedClaims: [{ text: "no key" }] },
+			},
+			context,
+		);
+		if (result.kind !== "checkpoint") throw new Error("Expected a checkpoint result");
+		expect(result.attempt.facts[0]).toEqual({
+			id: "id-1",
+			text: "no key",
+			status: "inferred",
+			kind: "negative",
+			evidence: [],
+			provenance: { branchId: "b1", attemptAt: NOW },
+		});
+		expect(result.attempt.facts[0]).not.toHaveProperty("keyId");
+
+		const badBranch = makeBranch({ status: "running" });
+		const badContext = makeReportContext(makeState([badBranch]));
+		expect(
+			errorOf(() =>
+				report(
+					badBranch,
+					{ outcome: "progress", summary: "Bad debrief", debrief: "not an object" },
+					badContext,
+				),
+			).code,
+		).toBe("INVALID_INPUT");
+		expect(badContext.events).toEqual([]);
+	});
+
+	test("duplicate delivery with debrief entries is rejected without appending events", () => {
+		const evidence: Evidence[] = [{ kind: "path", value: "report.txt" }];
+		const prior: Branch["attempts"][number] = {
+			at: NOW - 10,
+			angle: "angle-b1",
+			outcome: "progress",
+			summary: "debrief delivery",
+			facts: [
+				{
+					id: "old-claim",
+					text: "claim",
+					status: "refuted",
+					kind: "negative",
+					keyId: "a",
+					evidence,
+					provenance: { branchId: "b1", attemptAt: NOW - 10 },
+				},
+				{
+					id: "old-delta",
+					text: "delta",
+					status: "observed",
+					kind: "delta",
+					keyId: "a",
+					evidence,
+					provenance: { branchId: "b1", attemptAt: NOW - 10 },
+				},
+			],
+			evidence,
+			candidateIntents: [],
+		};
+		const branch = makeBranch({ status: "checkpointed", attempts: [prior] });
+		const context = makeReportContext(makeState([branch]));
+		expect(
+			errorOf(() =>
+				report(
+					branch,
+					{
+						outcome: "progress",
+						summary: "debrief delivery",
+						evidence: ["path:report.txt"],
+						debrief: {
+							falsifiedClaims: [{ text: "claim" }],
+							observedDeltas: [{ text: "delta" }],
+						},
+					},
+					context,
+				),
+			).code,
+		).toBe("DUPLICATE_DELIVERY");
+		expect(context.events).toEqual([]);
+	});
+
+	test("acceptDraft records normalized debrief entries from the draft", () => {
+		const draft = parseReportDraft({
+			at: NOW,
+			structuredOutput: {
+				data: {
+					status: "blocked",
+					summary: "Draft debrief",
+					evidence: ["path:report.txt"],
+					debrief: {
+						falsifiedClaims: [{ text: "claim", evidence: ["cmd:check"] }],
+						observedDeltas: [{ text: "delta" }],
+					},
+				},
+			},
+		});
+		if (draft === undefined) throw new Error("Expected a report draft");
+		const branch = makeBranch({ status: "running", draft });
+		const context = makeReportContext(makeState([branch]));
+		const result = report(branch, { acceptDraft: true }, context);
+		if (result.kind !== "attempt") throw new Error("Expected an attempt result");
+		expect(result.attempt.facts).toEqual([
+			{
+				id: "id-1",
+				text: "claim",
+				status: "refuted",
+				kind: "negative",
+				keyId: "a",
+				evidence: [{ kind: "command", value: "check" }],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+			{
+				id: "id-2",
+				text: "delta",
+				status: "observed",
+				kind: "delta",
+				keyId: "a",
+				evidence: [{ kind: "path", value: "report.txt" }],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+		]);
+	});
+});

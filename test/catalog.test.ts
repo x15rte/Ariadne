@@ -176,7 +176,7 @@ describe("Ariadne tool catalog", () => {
 
 	test("the report description names structured fields and no envelope labels", () => {
 		const description = TOOL_CATALOG.report.description;
-		for (const field of ["status", "summary", "facts", "evidence", "candidateIntents", "acceptDraft"]) {
+		for (const field of ["status", "summary", "facts", "debrief", "evidence", "candidateIntents", "acceptDraft"]) {
 			expect(description).toContain(field);
 		}
 		for (const label of ["STATUS", "HYPOTHESIS", "SUMMARY", "FACTS", "EVIDENCE", "COVERS"]) {
@@ -193,10 +193,25 @@ describe("Ariadne tool catalog", () => {
 		const factProperties = facts?.value?.items ?? {};
 		expect(params["summary"]?.description).toBe(REPORT_OUTPUT_SCHEMA.properties.summary.description);
 		expect(params["facts"]?.description).toBe(REPORT_OUTPUT_SCHEMA.properties.facts.description);
+		expect(params["debrief"]?.description).toBe(REPORT_OUTPUT_SCHEMA.properties.debrief.description);
 		expect(params["candidateIntents"]?.description).toBe(
 			REPORT_OUTPUT_SCHEMA.properties.candidateIntents.description,
 		);
 		expect(params["evidence"]?.description).toBe(REPORT_OUTPUT_SCHEMA.properties.evidence.description);
+		const debrief = params["debrief"]?.value as { value?: Record<string, Described> } | undefined;
+		const falsifiedClaims = debrief?.value?.["falsifiedClaims"] as
+			| { description?: string; value?: { optional?: boolean; value?: { items?: Record<string, Described> } } }
+			| undefined;
+		expect(falsifiedClaims?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.debrief.properties.falsifiedClaims.description,
+		);
+		expect(falsifiedClaims?.value?.optional).toBe(true);
+		expect(falsifiedClaims?.value?.value?.items?.["text"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.debrief.properties.falsifiedClaims.items.properties.text.description,
+		);
+		expect(falsifiedClaims?.value?.value?.items?.["evidence"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.debrief.properties.falsifiedClaims.items.properties.evidence.description,
+		);
 		expect(factProperties["text"]?.description).toBe(
 			REPORT_OUTPUT_SCHEMA.properties.facts.items.properties.text.description,
 		);

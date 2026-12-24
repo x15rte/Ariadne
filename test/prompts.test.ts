@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { REPORT_OUTPUT_SCHEMA, renderBrief, renderDirectorPrompt } from "../src/ariadne/brief";
 import type { BriefInput } from "../src/ariadne/brief";
-import type { Branch, Contract, CoverageKey } from "../src/ariadne/ledger";
+import type { Branch, Contract, CoverageKey, Fact, FactKind, FactStatus } from "../src/ariadne/ledger";
 import {
 	parseAriadneModeStatus,
 	renderChairAttentionMessage,
@@ -469,7 +469,7 @@ describe("director and worker prompt contracts", () => {
 		expect(brief).toContain("Checkpoint");
 		expect(brief).toContain("60000");
 		expect(brief).toContain("# Report");
-		for (const field of ["status", "summary", "facts", "evidence", "candidateIntents"]) {
+		for (const field of ["status", "summary", "facts", "debrief", "evidence", "candidateIntents"]) {
 			expect(brief).toContain(field);
 		}
 		for (const label of ["COVERS:", "HYPOTHESIS:", "FALSIFIED_BY:", "OPEN QUESTIONS:", "SUGGESTED BRANCHES:"]) {
@@ -545,6 +545,7 @@ describe("director and worker prompt contracts", () => {
 		expect([...REPORT_OUTPUT_SCHEMA.required].sort()).toEqual(["status", "summary"]);
 		expect(Object.keys(REPORT_OUTPUT_SCHEMA.properties).sort()).toEqual([
 			"candidateIntents",
+			"debrief",
 			"evidence",
 			"facts",
 			"status",
@@ -555,6 +556,20 @@ describe("director and worker prompt contracts", () => {
 		}
 		expect(REPORT_OUTPUT_SCHEMA.properties.facts.items.required).not.toContain("evidence");
 		expect(REPORT_OUTPUT_SCHEMA.properties.facts.description).toContain("observed item");
+		const debrief = REPORT_OUTPUT_SCHEMA.properties.debrief;
+		expect(debrief.description).toContain("falsified");
+		expect(debrief.description).toContain("observed");
+		for (const field of [debrief.properties.falsifiedClaims, debrief.properties.observedDeltas]) {
+			expect(typeof field.description).toBe("string");
+			expect(field.items.required).toContain("text");
+			expect(field.items.required).not.toContain("evidence");
+			expect(typeof field.items.properties.text.description).toBe("string");
+			expect(typeof field.items.properties.evidence.description).toBe("string");
+		}
+		expect(debrief.properties.falsifiedClaims.items.properties.evidence.description).toContain("path:");
+		expect(debrief.properties.falsifiedClaims.items.properties.evidence.description).toContain("manifest:");
+		expect(debrief.properties.falsifiedClaims.items.properties.evidence.description).toContain("cmd:");
+		expect(REPORT_OUTPUT_SCHEMA.properties).not.toHaveProperty("adjacentPivots");
 	});
 
 	test("the worker brief carries the untrusted-data rule and keeps hints as chair guidance", () => {
@@ -659,6 +674,111 @@ describe("director and worker prompt contracts", () => {
 			expect(code).toBe("BRIEF_TOO_SMALL");
 			expect(message).toContain("briefMaxTokens");
 		}
+	});
+
+	test("prior evidence projects same-key memory with negatives first, newest first, and an eight-entry cap", () => {
+		const fact = (
+			id: string,
+			text: string,
+			kind: FactKind,
+			status: FactStatus,
+			evidence: Fact["evidence"] = [],
+		): Fact => ({ id, text, kind, status, evidence });
+		const prior = (
+			id: string,
+			covers: string,
+			createdAt: number,
+			facts: Fact[],
+		): Branch => ({
+			id,
+			role: "explore",
+			scope: `Prior ${id}`,
+			entryPoints: [],
+			covers,
+			angle: `angle-${id}`,
+			contractRev: 1,
+			status: "refuted",
+			createdAt,
+			updatedAt: createdAt,
+			leaseUntil: 0,
+			attempts: [
+				{
+					at: createdAt,
+					angle: `angle-${id}`,
+					outcome: "refuted",
+					summary: `${id} summary`,
+					facts,
+					evidence: [],
+					candidateIntents: [],
+				},
+			],
+			evidence: [],
+			verified: false,
+			disposition: `${id} summary`,
+		});
+		const priorBranches = [
+			prior("bOld", "a", 1, [
+				fact("old-n", "old negative", "negative", "refuted"),
+				fact("old-f", "old fact", "fact", "observed"),
+			]),
+			prior("b2", "a", 20, [
+				fact("n2a", "negative two a", "negative", "refuted"),
+				fact("n2b", "negative two b", "negative", "inferred"),
+				fact("d2", "delta two", "delta", "observed"),
+				fact("f2", "fact two", "fact", "observed"),
+				fact("i2", "inferred fact two", "fact", "inferred"),
+			]),
+			prior("b3", "a", 30, [
+				fact("n3", "negative three", "negative", "refuted"),
+				fact("d3", "delta three", "delta", "observed"),
+				fact("f3a", "fact three a", "fact", "observed"),
+				fact("f3b", "fact three b", "fact", "observed"),
+			]),
+			prior("b4", "a", 40, [
+				fact("v4", "verified fact four", "fact", "verified"),
+				fact("n4", "negative four", "negative", "refuted", [
+					{ kind: "path", value: "report.txt" },
+				]),
+				fact("f4", "fact four", "fact", "observed"),
+			]),
+			prior("bOther", "b", 50, [fact("other-n", "other key negative", "negative", "refuted")]),
+		];
+		const brief = renderBrief(briefInput({ priorBranches }));
+		const match = brief.match(
+			/<ariadne-untrusted label="prior-memory">\n(.*)\n<\/ariadne-untrusted>/,
+		);
+		expect(match?.[1]).toBeDefined();
+		const memory = JSON.parse(match?.[1] ?? "[]") as {
+			id: string;
+			kind: string;
+			status: string;
+			text: string;
+			evidence: string[];
+		}[];
+		expect(memory.map(entry => entry.id)).toEqual([
+			"n4",
+			"n3",
+			"n2a",
+			"n2b",
+			"f4",
+			"v4",
+			"d3",
+			"f3a",
+		]);
+		expect(memory[0]).toMatchObject({
+			kind: "negative",
+			status: "refuted",
+			text: "negative four",
+			evidence: ["path:report.txt"],
+		});
+		expect(memory[1]?.kind).toBe("negative");
+		expect(memory[4]?.kind).toBe("fact");
+		expect(memory[5]?.status).toBe("verified");
+		expect(memory[6]?.kind).toBe("delta");
+		for (const omitted of ["old negative", "old fact", "other key negative"]) {
+			expect(brief).not.toContain(omitted);
+		}
+		expect(brief).toContain("inferred fact two");
 	});
 
 	test("a resume brief points at the checkpoint and asks to continue", () => {

@@ -327,6 +327,10 @@ interface DraftView {
 	evidence: string[];
 	facts: { text: string; evidence: string[] }[];
 	candidateIntents: string[];
+	debrief?: {
+		falsifiedClaims: { text: string; evidence: string[] }[];
+		observedDeltas: { text: string; evidence: string[] }[];
+	};
 }
 
 interface DraftBoardDetails extends BoardDetails {
@@ -3113,6 +3117,84 @@ describe("report draft", () => {
 		const reported = after.branches.find(item => item.id === "b1");
 		expect(reported?.attempts).toHaveLength(1);
 		expect(reported?.draft).toBeUndefined();
+	});
+
+	test("a structured draft carries debrief entries into the accepted attempt", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await setContract(host);
+		await open(host, "b1", "a");
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-2",
+						status: "completed",
+						structuredOutput: {
+							data: {
+								status: "refuted",
+								summary: "Draft refuted a.",
+								evidence: ["path:report.txt"],
+								debrief: {
+									falsifiedClaims: [{ text: "draft falsified claim" }],
+									observedDeltas: [{ text: "draft observed delta", evidence: ["cmd:delta"] }],
+								},
+							},
+						},
+					},
+				],
+			},
+			isError: false,
+		});
+		const before = details<DraftBoardDetails>(await ok(host, "board", {}));
+		const branch = before.branches.find(item => item.id === "b1");
+		expect(branch?.draft?.debrief).toEqual({
+			falsifiedClaims: [{ text: "draft falsified claim", evidence: ["path:report.txt"] }],
+			observedDeltas: [{ text: "draft observed delta", evidence: ["cmd:delta"] }],
+		});
+
+		const accepted = await ok(host, "report", { id: "b1", acceptDraft: true });
+		const facts = details<{
+			attempt: {
+				facts: {
+					id: string;
+					text: string;
+					kind: string;
+					status: string;
+					keyId?: string;
+					evidence: { kind: string; value: string }[];
+				}[];
+			};
+		}>(accepted).attempt.facts;
+		expect(facts.map(fact => [fact.id, fact.text, fact.kind, fact.status, fact.keyId, fact.evidence])).toEqual([
+			[
+				expect.stringMatching(/^id-\d+$/),
+				"draft falsified claim",
+				"negative",
+				"refuted",
+				"a",
+				[{ kind: "path", value: "report.txt" }],
+			],
+			[
+				expect.stringMatching(/^id-\d+$/),
+				"draft observed delta",
+				"delta",
+				"observed",
+				"a",
+				[{ kind: "command", value: "delta" }],
+			],
+			[
+				expect.stringMatching(/^id-\d+$/),
+				"Draft refuted a.",
+				"negative",
+				"refuted",
+				"a",
+				[{ kind: "path", value: "report.txt" }],
+			],
+		]);
 	});
 
 	test("a keyless branch drafts and accepts a structured report without a coverage key", async () => {

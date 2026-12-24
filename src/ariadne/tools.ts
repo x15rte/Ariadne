@@ -1705,6 +1705,7 @@ export function registerTools(
 					summary: params["summary"],
 					evidence: params["evidence"],
 					facts: params["facts"],
+					debrief: params["debrief"],
 					candidateIntents: params["candidateIntents"],
 					review: params["review"],
 					nextAngle: params["nextAngle"],
