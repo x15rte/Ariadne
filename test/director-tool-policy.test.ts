@@ -270,6 +270,18 @@ describe("director tool settings surfaces", () => {
 		);
 	});
 
+	test("help describes the hard Director tool policy, guard code, exception path, and prompt-governed unlisted tools", () => {
+		const content = renderHelp(resolveConfig({}, () => {}));
+		const policy = content.slice(content.indexOf("Policy\n"), content.indexOf("\n\nNotices"));
+		expect(policy).toContain("Director tool policy");
+		expect(policy).toContain("bash, eval, debug, edit, write, ast_edit, security_scan");
+		expect(policy).toContain("allow without directorAllowedTools warns and falls back to block");
+		expect(policy).toContain("/ariadne off");
+		expect(policy).toContain("DIRECTOR_TOOL_BLOCKED");
+		expect(policy).toContain("Unlisted MCP, custom, and extension tools remain prompt-governed");
+		expect(policy).not.toContain("Tool discipline is prompt-level");
+	});
+
 	test("the plugin manifest exposes all settings including the director tool policy", () => {
 		const manifest = JSON.parse(readFileSync("package.json", "utf8")) as {
 			omp?: { settings?: Record<string, unknown> };

@@ -239,7 +239,13 @@ describe("help", () => {
 			"directorAllowedTools=unset — Tool names allowed on the main Director surface in allow mode. (replaces the default; [] allows only campaign tools)",
 		);
 		expect(content).not.toContain("readOnlyTools");
-		expect(content).toContain("Tool discipline is prompt-level");
+		expect(content).toContain("Director tool policy");
+		expect(content).toContain("DIRECTOR_TOOL_BLOCKED");
+		expect(content).toContain("/ariadne off");
+		expect(content).toContain(
+			"Unlisted MCP, custom, and extension tools remain prompt-governed",
+		);
+		expect(content).not.toContain("Tool discipline is prompt-level");
 		expect(content).toContain("authorization=true");
 		expect(content).toContain("false removes the block");
 		expect(content).toContain("authorizationStatement=unset");
@@ -563,14 +569,20 @@ describe("mode shell and prompt", () => {
 		expect(prompt).toContain("Rules of engagement:");
 		expect(prompt).toContain("Done when");
 		expect(prompt).toContain(
-			"Your surface is directing: read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp), the campaign tools, task, wait, todo, the worker channel (write agent://<id>, write proc://<id>/kill), and out:// for reports.",
+			"Your surface is directing: read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp), the campaign tools, task, wait, and todo.",
 		);
 		expect(prompt).toContain(
-			"Execution and file edits need the chair's go-ahead: ask before taking one on.",
+			"Chair go-ahead: ask the Chair before taking on execution or file edits that remain on your surface.",
 		);
 		expect(prompt).toContain(
-			"Unclassified tools (MCP, custom, computer, debug, github) are read-only for you unless the chair says otherwise.",
+			"Unclassified tools (MCP, custom, computer, debug, github) are read-only for you.",
 		);
+		expect(prompt).toContain(
+			"Tool policy: blocked for this director: bash, eval, debug, edit, write, ast_edit, security_scan. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+		);
+		expect(prompt).not.toContain("write agent://");
+		expect(prompt).not.toContain("proc://<id>/kill");
+		expect(prompt).not.toContain("out://");
 		expect(prompt).not.toContain("policy guard");
 		expect(prompt).not.toContain("/ariadne override");
 		expect(prompt).toContain("meeting room");
@@ -5616,6 +5628,46 @@ describe("director prompt", () => {
 		expect(laneRule).not.toContain("worker channel");
 		expect(laneRule).not.toContain("host restriction");
 		expect(prompt).not.toContain("IRC");
+	});
+
+	test("the policy line follows the configured block list and updates on the next prompt without rewriting history", async () => {
+		const host = await makeHost({
+			config: { directorToolMode: "block", directorBlockedTools: ["bash", "edit"] },
+		});
+		await enter(host);
+		const customPrompt = await systemDirectorBlock(host);
+		expect(customPrompt).toContain(
+			"Tool policy: blocked for this director: bash, edit. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+		);
+		expect(customPrompt.split("Tool policy:").length - 1).toBe(1);
+		const history = host.branchEntries.map(entry => JSON.stringify(entry));
+
+		await host.runCommand("ariadne", "config reset");
+		const defaultPrompt = await systemDirectorBlock(host);
+		expect(defaultPrompt).toContain(
+			"Tool policy: blocked for this director: bash, eval, debug, edit, write, ast_edit, security_scan. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+		);
+		expect(defaultPrompt).not.toContain("Tool policy: blocked for this director: bash, edit.");
+		expect(host.branchEntries.map(entry => JSON.stringify(entry))).toEqual(history);
+		expect(customPrompt).toContain("Tool policy: blocked for this director: bash, edit.");
+	});
+
+	test("the policy line follows allow-mode configuration and an explicit empty allow list", async () => {
+		const allow = await makeHost({
+			config: { directorToolMode: "allow", directorAllowedTools: ["read", "lsp"] },
+		});
+		await enter(allow);
+		expect(await systemDirectorBlock(allow)).toContain(
+			"Tool policy: allowed for this director: read, lsp plus the campaign tools. Execution and file edits belong to Worker Branches.",
+		);
+
+		const empty = await makeHost({
+			config: { directorToolMode: "allow", directorAllowedTools: [] },
+		});
+		await enter(empty);
+		const prompt = await systemDirectorBlock(empty);
+		expect(prompt).toContain("Tool policy: allowed for this director: only the campaign tools.");
+		expect(prompt.split("Tool policy:").length - 1).toBe(1);
 	});
 });
 

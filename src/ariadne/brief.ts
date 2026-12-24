@@ -1,7 +1,8 @@
-import type { AuthorizationPromptOptions } from "./config";
+import { DEFAULT_DIRECTOR_BLOCKED_TOOLS, type AuthorizationPromptOptions } from "./config";
 import type { Branch, Contract, CoverageKey, Evidence, Hint } from "./ledger";
 import { isTerminal, AriadneError } from "./ledger";
 import { REPORT_FIELD_DESCRIPTIONS } from "./report-contract";
+import type { DirectorToolPolicy } from "./tool-policy";
 import { renderUntrusted } from "./untrusted";
 
 export const EMPTY_STATUS = "Ariadne · no contract";
@@ -101,6 +102,18 @@ function resolveToolName(name: string, names: readonly string[]): string {
 export interface DirectorPromptInput extends AuthorizationPromptOptions {
 	isolationPreset?: string;
 	lessonsPath?: string;
+	toolPolicy?: DirectorToolPolicy;
+}
+
+function toolPolicyLine(policy: DirectorToolPolicy): string {
+	if (policy.mode === "allow") {
+		if (policy.allowedTools.length === 0) {
+			return "Tool policy: allowed for this director: only the campaign tools.";
+		}
+		return `Tool policy: allowed for this director: ${policy.allowedTools.join(", ")} plus the campaign tools. Execution and file edits belong to Worker Branches.`;
+	}
+	const blocked = policy.blockedTools.length === 0 ? "none" : policy.blockedTools.join(", ");
+	return `Tool policy: blocked for this director: ${blocked}. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.`;
 }
 
 export function renderDirectorPrompt(
@@ -111,6 +124,11 @@ export function renderDirectorPrompt(
 	const authorization = input.authorization ?? true;
 	const lessons = lessonsPointers(input.lessonsPath);
 	const lessonsRule = lessons === undefined ? "" : `\n${lessons.directorRule}`;
+	const policy = input.toolPolicy ?? {
+		mode: "block" as const,
+		blockedTools: DEFAULT_DIRECTOR_BLOCKED_TOOLS,
+	};
+	const policyRule = toolPolicyLine(policy);
 	const isolationRule =
 		preset === ""
 			? ""
@@ -144,8 +162,9 @@ Rules:
 - Hints are durable; every later brief carries them. Add chair guidance with ${resolveToolName("hint", names)}.${lessonsRule}
 - An orphaned claim blocks seal; a quiet claim warns.
 - A pause is the chair's decision; a worker reports blocked with the reason.
-- Your surface is directing: read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp), the campaign tools, task, wait, todo, the worker channel (write agent://<id>, write proc://<id>/kill), and out:// for reports.
-- Execution and file edits need the chair's go-ahead: ask before taking one on. A chair-granted action ("do it yourself") is a one-off: do it, then return to directing and say what you did. Unclassified tools (MCP, custom, computer, debug, github) are read-only for you unless the chair says otherwise.
+- ${policyRule}
+- Your surface is directing: read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp), the campaign tools, task, wait, and todo.
+- Chair go-ahead: ask the Chair before taking on execution or file edits that remain on your surface. A chair-granted action ("do it yourself") is a one-off: do it, then return to directing and say what you did. Unclassified tools (MCP, custom, computer, debug, github) are read-only for you.
 - Autonomy: the default is autopilot, which sets and revises the contract and journals the skipped confirmation; chair confirms both creation and additive revisions, and a denial blocks; observer reports only.${isolationRule}
 </ariadne-director>`;
 }

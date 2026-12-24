@@ -207,7 +207,9 @@ describe("director and worker prompt contracts", () => {
 		expect(first).toContain("authorization decision");
 		expect(first).toMatch(/policy refusal/i);
 		expect(first).toContain("Your surface is directing");
-		expect(first).toContain("Execution and file edits need the chair's go-ahead");
+		expect(first).toContain(
+			"ask the Chair before taking on execution or file edits that remain on your surface",
+		);
 		expect(first).toContain("A chair-granted action (\"do it yourself\") is a one-off");
 		expect(first).toContain("Unclassified tools (MCP, custom, computer, debug, github) are read-only for you");
 		expect(first).not.toContain("policy guard");
@@ -216,6 +218,57 @@ describe("director and worker prompt contracts", () => {
 		const disabled = renderDirectorPrompt(names, { authorization: false });
 		expect(disabled).not.toContain("<ariadne-authorization>");
 		expect(disabled).toContain("<ariadne-director>");
+	});
+
+	test("the director prompt states the blocked tools for the current director policy", () => {
+		const prompt = renderDirectorPrompt(names, {
+			toolPolicy: { mode: "block", blockedTools: ["bash", "edit"] },
+		});
+		expect(prompt).toContain(
+			"Tool policy: blocked for this director: bash, edit. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+		);
+	});
+
+	test("the director prompt states an empty blocked list as none", () => {
+		const prompt = renderDirectorPrompt(names, {
+			toolPolicy: { mode: "block", blockedTools: [] },
+		});
+		expect(prompt).toContain(
+			"Tool policy: blocked for this director: none. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+		);
+	});
+
+	test("the director prompt states allowed tools in allow mode", () => {
+		const prompt = renderDirectorPrompt(names, {
+			toolPolicy: { mode: "allow", allowedTools: ["read", "lsp"] },
+		});
+		expect(prompt).toContain(
+			"Tool policy: allowed for this director: read, lsp plus the campaign tools. Execution and file edits belong to Worker Branches.",
+		);
+	});
+
+	test("the director prompt states an empty allow list as campaign tools only", () => {
+		const prompt = renderDirectorPrompt(names, {
+			toolPolicy: { mode: "allow", allowedTools: [] },
+		});
+		expect(prompt).toContain("Tool policy: allowed for this director: only the campaign tools.");
+	});
+
+	test("the director prompt drops stale worker-channel claims and keeps read-only and Chair rules positive", () => {
+		const prompt = renderDirectorPrompt(names);
+		expect(prompt).not.toContain("write agent://");
+		expect(prompt).not.toContain("proc://<id>/kill");
+		expect(prompt).not.toContain("out://");
+		expect(prompt).not.toContain("worker channel");
+		expect(prompt).toContain("correct");
+		expect(prompt).toContain("cancel");
+		expect(prompt).toContain("read-only inspection");
+		expect(prompt).toContain("lsp");
+		expect(prompt).toContain(
+			"ask the Chair before taking on execution or file edits that remain on your surface",
+		);
+		expect(prompt).toContain("A chair-granted action (\"do it yourself\") is a one-off");
+		expect(prompt).toContain("Unclassified tools (MCP, custom, computer, debug, github) are read-only for you");
 	});
 
 	test("the director prompt uses canonical frontier, wait, and Worker report vocabulary", () => {
@@ -645,6 +698,16 @@ describe("Ariadne mode and Director system-prompt contracts", () => {
 		expect(block).toContain("Your loop:");
 		expect(block.endsWith("</ariadne-director>")).toBe(true);
 		expect(parseAriadneModeStatus(block)).toBeUndefined();
+	});
+
+	test("the system-prompt Director block renders the supplied tool policy", () => {
+		const block = renderDirectorSystemPromptBlock({
+			toolNames: ["contract"],
+			toolPolicy: { mode: "allow", allowedTools: ["read", "lsp"] },
+		});
+		expect(block).toContain(
+			"Tool policy: allowed for this director: read, lsp plus the campaign tools. Execution and file edits belong to Worker Branches.",
+		);
 	});
 
 	test("the system-prompt Director block renders tool names and the enabled Lessons pointer", () => {

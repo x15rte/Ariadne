@@ -308,6 +308,7 @@ export function registerMode(
 		const config = campaign.config();
 		return renderDirectorSystemPromptBlock({
 			toolNames: tools.names,
+			toolPolicy: effectiveDirectorToolPolicy(config),
 			...(config.isolationPreset === undefined
 				? {}
 				: { isolationPreset: config.isolationPreset }),
