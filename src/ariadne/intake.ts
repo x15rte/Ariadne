@@ -16,7 +16,15 @@ import type {
 	ObservedItem,
 	ReviewVerdict,
 } from "./ledger";
-import { AriadneError, isClaimExpired, isLive, isVerified, newClaim, renewClaim } from "./ledger";
+import {
+	AriadneError,
+	FACT_KINDS,
+	isClaimExpired,
+	isLive,
+	isVerified,
+	newClaim,
+	renewClaim,
+} from "./ledger";
 import { parseEvidenceLine } from "./evidence";
 import type { VerifyEvidenceOptions, VerifyEvidenceResult } from "./evidence";
 import { branchLiveness } from "./coverage";
@@ -126,10 +134,10 @@ function parseEvidence(value: unknown, field: string): Evidence[] {
 
 function parseFactKind(value: unknown, field: string): FactKind {
 	if (value === undefined || value === null) return "fact";
-	if (value !== "fact" && value !== "negative" && value !== "delta") {
+	if (typeof value !== "string" || !(FACT_KINDS as readonly string[]).includes(value)) {
 		throw new AriadneError("INVALID_INPUT", `${field} must be fact, negative, or delta.`);
 	}
-	return value;
+	return value as FactKind;
 }
 
 function parseNormalizedList(

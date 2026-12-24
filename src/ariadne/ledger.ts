@@ -88,14 +88,17 @@ export interface Evidence {
 	check?: EvidenceCheck;
 }
 
-export type FactStatus =
-	| "observed"
-	| "inferred"
-	| "verified"
-	| "refuted"
-	| "superseded"
-	| "retired";
-export type FactKind = "fact" | "negative" | "delta";
+export const FACT_STATUSES = [
+	"observed",
+	"inferred",
+	"verified",
+	"refuted",
+	"superseded",
+	"retired",
+] as const;
+export type FactStatus = (typeof FACT_STATUSES)[number];
+export const FACT_KINDS = ["fact", "negative", "delta"] as const;
+export type FactKind = (typeof FACT_KINDS)[number];
 
 /** The recorded activity a Fact was produced by; a Fact without it is context, not proof. */
 export interface FactProvenance {
@@ -628,11 +631,15 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 		return { ...state.intents, [intent.id]: intent };
 	}
 
+	function putBranch(base: AriadneState, branch: Branch): Record<string, Branch> {
+		return { ...base.branches, [branch.id]: normalizeBranchFacts(branch) };
+	}
+
 	function upsertBranch(intent: Intent | undefined, branch: Branch): AriadneState {
 		return {
 			...next,
 			intents: upsertIntent(intent),
-			branches: { ...state.branches, [branch.id]: branch },
+			branches: putBranch(state, branch),
 		};
 	}
 
@@ -669,13 +676,13 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 			};
 		}
 		case "open":
-			return upsertBranch(event.intent, normalizeBranchFacts(event.branch));
+			return upsertBranch(event.intent, event.branch);
 		case "attempt": {
 			const intents: Record<string, Intent> = {
 				...state.intents,
 				...(event.intent === undefined ? {} : { [event.intent.id]: event.intent }),
 			};
-			const branch = normalizeBranchFacts(event.branch);
+			const branch = event.branch;
 			if (!isLive(branch) && branch.intentId !== undefined) {
 				const intent = intents[branch.intentId];
 				if (intent !== undefined && (intent.status === "claimed" || intent.status === "open")) {
@@ -687,27 +694,24 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 					};
 				}
 			}
-			return { ...next, intents, branches: { ...state.branches, [branch.id]: branch } };
+			return { ...next, intents, branches: putBranch(state, branch) };
 		}
 		case "spawn":
-			return { ...next, branches: { ...state.branches, [event.branch.id]: normalizeBranchFacts(event.branch) } };
 		case "verify":
-			return { ...next, branches: { ...state.branches, [event.branch.id]: normalizeBranchFacts(event.branch) } };
+			return { ...next, branches: putBranch(state, event.branch) };
 		case "observation":
 			return { ...next, observations: upsertObservations(event.observations) };
 		case "intent":
 			return { ...next, intents: upsertIntent(event.intent) };
 		case "claim":
-			return upsertBranch(event.intent, { ...normalizeBranchFacts(event.branch), claim: event.claim });
-		case "checkpoint": {
-			const branch = normalizeBranchFacts({ ...event.branch, checkpoint: event.checkpoint });
-			return upsertBranch(event.intent, branch);
-		}
+			return upsertBranch(event.intent, { ...event.branch, claim: event.claim });
+		case "checkpoint":
+			return upsertBranch(event.intent, { ...event.branch, checkpoint: event.checkpoint });
 		case "crosscheck":
-			return upsertBranch(event.intent, { ...normalizeBranchFacts(event.branch), crosscheck: event.crosscheck });
+			return upsertBranch(event.intent, { ...event.branch, crosscheck: event.crosscheck });
 		case "cancel": {
 			const branch: Branch = {
-				...normalizeBranchFacts(event.branch),
+				...event.branch,
 				status: "canceled",
 				leaseUntil: 0,
 				cancelReason: event.cancel.reason,
@@ -717,7 +721,7 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 		}
 		case "resume":
 			return upsertBranch(event.intent, {
-				...normalizeBranchFacts(event.branch),
+				...event.branch,
 				intentId: event.branch.intentId ?? event.resume.intentId,
 				parentId: event.branch.parentId ?? event.resume.fromBranchId,
 			});

@@ -1,5 +1,7 @@
-import { AriadneError } from "./ledger";
 import {
+	AriadneError,
+	FACT_KINDS,
+	FACT_STATUSES,
 	legacyFactId,
 	normalizeBranchFacts,
 	type AriadneState,
@@ -8,6 +10,7 @@ import {
 	type FactKind,
 	type FactStatus,
 } from "./ledger";
+import { optionalText } from "./input";
 import { renderUntrusted } from "./untrusted";
 
 export type RecallKind = FactKind | "decision" | "hint";
@@ -65,15 +68,7 @@ interface RecallRecord extends RecallEntry {
 	evidenceDetails: Evidence[];
 }
 
-const RECALL_KINDS: readonly RecallKind[] = ["fact", "negative", "delta", "decision", "hint"];
-const FACT_STATUSES: readonly FactStatus[] = [
-	"observed",
-	"inferred",
-	"verified",
-	"refuted",
-	"superseded",
-	"retired",
-];
+const RECALL_KINDS: readonly RecallKind[] = [...FACT_KINDS, "decision", "hint"];
 const INACTIVE_STATUSES: Record<string, true> = { superseded: true, retired: true };
 const SUMMARY_LIMIT = 200;
 
@@ -96,14 +91,6 @@ function parseValueList<T extends string>(
 		if (!items.includes(normalized)) items.push(normalized);
 	}
 	return items.length === 0 ? undefined : items;
-}
-
-function queryText(value: unknown, field: string): string | undefined {
-	if (value === undefined || value === null) return undefined;
-	if (typeof value !== "string" || value.trim() === "") {
-		throw new AriadneError("INVALID_INPUT", `${field} must be non-empty.`);
-	}
-	return value.trim();
 }
 
 function encodeCursor(cursor: RecallCursor): string {
@@ -134,9 +121,9 @@ function decodeCursor(value: string): RecallCursor {
 export function parseRecallQuery(input: Record<string, unknown>): RecallQuery {
 	const kind = parseValueList(input["kind"], RECALL_KINDS, "kind");
 	const status = parseValueList(input["status"], FACT_STATUSES, "status");
-	const key = queryText(input["key"], "key");
-	const entity = queryText(input["entity"], "entity");
-	const branch = queryText(input["branch"], "branch");
+	const key = optionalText(input["key"], "key");
+	const entity = optionalText(input["entity"], "entity");
+	const branch = optionalText(input["branch"], "branch");
 	let q: string | undefined;
 	const rawQ = input["q"];
 	if (rawQ !== undefined && rawQ !== null) {
@@ -160,7 +147,7 @@ export function parseRecallQuery(input: Record<string, unknown>): RecallQuery {
 		}
 		limit = Math.min(rawLimit, 100);
 	}
-	const detail = queryText(input["detail"], "detail") ?? "summary";
+	const detail = optionalText(input["detail"], "detail") ?? "summary";
 	if (detail !== "summary" && detail !== "full") {
 		throw new AriadneError("INVALID_INPUT", "detail must be summary or full.");
 	}
@@ -205,15 +192,16 @@ function summarizeText(text: string): string {
 	return `${collapsed.slice(0, SUMMARY_LIMIT - 3).trimEnd()}...`;
 }
 
-function factRecord(
-	fact: Fact,
-	branchId: string,
-	covers: string,
-	createdAt: number,
-	attemptAt: number,
-	intentId: string | undefined,
-	fallbackId: string,
-): RecallRecord {
+interface FactRecordContext {
+	branchId: string;
+	covers: string;
+	createdAt: number;
+	attemptAt: number;
+	intentId?: string;
+}
+
+function factRecord(fact: Fact, fallbackId: string, context: FactRecordContext): RecallRecord {
+	const { branchId, covers, createdAt, attemptAt, intentId } = context;
 	const rawKeyId = fact.keyId !== undefined && fact.keyId !== "" ? fact.keyId : covers;
 	const keyId = rawKeyId === "" ? undefined : rawKeyId;
 	return {
@@ -251,15 +239,13 @@ function collectRecords(state: AriadneState): RecallRecord[] {
 				const createdAt = fact.provenance?.attemptAt ?? attemptAt;
 				const intentId = state.branches[branchId]?.intentId ?? normalized.intentId;
 				add(
-					factRecord(
-						fact,
-						normalized.id,
-						normalized.covers,
+					factRecord(fact, legacyFactId(normalized.id, attemptPosition, factPosition), {
+						branchId: normalized.id,
+						covers: normalized.covers,
 						createdAt,
-						createdAt,
-						intentId,
-						legacyFactId(normalized.id, attemptPosition, factPosition),
-					),
+						attemptAt: createdAt,
+						...(intentId === undefined ? {} : { intentId }),
+					}),
 				);
 			});
 		});
@@ -271,15 +257,13 @@ function collectRecords(state: AriadneState): RecallRecord[] {
 				const createdAt = fact.provenance?.attemptAt ?? checkpointAt;
 				const intentId = state.branches[branchId]?.intentId ?? normalized.intentId;
 				add(
-					factRecord(
-						fact,
-						normalized.id,
-						normalized.covers,
+					factRecord(fact, legacyFactId(normalized.id, normalized.attempts.length, factPosition), {
+						branchId: normalized.id,
+						covers: normalized.covers,
 						createdAt,
-						checkpointAt,
-						intentId,
-						legacyFactId(normalized.id, normalized.attempts.length, factPosition),
-					),
+						attemptAt: checkpointAt,
+						...(intentId === undefined ? {} : { intentId }),
+					}),
 				);
 			});
 		}
@@ -328,7 +312,7 @@ function matchesEntity(refs: readonly string[], filter: string): boolean {
 	return refs.some(ref => ref === filter || ref.startsWith(`${filter}:`));
 }
 
-function present(record: RecallRecord, detail: RecallDetail): RecallEntry {
+function shapeEntry(record: RecallRecord, detail: RecallDetail): RecallEntry {
 	if (detail === "full") {
 		return {
 			...record,
@@ -389,7 +373,7 @@ export function queryRecall(state: AriadneState, query: RecallQuery): RecallResu
 			? encodeCursor({ createdAt: last.createdAt, id: last.id })
 			: null;
 	return {
-		entries: page.map(record => present(record, query.detail)),
+		entries: page.map(record => shapeEntry(record, query.detail)),
 		total,
 		hasMore,
 		nextBefore,
@@ -406,6 +390,10 @@ export function renderRecall(result: RecallResult, detail: RecallDetail): string
 		inline.push(`author=${entry.provenance.author}`);
 		if (entry.provenance.branchId !== undefined) inline.push(`branch=${entry.provenance.branchId}`);
 		if (entry.provenance.intentId !== undefined) inline.push(`intent=${entry.provenance.intentId}`);
+		inline.push(`at=${new Date(entry.provenance.at).toISOString()}`);
+		if (entry.provenance.attemptAt !== undefined) {
+			inline.push(`attemptAt=${new Date(entry.provenance.attemptAt).toISOString()}`);
+		}
 		lines.push(`- ${inline.join(" · ")}`);
 		lines.push(
 			renderUntrusted(entry.kind, {

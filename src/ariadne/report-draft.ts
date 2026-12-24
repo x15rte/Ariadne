@@ -1,4 +1,5 @@
 import type { AttemptOutcome, FactKind, ReportDraft, ReportDraftFact } from "./ledger";
+import { FACT_KINDS } from "./ledger";
 
 const DRAFT_OUTCOMES: Record<string, true> = {
 	progress: true,
@@ -113,8 +114,8 @@ function parseStructuredFacts(
 		let kind: FactKind | undefined;
 		if (rawKind !== undefined) {
 			const trimmed = textValue(rawKind);
-			if (trimmed !== "fact" && trimmed !== "negative" && trimmed !== "delta") return undefined;
-			kind = trimmed;
+			if (trimmed === undefined || !(FACT_KINDS as readonly string[]).includes(trimmed)) return undefined;
+			kind = trimmed as FactKind;
 		}
 		const tags = draftMetadataList(fact["tags"]);
 		if (tags === null) return undefined;

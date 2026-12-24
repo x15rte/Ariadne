@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAriadne } from "../src/ariadne/app";
 import type { AgentIdentity, SessionEntryLike, ToolResult } from "../src/ariadne/host";
-import { EVENT_VERSION, initialState, replayEvents } from "../src/ariadne/ledger";
+import { EVENT_VERSION, initialState, replayEvents, type AriadneState } from "../src/ariadne/ledger";
 import { parseRecallQuery, queryRecall, type RecallEntry } from "../src/ariadne/recall";
 import { FakeHost } from "./fake-host";
 
@@ -203,6 +203,8 @@ describe("recall tool integration", () => {
 
 		expect(all.content).toContain(`- ${decision?.id} · decision · observed · key=a`);
 		expect(all.content).toContain(`- ${gamma?.id} · fact · observed · key=b`);
+		expect(all.content).toContain(`at=${new Date(BASE + 1_000).toISOString()}`);
+		expect(all.content).toContain(`attemptAt=${new Date(BASE + 1_000).toISOString()}`);
 		expect(all.content).toContain('<ariadne-untrusted label="delta">');
 		expect(all.content).not.toContain("<script>");
 		expect(all.content).toContain("\\u003cscript\\u003e");
@@ -216,6 +218,17 @@ describe("recall tool integration", () => {
 		const workerData = recallDetails(worker);
 		expect(workerData.total).toBe(1);
 		expect(workerData.entries[0]?.id).toBe("decision:0");
+		const workerPage = await ok(host, "recall", { key: "a", detail: "full", limit: 1 }, SUB);
+		const workerPageData = recallDetails(workerPage);
+		expect(workerPageData.entries).toHaveLength(1);
+		expect(workerPageData.total).toBe(3);
+		expect(workerPageData.hasMore).toBe(true);
+		expect(workerPageData.entries[0]?.keyId).toBe("a");
+		expect(workerPageData.entries[0]?.evidenceDetails).toBeDefined();
+		expect(workerPage.content).toContain("<ariadne-untrusted");
+		expect(workerPage.content).toContain(`nextBefore=${workerPageData.nextBefore ?? ""}`);
+		expect(host.entries.length).toBe(beforeEntries);
+		expect(host.branchEntries.length).toBe(beforeBranchEntries);
 
 		expect(recallDetails(await ok(host, "recall", { kind: ["decision"] })).entries[0]?.id).toBe(
 			"decision:0",
@@ -354,7 +367,7 @@ describe("recall tool integration", () => {
 		await host.fire("session_start", { agent: MAIN });
 
 		const before = host.branchEntries.length;
-		const defaults = recallDetails(await ok(host, "recall", {}));
+		const defaults = recallDetails(await ok(host, "recall", {}, SUB));
 		expect(defaults.total).toBe(1);
 		expect(defaults.entries.map(entry => entry.id)).toEqual(["f-active"]);
 		const all = recallDetails(await ok(host, "recall", { includeInactive: true }));
@@ -552,6 +565,86 @@ describe("recall pure read model and replay", () => {
 		});
 	});
 
+	test("v1 and v2 branch facts normalize deterministically during replay and projection", () => {
+		const legacyBranch = (): Record<string, unknown> => ({
+			id: "b1",
+			role: "explore",
+			scope: "Inspect the target",
+			entryPoints: [],
+			covers: "a",
+			angle: "angle-a",
+			contractRev: 1,
+			status: "checkpointed",
+			createdAt: BASE,
+			updatedAt: BASE + 10,
+			leaseUntil: 0,
+			attempts: [
+				{
+					at: BASE + 10,
+					angle: "angle-a",
+					outcome: "progress",
+					summary: "collected",
+					facts: [{ text: "legacy fact", evidence: [{ kind: "path", value: "proof.txt" }] }],
+					evidence: [],
+					candidateIntents: [],
+				},
+			],
+			checkpoint: {
+				at: BASE + 10,
+				stage: "map",
+				stageChangedAt: BASE + 10,
+				evidence: [],
+				facts: [{ text: "legacy fact", evidence: [{ kind: "path", value: "proof.txt" }] }],
+				nextStep: "continue",
+			},
+			evidence: [],
+			verified: false,
+		});
+		for (const version of [1, 2]) {
+			const entries = [
+				eventEntry(1, "mode", version, { mode: true, autonomy: "autopilot" }),
+				eventEntry(2, "contract", version, contractPayload()),
+				eventEntry(3, "open", version, { branch: legacyBranch() }),
+			];
+			const replayed = replayEvents(entries, {
+				sessionId: "session-1",
+				directorAgentId: "Main",
+				autonomy: "autopilot",
+				now: BASE,
+			});
+			expect(replayed.warnings).toEqual([]);
+			const branch = replayed.state.branches["b1"];
+			expect(branch?.attempts[0]?.facts[0]?.id).toBe("legacy-fact:b1:0:0");
+			expect(branch?.attempts[0]?.facts[0]?.status).toBe("observed");
+			expect(branch?.attempts[0]?.facts[0]?.keyId).toBe("a");
+			expect(branch?.checkpoint?.facts[0]?.id).toBe("legacy-fact:b1:0:0");
+			const recalled = queryRecall(replayed.state, parseRecallQuery({}));
+			expect(recalled.total).toBe(1);
+			expect(recalled.entries[0]?.id).toBe("legacy-fact:b1:0:0");
+		}
+
+		const raw = initialState({
+			campaignId: "recall-campaign",
+			sessionId: "session-1",
+			directorAgentId: "Main",
+			autonomy: "autopilot",
+			now: BASE,
+		});
+		const unnormalized = {
+			...raw,
+			branches: {
+				b1: legacyBranch() as unknown as AriadneState["branches"][string],
+			},
+		};
+		const projected = queryRecall(unnormalized, parseRecallQuery({}));
+		expect(projected.total).toBe(1);
+		expect(projected.entries[0]).toMatchObject({
+			id: "legacy-fact:b1:0:0",
+			status: "observed",
+			keyId: "a",
+		});
+	});
+
 	test("recall clamps the page size to 100 and tie-breaks equal timestamps by id", () => {
 		const base = initialState({
 			campaignId: "recall-campaign",
@@ -567,6 +660,10 @@ describe("recall pure read model and replay", () => {
 			author: "human" as const,
 		}));
 		const state = { ...base, hints };
+		const defaults = queryRecall(state, parseRecallQuery({}));
+		expect(defaults.entries).toHaveLength(20);
+		expect(defaults.total).toBe(105);
+		expect(defaults.hasMore).toBe(true);
 		const first = queryRecall(state, parseRecallQuery({ limit: 500 }));
 		expect(first.entries).toHaveLength(100);
 		expect(first.total).toBe(105);
