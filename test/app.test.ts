@@ -3930,15 +3930,11 @@ describe("model reuse notice", () => {
 });
 
 describe("policy guard and autonomy", () => {
-	test("the main director may call every tool while the isolated-task gate and workers are unchanged", async () => {
+	test("the main director refuses default execution and file-edit tools while workers and the isolated-task gate are unchanged", async () => {
 		const host = await makeHost();
 		await enter(host);
 		for (const toolName of [
-			"bash",
-			"edit",
-			"eval",
 			"browser",
-			"ast_edit",
 			"ast_grep",
 			"wait",
 			"todo",
@@ -3949,7 +3945,6 @@ describe("policy guard and autonomy", () => {
 			"web_search",
 			"mcp__server__tool",
 			"computer",
-			"debug",
 			"github",
 			"unknown_tool",
 		]) {
@@ -3958,8 +3953,18 @@ describe("policy guard and autonomy", () => {
 		for (const action of ["hover", "rename"]) {
 			expect((await host.fire("tool_call", { agent: MAIN, toolName: "lsp", input: { action } }))?.block).not.toBe(true);
 		}
+		for (const toolName of ["bash", "edit", "eval", "ast_edit", "debug", "security_scan"]) {
+			const blocked = await host.fire("tool_call", { agent: MAIN, toolName, input: {} });
+			expect(blocked?.block).toBe(true);
+			expect(blocked?.reason).toContain("DIRECTOR_TOOL_BLOCKED");
+			expect(blocked?.reason).toContain(toolName);
+			expect(blocked?.reason).toContain("Open a Branch and dispatch a Worker");
+			expect(blocked?.reason).toContain("/ariadne off");
+		}
 		for (const path of ["notes.txt", "local://x", "vault://x", "file://x", "out://report", "agent://b1", "proc://b1/kill"]) {
-			expect((await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path } }))?.block).not.toBe(true);
+			const blocked = await host.fire("tool_call", { agent: MAIN, toolName: "write", input: { path } });
+			expect(blocked?.block).toBe(true);
+			expect(blocked?.reason).toContain("DIRECTOR_TOOL_BLOCKED");
 		}
 		expect((await host.fire("tool_call", { agent: SUB, toolName: "bash", input: {} }))?.block).not.toBe(true);
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "task", input: { isolated: true } }))?.block).toBe(true);
@@ -4040,7 +4045,7 @@ describe("policy guard and autonomy", () => {
 	});
 
 	test("chair confirms, autopilot skips, and observer blocks writes and dispatch", async () => {
-		const host = await makeHost();
+		const host = await makeHost({ config: { directorBlockedTools: [] } });
 		await enter(host);
 		await host.runCommand("ariadne", "autonomy chair");
 		host.setConfirm(false);

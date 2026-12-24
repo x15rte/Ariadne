@@ -14,6 +14,18 @@ export type DirectorToolPolicyConfig = Pick<
 	"directorToolMode" | "directorBlockedTools" | "directorAllowedTools"
 >;
 
+/** Whether the Director tool policy allows a single tool name; Campaign tools are immune. */
+export function isDirectorToolAllowed(
+	policy: DirectorToolPolicy,
+	toolName: string,
+	campaignTools: readonly string[],
+): boolean {
+	if (campaignTools.includes(toolName)) return true;
+	return policy.mode === "block"
+		? !policy.blockedTools.includes(toolName)
+		: policy.allowedTools.includes(toolName);
+}
+
 export function resolveDirectorToolPolicy(config: DirectorToolPolicyConfig): ResolvedDirectorToolPolicy {
 	if (config.directorToolMode === "allow") {
 		if (config.directorAllowedTools === undefined) {
@@ -80,11 +92,8 @@ export function computeDirectorToolSurface(input: DirectorToolSurfaceInput): Dir
 	};
 
 	if (input.policy.mode === "block") {
-		const blocked = new Set(
-			input.policy.blockedTools.filter(name => !campaignSet.has(name)),
-		);
 		for (const name of active) {
-			if (!blocked.has(name)) add(name);
+			if (isDirectorToolAllowed(input.policy, name, campaign)) add(name);
 		}
 		for (const name of campaign) add(name);
 	} else {

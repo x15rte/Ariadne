@@ -746,10 +746,13 @@ export function registerMode(
 		const decision = decideToolCall({
 			mode: state.mode,
 			autonomy: state.autonomy,
+			agentKind: event.agent.kind,
 			toolName,
 			input,
 			isolationPreset: config.isolationPreset,
 			branches: Object.values(state.branches),
+			policy: effectiveDirectorToolPolicy(config),
+			campaignTools: tools.names,
 		});
 		if (decision.confirmContract) {
 			const approved = await host.ui.confirm("Ariadne: approve this contract?");

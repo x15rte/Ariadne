@@ -69,7 +69,8 @@ describe("end-to-end fan-out and convergence", () => {
 		const read = await host.fire("tool_call", { agent: MAIN, toolName: "read", input: { path: "x" } });
 		expect(read?.block).not.toBe(true);
 		const bash = await host.fire("tool_call", { agent: MAIN, toolName: "bash", input: {} });
-		expect(bash?.block).not.toBe(true);
+		expect(bash?.block).toBe(true);
+		expect(bash?.reason).toContain("DIRECTOR_TOOL_BLOCKED");
 
 		await ok(host, "open_branch_for_intent", {
 			id: "recon",

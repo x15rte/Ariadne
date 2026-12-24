@@ -1,6 +1,8 @@
 import { ARIADNE_TOOL_NAMES, TOOL_CATALOG } from "./catalog";
 import type { Autonomy } from "./config";
 import { isLive, type Branch } from "./ledger";
+import { isDirectorToolAllowed, type DirectorToolPolicy } from "./tool-policy";
+import type { AgentIdentity } from "./types";
 
 const OBSERVER_BLOCKED_TOOLS: Record<string, true> = { task: true };
 for (const name of ARIADNE_TOOL_NAMES) {
@@ -45,10 +47,13 @@ export interface GuardDecision {
 export interface GuardFacts {
 	mode: boolean;
 	autonomy: Autonomy;
+	agentKind: AgentIdentity["kind"];
 	toolName: string;
 	input: Record<string, unknown>;
 	isolationPreset: string | undefined;
 	branches: readonly Branch[];
+	policy: DirectorToolPolicy;
+	campaignTools: readonly string[];
 }
 
 function block(reason: string): GuardDecision {
@@ -71,6 +76,14 @@ export function decideToolCall(facts: GuardFacts): GuardDecision {
 		if (toolName === "write" && (target.startsWith("agent://") || /^proc:\/\/[^/]+\/kill\/?$/.test(target))) {
 			return block("OBSERVER_BLOCKED: observer autonomy cannot steer or kill workers.");
 		}
+	}
+	if (
+		facts.agentKind === "main" &&
+		!isDirectorToolAllowed(facts.policy, toolName, facts.campaignTools)
+	) {
+		return block(
+			`DIRECTOR_TOOL_BLOCKED: ${toolName} is not available to the Director under the configured tool policy. Open a Branch and dispatch a Worker, or have the Chair run /ariadne off.`,
+		);
 	}
 	if (toolName === "task" && taskIsIsolated(input)) {
 		const names = taskNames(input);

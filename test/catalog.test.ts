@@ -128,10 +128,16 @@ const DIRECTOR_HELP_LINES: readonly (readonly [AriadneToolName, string])[] = [
 const GUARD_FACTS: GuardFacts = {
 	mode: true,
 	autonomy: "observer",
+	agentKind: "main",
 	toolName: "board",
 	input: {},
 	isolationPreset: undefined,
 	branches: [],
+	policy: {
+		mode: "block",
+		blockedTools: ["bash", "eval", "debug", "edit", "write", "ast_edit", "security_scan"],
+	},
+	campaignTools: ARIADNE_TOOL_NAMES,
 };
 
 describe("Ariadne tool catalog", () => {

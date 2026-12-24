@@ -2,6 +2,19 @@ import { describe, expect, test } from "bun:test";
 import { ARIADNE_TOOL_NAMES } from "../src/ariadne/catalog";
 import { decideToolCall, type GuardDecision, type GuardFacts } from "../src/ariadne/guard";
 import type { Branch } from "../src/ariadne/ledger";
+import type { DirectorToolPolicy } from "../src/ariadne/tool-policy";
+
+const DEFAULT_BLOCKED = ["bash", "eval", "debug", "edit", "write", "ast_edit", "security_scan"] as const;
+const CAMPAIGN_TOOLS = ARIADNE_TOOL_NAMES;
+const BLOCK_POLICY: DirectorToolPolicy = { mode: "block", blockedTools: DEFAULT_BLOCKED };
+const WRITE_ALLOWED_POLICY: DirectorToolPolicy = { mode: "block", blockedTools: [] };
+
+function directorBlocked(toolName: string): { kind: "block"; reason: string } {
+	return {
+		kind: "block",
+		reason: `DIRECTOR_TOOL_BLOCKED: ${toolName} is not available to the Director under the configured tool policy. Open a Branch and dispatch a Worker, or have the Chair run /ariadne off.`,
+	};
+}
 
 function branch(overrides: Partial<Branch> = {}): Branch {
 	return {
@@ -26,10 +39,13 @@ function branch(overrides: Partial<Branch> = {}): Branch {
 const FACTS: GuardFacts = {
 	mode: true,
 	autonomy: "autopilot",
+	agentKind: "main",
 	toolName: "read",
 	input: {},
 	isolationPreset: undefined,
 	branches: [],
+	policy: BLOCK_POLICY,
+	campaignTools: CAMPAIGN_TOOLS,
 };
 
 function decide(overrides: Partial<GuardFacts>): GuardDecision {
@@ -68,14 +84,37 @@ describe("observer autonomy", () => {
 		}
 	});
 
-	test("allows observer-safe writes and reads", () => {
-		expect(decide({ autonomy: "observer", toolName: "write", input: { path: "out://report" } }).outcome).toEqual({
-			kind: "allow",
-		});
-		expect(decide({ autonomy: "observer", toolName: "write", input: { path: "notes.txt" } }).outcome).toEqual({
-			kind: "allow",
-		});
+	test("allows observer-safe writes and reads when the Director policy allows write", () => {
+		expect(
+			decide({
+				autonomy: "observer",
+				policy: WRITE_ALLOWED_POLICY,
+				toolName: "write",
+				input: { path: "out://report" },
+			}).outcome,
+		).toEqual({ kind: "allow" });
+		expect(
+			decide({
+				autonomy: "observer",
+				policy: WRITE_ALLOWED_POLICY,
+				toolName: "write",
+				input: { path: "notes.txt" },
+			}).outcome,
+		).toEqual({ kind: "allow" });
 		expect(decide({ autonomy: "observer", toolName: "read", input: {} }).outcome).toEqual({ kind: "allow" });
+	});
+
+	test("applies the Director tool policy after observer blocks", () => {
+		expect(decide({ autonomy: "observer", toolName: "write", input: { path: "out://report" } }).outcome).toEqual(
+			directorBlocked("write"),
+		);
+		expect(decide({ autonomy: "observer", toolName: "bash", input: {} }).outcome).toEqual(
+			directorBlocked("bash"),
+		);
+		expect(decide({ autonomy: "observer", toolName: "write", input: { path: "agent://b1" } }).outcome).toEqual({
+			kind: "block",
+			reason: "OBSERVER_BLOCKED: observer autonomy cannot steer or kill workers.",
+		});
 	});
 });
 
@@ -166,8 +205,8 @@ describe("contract confirmation", () => {
 	});
 });
 
-describe("prompt-level tool discipline", () => {
-	test("allows read-only, campaign, and unclassified tools", () => {
+describe("director tool policy guard", () => {
+	test("allows read-only, planning, campaign, and unlisted tools under the default block policy", () => {
 		for (const toolName of [
 			"read",
 			"grep",
@@ -177,7 +216,10 @@ describe("prompt-level tool discipline", () => {
 			"web_search",
 			"wait",
 			"todo",
+			"task",
 			"lsp",
+			"browser",
+			"contract",
 			"board",
 			"retro",
 			"report",
@@ -187,16 +229,77 @@ describe("prompt-level tool discipline", () => {
 		]) {
 			expect(decide({ toolName, input: { action: "hover" } }).outcome).toEqual({ kind: "allow" });
 		}
+		expect(decide({ toolName: "lsp", input: { action: "rename" } }).outcome).toEqual({ kind: "allow" });
 	});
 
-	test("allows execution and file edits", () => {
-		for (const toolName of ["bash", "edit", "eval", "browser", "ast_edit"]) {
-			expect(decide({ toolName, input: {} }).outcome).toEqual({ kind: "allow" });
+	test("blocks every default blocked tool with DIRECTOR_TOOL_BLOCKED and both fixes", () => {
+		for (const toolName of DEFAULT_BLOCKED) {
+			const outcome = decide({ toolName, input: {} }).outcome;
+			expect(outcome).toEqual(directorBlocked(toolName));
+			if (outcome.kind === "block") {
+				expect(outcome.reason.startsWith("DIRECTOR_TOOL_BLOCKED")).toBe(true);
+				expect(outcome.reason).toContain(toolName);
+				expect(outcome.reason).toContain("Open a Branch and dispatch a Worker");
+				expect(outcome.reason).toContain("/ariadne off");
+			}
 		}
-		expect(decide({ toolName: "lsp", input: { action: "rename" } }).outcome).toEqual({ kind: "allow" });
 		for (const path of ["notes.txt", "local://x", "out://report", "agent://b1", "proc://b1/kill"]) {
-			expect(decide({ toolName: "write", input: { path } }).outcome).toEqual({ kind: "allow" });
+			expect(decide({ toolName: "write", input: { path } }).outcome).toEqual(directorBlocked("write"));
 		}
+	});
+
+	test("allows a custom configured block list to block configured names", () => {
+		const policy: DirectorToolPolicy = { mode: "block", blockedTools: ["lsp", "bash"] };
+		expect(decide({ policy, toolName: "lsp" }).outcome).toEqual(directorBlocked("lsp"));
+		expect(decide({ policy, toolName: "bash" }).outcome).toEqual(directorBlocked("bash"));
+		expect(decide({ policy, toolName: "edit" }).outcome).toEqual({ kind: "allow" });
+	});
+
+	test("Campaign tools pass even when listed in the configured block list", () => {
+		const policy: DirectorToolPolicy = {
+			mode: "block",
+			blockedTools: ["contract", "open_branch", "task", "bash"],
+		};
+		for (const toolName of ["contract", "open_branch"]) {
+			expect(decide({ policy, toolName }).outcome).toEqual({ kind: "allow" });
+		}
+		expect(decide({ policy, toolName: "task" }).outcome).toEqual(directorBlocked("task"));
+		expect(decide({ policy, toolName: "bash" }).outcome).toEqual(directorBlocked("bash"));
+	});
+
+	test("allow mode blocks non-Campaign tools outside the allowed list and passes allowed and Campaign tools", () => {
+		const policy: DirectorToolPolicy = {
+			mode: "allow",
+			allowedTools: ["read", "lsp", "contract"],
+		};
+		for (const toolName of ["read", "lsp", "contract", "board", "report"]) {
+			expect(decide({ policy, toolName }).outcome).toEqual({ kind: "allow" });
+		}
+		for (const toolName of ["bash", "write", "browser", "custom_tool", "mcp__server__tool"]) {
+			expect(decide({ policy, toolName }).outcome).toEqual(directorBlocked(toolName));
+		}
+	});
+
+	test("allow mode with an empty list blocks every non-Campaign tool", () => {
+		const policy: DirectorToolPolicy = { mode: "allow", allowedTools: [] };
+		for (const toolName of ["read", "bash", "lsp", "custom_tool"]) {
+			expect(decide({ policy, toolName }).outcome).toEqual(directorBlocked(toolName));
+		}
+		for (const toolName of ["contract", "board", "suggest"]) {
+			expect(decide({ policy, toolName }).outcome).toEqual({ kind: "allow" });
+		}
+	});
+
+	test("Worker calls are never blocked by the Director tool policy", () => {
+		for (const toolName of ["bash", "eval", "debug", "edit", "write", "ast_edit", "security_scan"]) {
+			expect(decide({ agentKind: "sub", toolName, input: { path: "notes.txt" } }).outcome).toEqual({
+				kind: "allow",
+			});
+		}
+		const allowPolicy: DirectorToolPolicy = { mode: "allow", allowedTools: [] };
+		expect(decide({ agentKind: "sub", policy: allowPolicy, toolName: "bash" }).outcome).toEqual({
+			kind: "allow",
+		});
 	});
 });
 
