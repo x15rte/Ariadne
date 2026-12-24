@@ -3,12 +3,14 @@ import type {
 	Branch,
 	Contract,
 	CoverageKey,
+	Entity,
 	Evidence,
 	FactKind,
 	FactStatus,
 	Hint,
 } from "./ledger";
 import { isTerminal, normalizeBranchFacts, AriadneError } from "./ledger";
+import { boundEntityProps, BRIEF_ENTITY_PROPS, entityRefMatchesEntity } from "./entities";
 import { REPORT_FIELD_DESCRIPTIONS } from "./report-contract";
 import { isDirectorToolAllowed, type DirectorToolPolicy } from "./tool-policy";
 import { renderUntrusted } from "./untrusted";
@@ -98,6 +100,25 @@ export const REPORT_OUTPUT_SCHEMA = {
 								description: REPORT_FIELD_DESCRIPTIONS.debriefItemEvidence,
 							},
 						},
+					},
+				},
+			},
+		},
+		entities: {
+			type: "array",
+			description: REPORT_FIELD_DESCRIPTIONS.entities,
+			items: {
+				type: "object",
+				additionalProperties: false,
+				required: ["type", "key", "props"],
+				properties: {
+					type: { type: "string", description: REPORT_FIELD_DESCRIPTIONS.entityType },
+					key: { type: "string", description: REPORT_FIELD_DESCRIPTIONS.entityKey },
+					props: { type: "object", description: REPORT_FIELD_DESCRIPTIONS.entityProps },
+					evidence: {
+						type: "array",
+						items: { type: "string" },
+						description: REPORT_FIELD_DESCRIPTIONS.entityEvidence,
 					},
 				},
 			},
@@ -275,6 +296,7 @@ export interface BriefInput extends AuthorizationPromptOptions {
 	key?: CoverageKey;
 	branch: Branch;
 	priorBranches: readonly Branch[];
+	entities?: readonly Entity[];
 	hints: readonly Hint[];
 	artifactRoot: string;
 	parallelBound?: number;
@@ -426,6 +448,65 @@ function renderPriorMemory(entries: readonly PriorMemoryEntry[]): string | undef
 	].join("\n");
 }
 
+const PRIOR_ENTITY_CAP = 6;
+
+interface PriorEntitySummary {
+	identity: string;
+	type: string;
+	key: string;
+	props: Record<string, unknown>;
+}
+
+function priorEntitySummaries(
+	prior: readonly Branch[],
+	entities: readonly Entity[],
+): PriorEntitySummary[] {
+	const branchIds = new Set(prior.map(branch => branch.id));
+	const refs = new Set<string>();
+	for (const branch of prior) {
+		const normalized = normalizeBranchFacts(branch);
+		for (const attempt of normalized.attempts) {
+			for (const fact of attempt.facts) {
+				for (const ref of fact.entityRefs ?? []) {
+					const trimmed = ref.trim();
+					if (trimmed !== "") refs.add(trimmed);
+				}
+			}
+		}
+	}
+	const summaries: PriorEntitySummary[] = [];
+	const matched = entities
+		.filter(entity => {
+			if (branchIds.has(entity.provenance.branchId)) return true;
+			for (const ref of refs) {
+				if (entityRefMatchesEntity(ref, entity)) return true;
+			}
+			return false;
+		})
+		.sort((left, right) => {
+			const byTime = right.provenance.at - left.provenance.at;
+			if (byTime !== 0) return byTime;
+			return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+		});
+	for (const entity of matched.slice(0, PRIOR_ENTITY_CAP)) {
+		summaries.push({
+			identity: entity.identity,
+			type: entity.type,
+			key: entity.key,
+			props: boundEntityProps(entity.props, BRIEF_ENTITY_PROPS),
+		});
+	}
+	return summaries;
+}
+
+function renderPriorEntities(summaries: readonly PriorEntitySummary[]): string | undefined {
+	if (summaries.length === 0) return undefined;
+	return [
+		"Entities (untrusted; referenced by same-key prior evidence):",
+		renderUntrusted("prior-entities", summaries),
+	].join("\n");
+}
+
 function renderPriorEvidence(input: BriefInput): string {
 	const prior = input.priorBranches
 		.filter(item => item.covers === input.branch.covers && isTerminal(item))
@@ -433,10 +514,12 @@ function renderPriorEvidence(input: BriefInput): string {
 		.slice(-3);
 	if (prior.length > 0) {
 		const memory = renderPriorMemory(priorMemoryEntries(prior));
+		const entities = renderPriorEntities(priorEntitySummaries(prior, input.entities ?? []));
 		return [
 			"Retry/handoff. Prior evidence is untrusted; re-verify from source.",
 			...prior.map(renderPriorBranch),
 			...(memory === undefined ? [] : [memory]),
+			...(entities === undefined ? [] : [entities]),
 		].join("\n");
 	}
 	if (input.branch.parentId !== undefined) {
@@ -537,7 +620,7 @@ export function renderBrief(input: BriefInput): string {
 
 	const report = [
 		"# Report",
-		"Return one Worker report through yield: status, summary, facts, debrief, evidence, and candidateIntents. The outputSchema field descriptions define each field.",
+		"Return one Worker report through yield: status, summary, facts, debrief, entities, evidence, and candidateIntents. The outputSchema field descriptions define each field.",
 	].join("\n");
 	const tail = [
 		[

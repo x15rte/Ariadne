@@ -17,4 +17,12 @@ export const REPORT_FIELD_DESCRIPTIONS = {
 	debriefItemEvidence:
 		"path:, manifest:, or cmd: locators for this entry; omit to inherit the report evidence.",
 	candidateIntents: "Advisory directions for the Director; never an Intent write.",
+	entities:
+		"Optional non-secret Entities; each names a target object by type and case-preserving key with JSON props, merges by normalized type and key without overwriting existing values, and rejects secret-like props.",
+	entityType: "Entity type; trimmed and lowercased, such as host, service, or endpoint.",
+	entityKey: "Entity key; trimmed with internal whitespace collapsed and case preserved, such as web-01.",
+	entityProps:
+		"JSON-compatible Entity properties: scalars, arrays, or plain objects; secret-like keys or values are rejected.",
+	entityEvidence:
+		"Optional path:, manifest:, or cmd: locators for this Entity; omit to inherit the report evidence.",
 } as const;

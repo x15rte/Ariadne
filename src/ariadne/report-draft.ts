@@ -4,9 +4,11 @@ import type {
 	ReportDraft,
 	ReportDraftDebrief,
 	ReportDraftDebriefItem,
+	ReportDraftEntity,
 	ReportDraftFact,
 } from "./ledger";
-import { FACT_KINDS } from "./ledger";
+import { AriadneError, FACT_KINDS } from "./ledger";
+import { parseEntityFields, type ParsedEntityFields } from "./entities";
 
 const DRAFT_OUTCOMES: Record<string, true> = {
 	progress: true,
@@ -177,6 +179,38 @@ function parseDebrief(value: unknown, reportEvidence: readonly string[]): Report
 	return { falsifiedClaims, observedDeltas };
 }
 
+/** Undefined means a malformed entity list; null items are rejected as malformed. */
+function parseDraftEntities(
+	value: unknown,
+	reportEvidence: readonly string[],
+): ReportDraftEntity[] | undefined {
+	if (value === undefined || value === null) return [];
+	if (!Array.isArray(value)) return undefined;
+	const entities: ReportDraftEntity[] = [];
+	for (const raw of value) {
+		if (raw === undefined || raw === null) return undefined;
+		let parsed: ParsedEntityFields;
+		try {
+			parsed = parseEntityFields(raw, "entities");
+		} catch (error) {
+			if (error instanceof AriadneError) return undefined;
+			throw error;
+		}
+		const record = objectValue(raw);
+		if (record === undefined) return undefined;
+		const own = evidenceItems(record["evidence"]);
+		if (own === undefined) return undefined;
+		const evidence = own.length > 0 ? own : [...reportEvidence];
+		entities.push({
+			type: parsed.type,
+			key: parsed.key,
+			props: parsed.props,
+			...(evidence.length === 0 ? {} : { evidence }),
+		});
+	}
+	return entities;
+}
+
 function parseStructured(input: ReportDraftInput, payload: Record<string, unknown>): ReportDraft | undefined {
 	const outcome = draftOutcome(payload["status"]);
 	if (outcome === undefined) return undefined;
@@ -188,6 +222,8 @@ function parseStructured(input: ReportDraftInput, payload: Record<string, unknow
 	if (facts === undefined) return undefined;
 	const debrief = parseDebrief(payload["debrief"], evidence);
 	if (debrief === null) return undefined;
+	const entities = parseDraftEntities(payload["entities"], evidence);
+	if (entities === undefined) return undefined;
 	return {
 		at: input.at,
 		outcome,
@@ -196,6 +232,7 @@ function parseStructured(input: ReportDraftInput, payload: Record<string, unknow
 		facts,
 		candidateIntents: stringItems(payload["candidateIntents"]),
 		...(debrief === undefined ? {} : { debrief }),
+		...(entities.length === 0 ? {} : { entities }),
 	};
 }
 

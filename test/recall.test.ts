@@ -902,3 +902,574 @@ describe("recall pure read model and replay", () => {
 		expect(second.nextBefore).toBeNull();
 	});
 });
+
+describe("recall entities and replay", () => {
+	test("v4 entity events replay into state and are idempotent across replays", () => {
+		const entity = {
+			id: "entity-1",
+			type: "host",
+			key: "Web 01",
+			identity: "host:Web 01",
+			props: { os: "linux", ports: [80, 443] },
+			provenance: { author: "worker" as const, branchId: "b1", attemptAt: BASE + 20, at: BASE + 20 },
+			evidence: [{ kind: "path" as const, value: "proof.txt" }],
+		};
+		const entries = [
+			eventEntry(1, "mode", 4, { mode: true, autonomy: "autopilot" }),
+			eventEntry(2, "contract", 4, contractPayload()),
+			eventEntry(3, "entity", 4, { entities: [entity] }),
+		];
+		const first = replayEvents(entries, {
+			sessionId: "session-1",
+			directorAgentId: "Main",
+			autonomy: "autopilot",
+			now: BASE,
+		});
+		expect(first.warnings).toEqual([]);
+		expect(first.state.entities).toEqual([entity]);
+		const second = replayEvents(entries, {
+			sessionId: "session-1",
+			directorAgentId: "Main",
+			autonomy: "autopilot",
+			now: BASE,
+		});
+		expect(second.state.entities).toEqual(first.state.entities);
+	});
+
+	test("recall exposes entity entries, filters by identity and refs, and shapes summary and full detail", () => {
+		const base = initialState({
+			campaignId: "recall-campaign",
+			sessionId: "session-1",
+			directorAgentId: "Main",
+			autonomy: "autopilot",
+			now: BASE,
+		});
+		const evidence = [{ kind: "path" as const, value: "proof.txt" }];
+		const longValue = "x".repeat(2_400);
+		const entity = {
+			id: "entity-1",
+			type: "host",
+			key: "Web 01",
+			identity: "host:Web 01",
+			props: { os: "linux", ports: [80, 443], meta: { role: "edge" }, long: longValue },
+			provenance: { author: "worker" as const, branchId: "b1", attemptAt: BASE + 100, at: BASE + 100 },
+			evidence,
+		};
+		const branch = {
+			id: "b1",
+			role: "explore" as const,
+			scope: "Probe web",
+			entryPoints: [],
+			covers: "a",
+			angle: "angle-a",
+			contractRev: 1,
+			status: "checkpointed" as const,
+			createdAt: BASE,
+			updatedAt: BASE + 50,
+			leaseUntil: 0,
+			attempts: [
+				{
+					at: BASE + 50,
+					angle: "angle-a",
+					outcome: "progress" as const,
+					summary: "found web",
+					facts: [
+						{
+							id: "fact-1",
+							text: "web is up",
+							status: "observed" as const,
+							kind: "fact" as const,
+							keyId: "a",
+							entityRefs: ["host:Web 01"],
+							evidence,
+							provenance: { branchId: "b1", attemptAt: BASE + 50 },
+						},
+					],
+					evidence,
+					candidateIntents: [],
+				},
+			],
+			evidence,
+			verified: false,
+		};
+		const state: AriadneState = { ...base, branches: { b1: branch }, entities: [entity] };
+
+		const summary = queryRecall(state, parseRecallQuery({}));
+		expect(summary.total).toBe(2);
+		const entitySummary = summary.entries.find(entry => entry.kind === "entity");
+		expect(entitySummary).toEqual({
+			id: "entity-1",
+			kind: "entity",
+			status: "observed",
+			entityRefs: [],
+			tags: [],
+			text: "host:Web 01",
+			type: "host",
+			key: "Web 01",
+			identity: "host:Web 01",
+			evidence: ["path:proof.txt"],
+			provenance: {
+				author: "worker",
+				at: BASE + 100,
+				branchId: "b1",
+				attemptAt: BASE + 100,
+			},
+			createdAt: BASE + 100,
+		});
+		expect(entitySummary).not.toHaveProperty("props");
+		expect(entitySummary).not.toHaveProperty("evidenceDetails");
+
+		const full = queryRecall(state, parseRecallQuery({ kind: ["entity"], detail: "full" }));
+		expect(full.total).toBe(1);
+		expect(full.entries[0]?.kind).toBe("entity");
+		expect(full.entries[0]?.props).toEqual({
+			long: expect.stringMatching(/\.\.\.$/),
+			meta: { role: "edge" },
+			os: "linux",
+			ports: [80, 443],
+		});
+		expect(full.entries[0]?.props?.["long"]).not.toBe(longValue);
+		expect(full.entries[0]?.evidenceDetails).toEqual(evidence);
+
+		const byType = queryRecall(state, parseRecallQuery({ entity: "host" }));
+		expect(byType.entries.map(entry => entry.kind)).toEqual(["entity", "fact"]);
+		const byIdentity = queryRecall(state, parseRecallQuery({ entity: "host:Web 01" }));
+		expect(byIdentity.entries.map(entry => entry.kind)).toEqual(["entity", "fact"]);
+		const byNormalized = queryRecall(state, parseRecallQuery({ entity: " HOST:Web   01 " }));
+		expect(byNormalized.entries.map(entry => entry.kind)).toEqual(["entity", "fact"]);
+		const byProp = queryRecall(state, parseRecallQuery({ q: "edge" }));
+		expect(byProp.entries.map(entry => entry.id)).toEqual(["entity-1"]);
+		const byOther = queryRecall(state, parseRecallQuery({ entity: "service" }));
+		expect(byOther.total).toBe(0);
+	});
+});
+
+describe("worker Entity brief integration", () => {
+	test("the brief projects referenced same-key Entity summaries, capped at six with bounded props", async () => {
+		const host = await makeHost();
+		await host.runCommand("ariadne");
+		await ok(host, "contract", {
+			goal: "Brief entities",
+			covers: [
+				{ id: "a", description: "Key A", required: true },
+				{ id: "b", description: "Key B", required: false },
+			],
+		});
+		const open = async (id: string, covers: string, timeGap = 1_000): Promise<void> => {
+			host.advance(timeGap);
+			await ok(host, "open_branch", {
+				id,
+				role: "explore",
+				scope: `Probe ${id}`,
+				entryPoints: ["src"],
+				covers,
+				angle: `angle-${id}`,
+			});
+		};
+		const report = async (
+			id: string,
+			outcome: string,
+			extra: Record<string, unknown> = {},
+		): Promise<ToolResult> =>
+			ok(host, "report", {
+				id,
+				outcome,
+				summary: `${id} ${outcome}`,
+				...(outcome === "refuted" ? { evidence: [`cmd:${id}`] } : {}),
+				...extra,
+			});
+
+		await open("b0", "a");
+		await report("b0", "blocked", {
+			entities: [{ type: "service", key: "old", props: { port: 1 } }],
+		});
+		await open("b1", "a");
+		await report("b1", "blocked", {
+			entities: [{ type: "service", key: "s1", props: { port: 2 } }],
+		});
+		await open("b2", "a");
+		await report("b2", "blocked", {
+			entities: [{ type: "service", key: "s2", props: { port: 3 } }],
+		});
+		await open("bOther", "b");
+		await report("bOther", "blocked", {
+			entities: [
+				{ type: "service", key: "external", props: { port: 4 } },
+				{ type: "service", key: "unrelated", props: { port: 5 } },
+			],
+		});
+		await open("b3", "a");
+		await report("b3", "refuted", {
+			facts: [{ text: "external service noted", entityRefs: ["service:external"] }],
+			entities: [
+				{ type: "service", key: "s3a", props: { note: "x".repeat(200) } },
+				{ type: "service", key: "s3b", props: { port: 7 } },
+				{ type: "service", key: "s3c", props: { port: 8 } },
+				{ type: "service", key: "s3d", props: { port: 9 } },
+			],
+		});
+		await ok(host, "hint", { text: "Brief hint stays" });
+		host.advance(1_000);
+		const openedResult = await ok(host, "open_branch", {
+			id: "b4",
+			role: "explore",
+			scope: "Probe b4",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-b4",
+		});
+		const openedDetails = openedResult.details;
+		const brief =
+			typeof openedDetails === "object" &&
+			openedDetails !== null &&
+			"brief" in openedDetails &&
+			typeof openedDetails.brief === "string"
+				? openedDetails.brief
+				: "";
+		expect(brief).toContain("Retry/handoff");
+		expect(brief).toContain("# Chair guidance\n- Brief hint stays");
+		expect(brief).toContain('<ariadne-untrusted label="prior-memory">');
+		const memoryMatch = brief.match(/<ariadne-untrusted label="prior-memory">\n(.*)\n<\/ariadne-untrusted>/);
+		expect(memoryMatch?.[1]).toBeDefined();
+		const memory = JSON.parse(memoryMatch?.[1] ?? "[]") as { kind: string }[];
+		expect(memory.length).toBeLessThanOrEqual(8);
+		expect(memory[0]?.kind).toBe("negative");
+
+		const entityMatch = brief.match(/<ariadne-untrusted label="prior-entities">\n(.*)\n<\/ariadne-untrusted>/);
+		expect(entityMatch?.[1]).toBeDefined();
+		const entities = JSON.parse(entityMatch?.[1] ?? "[]") as {
+			identity: string;
+			type: string;
+			key: string;
+			props: Record<string, unknown>;
+		}[];
+		expect(entities).toHaveLength(6);
+		expect(new Set(entities.map(entity => entity.identity))).toEqual(
+			new Set([
+				"service:s3a",
+				"service:s3b",
+				"service:s3c",
+				"service:s3d",
+				"service:external",
+				"service:s2",
+			]),
+		);
+		const longEntity = entities.find(entity => entity.identity === "service:s3a");
+		expect(typeof longEntity?.props["note"]).toBe("string");
+		expect(String(longEntity?.props["note"])).toMatch(/\.\.\.$/);
+		expect(String(longEntity?.props["note"]).length).toBeLessThanOrEqual(80);
+		for (const excluded of ["service:old", "service:s1", "service:unrelated"]) {
+			expect(brief).not.toContain(excluded);
+		}
+	});
+});
+
+describe("worker Entity report and recall integration", () => {
+	async function setup(): Promise<FakeHost> {
+		const host = await makeHost();
+		await host.runCommand("ariadne");
+		await ok(host, "contract", {
+			goal: "Track entities",
+			covers: [{ id: "a", description: "Key A", required: true }],
+		});
+		return host;
+	}
+
+	test("report merges Entities, returns conflicts, and recall exposes summary and full views", async () => {
+		const host = await setup();
+		await ok(host, "open_branch", {
+			id: "b1",
+			role: "explore",
+			scope: "Probe web",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-b1",
+		});
+		host.advance(1_000);
+		const first = await ok(host, "report", {
+			id: "b1",
+			outcome: "blocked",
+			summary: "Found web",
+			evidence: ["path:proof.txt"],
+			entities: [
+				{
+					type: " Host ",
+					key: " Web   01 ",
+					props: { os: "linux", ports: [80, 443], meta: { owner: "alice", region: "us" }, note: "" },
+				},
+			],
+		});
+		const firstDetails = first.details as {
+			entities: {
+				id: string;
+				type: string;
+				key: string;
+				identity: string;
+				props: Record<string, unknown>;
+				provenance: { author: string; branchId: string; attemptAt: number; at: number };
+				evidence: { kind: string; value: string }[];
+			}[];
+			conflicts: unknown[];
+		};
+		expect(firstDetails.entities).toHaveLength(1);
+		expect(firstDetails.entities[0]).toMatchObject({
+			type: "host",
+			key: "Web 01",
+			identity: "host:Web 01",
+			props: { os: "linux", ports: [80, 443], meta: { owner: "alice", region: "us" }, note: "" },
+			provenance: { author: "worker", branchId: "b1" },
+			evidence: [{ kind: "path", value: "proof.txt" }],
+		});
+		expect(firstDetails.conflicts).toEqual([]);
+		expect(first.content).toContain("Entities host:Web 01");
+
+		const summary = recallDetails(await ok(host, "recall", { kind: ["entity"] }, SUB));
+		expect(summary.total).toBe(1);
+		expect(summary.entries[0]).toMatchObject({
+			kind: "entity",
+			status: "observed",
+			type: "host",
+			key: "Web 01",
+			identity: "host:Web 01",
+			text: "host:Web 01",
+			evidence: ["path:proof.txt"],
+			provenance: { author: "worker", branchId: "b1" },
+		});
+		expect(summary.entries[0]).not.toHaveProperty("props");
+		expect(summary.entries[0]).not.toHaveProperty("evidenceDetails");
+		expect(summary.entries[0]?.provenance.attemptAt).toBe(summary.entries[0]?.createdAt);
+
+		const full = recallDetails(await ok(host, "recall", { kind: ["entity"], detail: "full" }));
+		expect(full.entries[0]?.props).toEqual({
+			meta: { owner: "alice", region: "us" },
+			note: "",
+			os: "linux",
+			ports: [80, 443],
+		});
+		expect(full.entries[0]?.evidenceDetails).toEqual([{ kind: "path", value: "proof.txt" }]);
+
+		await ok(host, "open_branch", {
+			id: "b2",
+			role: "explore",
+			scope: "Recheck web",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-b2",
+		});
+		host.advance(1_000);
+		const merged = await ok(host, "report", {
+			id: "b2",
+			outcome: "blocked",
+			summary: "Rechecked web",
+			evidence: ["path:new.txt"],
+			facts: [{ text: "web answers on TLS", entityRefs: ["host:Web 01"] }],
+			entities: [
+				{
+					type: "HOST",
+					key: " Web  01 ",
+					props: {
+						os: "windows",
+						ports: [443, 8443, 8443],
+						meta: { owner: "bob", region: "eu", tier: "edge" },
+						note: "filled",
+						extra: true,
+					},
+				},
+			],
+		});
+		const mergedDetails = merged.details as {
+			entities: { props: Record<string, unknown>; evidence: { kind: string; value: string }[]; provenance: { branchId: string } }[];
+			conflicts: { identity: string; path: string; existing: unknown; incoming: unknown }[];
+		};
+		expect(mergedDetails.entities[0]?.props).toEqual({
+			extra: true,
+			meta: { owner: "alice", region: "us", tier: "edge" },
+			note: "filled",
+			os: "linux",
+			ports: [80, 443, 8443],
+		});
+		expect(mergedDetails.entities[0]?.evidence).toEqual([
+			{ kind: "path", value: "proof.txt" },
+			{ kind: "path", value: "new.txt" },
+		]);
+		expect(mergedDetails.entities[0]?.provenance.branchId).toBe("b2");
+		expect(mergedDetails.conflicts).toEqual([
+			{ identity: "host:Web 01", path: "meta.owner", existing: "alice", incoming: "bob" },
+			{ identity: "host:Web 01", path: "meta.region", existing: "us", incoming: "eu" },
+			{ identity: "host:Web 01", path: "os", existing: "linux", incoming: "windows" },
+		]);
+		expect(merged.content).toContain("Entities host:Web 01");
+		expect(merged.content).toContain("Entity conflicts host:Web 01 meta.owner");
+
+		const after = recallDetails(await ok(host, "recall", { kind: ["entity"], detail: "full" }));
+		expect(after.total).toBe(1);
+		expect(after.entries[0]?.props).toEqual({
+			extra: true,
+			meta: { owner: "alice", region: "us", tier: "edge" },
+			note: "filled",
+			os: "linux",
+			ports: [80, 443, 8443],
+		});
+		expect(after.entries[0]?.evidence).toEqual(["path:proof.txt", "path:new.txt"]);
+
+		const byType = recallDetails(await ok(host, "recall", { entity: "host" }, SUB));
+		expect(new Set(byType.entries.map(entry => entry.kind))).toEqual(new Set(["entity", "fact"]));
+		const byIdentity = recallDetails(await ok(host, "recall", { entity: "host:Web 01" }, SUB));
+		expect(new Set(byIdentity.entries.map(entry => entry.kind))).toEqual(new Set(["entity", "fact"]));
+		const byFactRef = recallDetails(await ok(host, "recall", { entity: "host:Web 01", kind: ["fact"] }));
+		expect(byFactRef.total).toBe(1);
+		expect(byFactRef.entries[0]?.entityRefs).toEqual(["host:Web 01"]);
+		const byProp = recallDetails(await ok(host, "recall", { q: "edge" }, SUB));
+		expect(byProp.entries.map(entry => entry.identity)).toEqual(["host:Web 01"]);
+	});
+
+	test("secret-like Entity props are rejected without Ledger, tool content, or warning leakage", async () => {
+		const host = await setup();
+		await ok(host, "open_branch", {
+			id: "b1",
+			role: "explore",
+			scope: "Secret entity",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-b1",
+		});
+		const entriesBefore = host.entries.length;
+		const branchEntriesBefore = host.branchEntries.length;
+		const notificationsBefore = host.notifications.length;
+		const secrets = [
+			"hunter2",
+			"Bearer abcdef123456",
+			"-----BEGIN PRIVATE KEY-----",
+			"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature",
+		];
+		const propsCases: Record<string, unknown>[] = [
+			{ password: "hunter2" },
+			{ headers: { Authorization: "Bearer abcdef123456" } },
+			{ pem: "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----" },
+			{ jwt: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature" },
+		];
+		for (const props of propsCases) {
+			const result = await host.runTool("report", {
+				id: "b1",
+				outcome: "progress",
+				summary: "Secret entity",
+				evidence: ["path:proof.txt"],
+				facts: [{ text: "valid fact must not persist either" }],
+				entities: [{ type: "host", key: "web", props }],
+			});
+			expect(result.isError).toBe(true);
+			expect(result.content).toContain("ENTITY_SECRET_REJECTED");
+			const serialized = `${result.content}\n${JSON.stringify(result.details)}`;
+			for (const secret of secrets) {
+				expect(serialized).not.toContain(secret);
+			}
+		}
+		expect(host.entries.length).toBe(entriesBefore);
+		expect(host.branchEntries.length).toBe(branchEntriesBefore);
+		expect(host.notifications.length).toBe(notificationsBefore);
+		const ledgerText = JSON.stringify(host.entries);
+		for (const secret of secrets) {
+			expect(ledgerText).not.toContain(secret);
+		}
+		expect(ledgerText).not.toContain("password");
+		expect(recallDetails(await ok(host, "recall", {})).total).toBe(0);
+		expect(recallDetails(await ok(host, "recall", { kind: ["entity"] })).total).toBe(0);
+
+		await ok(host, "open_branch", {
+			id: "b2",
+			role: "explore",
+			scope: "Draft secret entity",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-b2",
+		});
+		const notificationsBeforeDraft = host.notifications.length;
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b2" },
+			details: {
+				results: [
+					{
+						id: "b2-2",
+						status: "completed",
+						structuredOutput: {
+							data: {
+								status: "blocked",
+								summary: "Draft with secret",
+								evidence: ["path:proof.txt"],
+								entities: [{ type: "host", key: "web", props: { token: "hunter2" } }],
+							},
+						},
+					},
+				],
+			},
+			isError: false,
+		});
+		expect(host.notifications.length).toBe(notificationsBeforeDraft + 1);
+		const warning = host.notifications.at(-1)?.text ?? "";
+		expect(warning).toContain("REPORT_DRAFT_INVALID for b2");
+		expect(warning).not.toContain("hunter2");
+		const board = await ok(host, "board", { detail: "full" });
+		const boardDetails = board.details as { branches: { id: string; draft?: unknown }[] };
+		expect(boardDetails.branches.find(branch => branch.id === "b2")?.draft).toBeUndefined();
+		expect(JSON.stringify(host.entries)).not.toContain("hunter2");
+		const draftAccept = await host.runTool("report", { id: "b2", acceptDraft: true });
+		expect(draftAccept.isError).toBe(true);
+		expect(draftAccept.content).toContain("DRAFT_NOT_FOUND");
+	});
+
+	test("acceptDraft records structured report Entities with the same merge path", async () => {
+		const host = await setup();
+		await ok(host, "open_branch", {
+			id: "b1",
+			role: "explore",
+			scope: "Draft entity",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-b1",
+		});
+		await host.fire("tool_result", {
+			agent: MAIN,
+			toolName: "task",
+			input: { name: "b1" },
+			details: {
+				results: [
+					{
+						id: "b1-2",
+						status: "completed",
+						structuredOutput: {
+							data: {
+								status: "blocked",
+								summary: "Draft entity report",
+								evidence: ["path:draft.txt"],
+								entities: [
+									{ type: "Service", key: "API", props: { port: 8080, tags: ["public"] } },
+								],
+							},
+						},
+					},
+				],
+			},
+			isError: false,
+		});
+		const accepted = await ok(host, "report", { id: "b1", acceptDraft: true });
+		const acceptedDetails = accepted.details as {
+			entities: { type: string; key: string; identity: string; props: Record<string, unknown>; evidence: unknown[] }[];
+			conflicts: unknown[];
+		};
+		expect(acceptedDetails.entities).toEqual([
+			expect.objectContaining({
+				type: "service",
+				key: "API",
+				identity: "service:API",
+				props: { port: 8080, tags: ["public"] },
+				evidence: [{ kind: "path", value: "draft.txt" }],
+			}),
+		]);
+		expect(acceptedDetails.conflicts).toEqual([]);
+		const recalled = recallDetails(await ok(host, "recall", { entity: "service:API" }, SUB));
+		expect(recalled.total).toBe(1);
+		expect(recalled.entries[0]?.identity).toBe("service:API");
+	});
+});

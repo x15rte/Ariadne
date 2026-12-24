@@ -8,6 +8,8 @@ import type {
 	Branch,
 	Checkpoint,
 	Crosscheck,
+	Entity,
+	EntityProps,
 	Evidence,
 	Fact,
 	FactKind,
@@ -26,6 +28,14 @@ import {
 	newClaim,
 	renewClaim,
 } from "./ledger";
+import {
+	cloneEntityProps,
+	mergeEntityProps,
+	parseEntityFields,
+	sortEntityConflicts,
+	unionEntityEvidence,
+	type EntityConflict,
+} from "./entities";
 import { parseEvidenceLine } from "./evidence";
 import type { VerifyEvidenceOptions, VerifyEvidenceResult } from "./evidence";
 import { branchLiveness } from "./coverage";
@@ -50,6 +60,7 @@ export interface ReportRequest {
 	evidence?: unknown;
 	facts?: unknown;
 	debrief?: unknown;
+	entities?: unknown;
 	candidateIntents?: unknown;
 	review?: unknown;
 	nextAngle?: unknown;
@@ -73,6 +84,8 @@ export interface ReportCrosscheckResult {
 	crosscheck: Crosscheck;
 	winnerId: string;
 	intent?: Intent;
+	entities: Entity[];
+	conflicts: EntityConflict[];
 }
 
 export interface ReportCheckpointResult {
@@ -81,6 +94,8 @@ export interface ReportCheckpointResult {
 	attempt: Attempt;
 	checkpoint: Checkpoint;
 	observations: ObservedItem[];
+	entities: Entity[];
+	conflicts: EntityConflict[];
 }
 
 export interface ReportAttemptResult {
@@ -89,6 +104,8 @@ export interface ReportAttemptResult {
 	attempt: Attempt;
 	intent?: Intent;
 	observations: ObservedItem[];
+	entities: Entity[];
+	conflicts: EntityConflict[];
 }
 
 export type ReportIntakeResult =
@@ -132,6 +149,101 @@ function parseEvidence(value: unknown, field: string): Evidence[] {
 		const line = requiredText(item, `${field}[${index}]`);
 		return parseEvidenceLine(line, `${field}[${index}]`);
 	});
+}
+
+interface ParsedEntityInput {
+	type: string;
+	key: string;
+	identity: string;
+	props: EntityProps;
+	evidence: Evidence[];
+}
+
+function parseReportEntities(
+	value: unknown,
+	reportEvidence: readonly Evidence[],
+	field: string,
+): ParsedEntityInput[] {
+	if (value === undefined || value === null) return [];
+	if (!Array.isArray(value)) {
+		throw new AriadneError("ENTITY_INVALID", `${field} must be an array.`);
+	}
+	return value.map((item, index) => {
+		const fields = parseEntityFields(item, `${field}[${index}]`);
+		const record = item as Record<string, unknown>;
+		const own = parseEvidence(record["evidence"], `${field}[${index}].evidence`);
+		return {
+			type: fields.type,
+			key: fields.key,
+			identity: fields.identity,
+			props: fields.props,
+			evidence: own.length > 0 ? own : [...reportEvidence],
+		};
+	});
+}
+
+interface PlannedEntityResult {
+	entities: Entity[];
+	conflicts: EntityConflict[];
+}
+
+function planReportEntities(
+	state: AriadneState,
+	inputs: readonly ParsedEntityInput[],
+	branchId: string,
+	now: number,
+	newId: () => string,
+): PlannedEntityResult {
+	const working = new Map<string, Entity>();
+	for (const entity of state.entities) working.set(entity.identity, entity);
+	const order: string[] = [];
+	const latest = new Map<string, Entity>();
+	const conflicts: EntityConflict[] = [];
+	const provenance = { author: "worker" as const, branchId, attemptAt: now, at: now };
+	for (const input of inputs) {
+		const existing = working.get(input.identity);
+		let next: Entity;
+		if (existing === undefined) {
+			next = {
+				id: newId(),
+				type: input.type,
+				key: input.key,
+				identity: input.identity,
+				props: cloneEntityProps(input.props),
+				provenance,
+				...(input.evidence.length === 0 ? {} : { evidence: input.evidence }),
+			};
+		} else {
+			const merged = mergeEntityProps(existing.props, input.props, input.identity);
+			conflicts.push(...merged.conflicts);
+			const evidence = unionEntityEvidence(existing.evidence, input.evidence);
+			next = {
+				id: existing.id,
+				type: existing.type,
+				key: existing.key,
+				identity: existing.identity,
+				props: merged.props,
+				provenance,
+				...(evidence.length === 0 ? {} : { evidence }),
+			};
+		}
+		working.set(next.identity, next);
+		if (!latest.has(next.identity)) order.push(next.identity);
+		latest.set(next.identity, next);
+	}
+	return {
+		entities: order.map(identity => latest.get(identity)).filter((entity): entity is Entity => entity !== undefined),
+		conflicts: sortEntityConflicts(conflicts),
+	};
+}
+
+function sameEntitySnapshot(left: Entity, right: Entity): boolean {
+	return (
+		left.type === right.type &&
+		left.key === right.key &&
+		JSON.stringify(left.props) === JSON.stringify(right.props) &&
+		JSON.stringify(left.evidence ?? []) === JSON.stringify(right.evidence ?? [])
+	);
 }
 
 function parseFactKind(value: unknown, field: string): FactKind {
@@ -404,6 +516,17 @@ export function reportIntake(
 		acceptedDraft === undefined
 			? parseEvidence(request.evidence, "evidence")
 			: parseEvidence(acceptedDraft.evidence, "draft.evidence");
+	const entityInputs =
+		acceptedDraft === undefined
+			? parseReportEntities(request.entities, evidence, "entities")
+			: parseReportEntities(acceptedDraft.entities ?? [], evidence, "draft.entities");
+	const plannedEntities = planReportEntities(
+		context.state,
+		entityInputs,
+		branch.id,
+		now,
+		context.newId,
+	);
 	const factProvenance: FactProvenance = { branchId: branch.id, attemptAt: now };
 	const factKeyId = branch.covers === "" ? undefined : branch.covers;
 	const reportedFacts =
@@ -458,6 +581,12 @@ export function reportIntake(
 					JSON.stringify(fact.evidence) === JSON.stringify(other.evidence)
 				);
 			});
+		const sameEntities =
+			plannedEntities.entities.length === (attempt.entities?.length ?? 0) &&
+			plannedEntities.entities.every((entity, index) => {
+				const other = attempt.entities?.[index];
+				return other !== undefined && sameEntitySnapshot(other, entity);
+			});
 		return (
 			attempt.outcome === outcome &&
 			attempt.summary === summary &&
@@ -466,6 +595,7 @@ export function reportIntake(
 			attempt.nextAngle === nextAngle &&
 			sameEvidence &&
 			sameFacts &&
+			sameEntities &&
 			JSON.stringify(attempt.candidateIntents) === JSON.stringify(candidateIntents)
 		);
 	});
@@ -502,12 +632,17 @@ export function reportIntake(
 			crosscheck,
 			...(nextIntent === undefined ? {} : { intent: nextIntent }),
 		});
+		if (plannedEntities.entities.length > 0) {
+			context.append({ type: "entity", entities: plannedEntities.entities });
+		}
 		return {
 			kind: "crosscheck",
 			branch: nextBranch,
 			crosscheck,
 			winnerId: winner.id,
 			...(nextIntent === undefined ? {} : { intent: nextIntent }),
+			entities: plannedEntities.entities,
+			conflicts: plannedEntities.conflicts,
 		};
 	}
 	if (outcome === "paused" && branch.spawn !== undefined) {
@@ -527,6 +662,7 @@ export function reportIntake(
 		facts,
 		evidence,
 		candidateIntents,
+		...(plannedEntities.entities.length === 0 ? {} : { entities: plannedEntities.entities }),
 		...(nextAngle === undefined ? {} : { nextAngle }),
 		...(branch.spawn?.model === undefined ? {} : { model: branch.spawn.model }),
 		...((branch.spawn?.tier ?? branch.tier) === undefined
@@ -575,7 +711,18 @@ export function reportIntake(
 		if (observations.length > 0) {
 			context.append({ type: "observation", observations });
 		}
-		return { kind: "checkpoint", branch: nextBranch, attempt, checkpoint, observations };
+		if (plannedEntities.entities.length > 0) {
+			context.append({ type: "entity", entities: plannedEntities.entities });
+		}
+		return {
+			kind: "checkpoint",
+			branch: nextBranch,
+			attempt,
+			checkpoint,
+			observations,
+			entities: plannedEntities.entities,
+			conflicts: plannedEntities.conflicts,
+		};
 	}
 	const nextBranch: Branch = {
 		...remainingBranch,
@@ -598,12 +745,17 @@ export function reportIntake(
 	if (observations.length > 0) {
 		context.append({ type: "observation", observations });
 	}
+	if (plannedEntities.entities.length > 0) {
+		context.append({ type: "entity", entities: plannedEntities.entities });
+	}
 	return {
 		kind: "attempt",
 		branch: nextBranch,
 		attempt,
 		...(nextIntent === undefined ? {} : { intent: nextIntent }),
 		observations,
+		entities: plannedEntities.entities,
+		conflicts: plannedEntities.conflicts,
 	};
 }
 

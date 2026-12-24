@@ -67,6 +67,8 @@ export interface AriadneSchemaBuilder {
 	number(): unknown;
 	boolean(): unknown;
 	array(item: unknown): unknown;
+	/** Free-form JSON object; optional so simple schema fakes can fall back to object({}). */
+	record?(): unknown;
 	optional(schema: unknown): unknown;
 	describe(schema: unknown, text: string): unknown;
 	default(schema: unknown, value: unknown): unknown;

@@ -360,6 +360,21 @@ export function createOmpHost(pi: OmpExtensionApi): AriadneHost {
 		number: () => pi.zod.number(),
 		boolean: () => pi.zod.boolean(),
 		array: (item) => pi.zod.array(item),
+		record: () => {
+			const base = pi.zod.object({});
+			const object = base as {
+				passthrough?(): unknown;
+				loose?(): unknown;
+				catchall?(value: unknown): unknown;
+			};
+			if (typeof object.passthrough === "function") return object.passthrough();
+			if (typeof object.loose === "function") return object.loose();
+			const zod = pi.zod as OmpZod & { unknown?(): unknown };
+			if (typeof object.catchall === "function" && typeof zod.unknown === "function") {
+				return object.catchall(zod.unknown());
+			}
+			return base;
+		},
 		optional: (value) => (value as OmpChainable).optional(),
 		describe: (value, text) => (value as OmpChainable).describe(text),
 		default: (value, fallback) => (value as OmpChainable).default(fallback),

@@ -93,6 +93,22 @@ function failure(error: unknown): ToolResult {
 	};
 }
 
+function reportEntityNote(
+	entities: readonly { identity: string }[],
+	conflicts: readonly { identity: string; path: string }[],
+): string {
+	const parts: string[] = [];
+	if (entities.length > 0) {
+		parts.push(`Entities ${entities.map(entity => entity.identity).join(", ")}.`);
+	}
+	if (conflicts.length > 0) {
+		parts.push(
+			`Entity conflicts ${conflicts.map(item => `${item.identity} ${item.path}`).join(", ")}.`,
+		);
+	}
+	return parts.length === 0 ? "" : ` ${parts.join(" ")}`;
+}
+
 async function executeHandler(
 	handler: (params: Record<string, unknown>, call: ToolCallContext) => Promise<ToolResult>,
 	params: Record<string, unknown>,
@@ -1391,6 +1407,7 @@ export function registerTools(
 				...(key === undefined ? {} : { key }),
 				branch,
 				priorBranches: prior,
+				entities: state.entities,
 				hints: state.hints,
 				artifactRoot: campaign.config().artifactRoot,
 				parallelBound: effectiveParallelBound(state, campaign.config(), key?.id ?? ""),
@@ -1493,6 +1510,7 @@ export function registerTools(
 				key,
 				branch,
 				priorBranches: prior,
+				entities: state.entities,
 				hints: state.hints,
 				artifactRoot: campaign.config().artifactRoot,
 				parallelBound: effectiveParallelBound(state, campaign.config(), key?.id ?? ""),
@@ -1648,6 +1666,7 @@ export function registerTools(
 						key,
 						branch,
 						priorBranches: prior,
+						entities: state.entities,
 						hints: state.hints,
 						artifactRoot: campaign.config().artifactRoot,
 						parallelBound: effectiveParallelBound(state, campaign.config(), key?.id ?? ""),
@@ -1706,6 +1725,7 @@ export function registerTools(
 					evidence: params["evidence"],
 					facts: params["facts"],
 					debrief: params["debrief"],
+					entities: params["entities"],
 					candidateIntents: params["candidateIntents"],
 					review: params["review"],
 					nextAngle: params["nextAngle"],
@@ -1725,34 +1745,41 @@ export function registerTools(
 			if (result.kind !== "crosscheck") {
 				modelReuse.notice(campaign.state(), result.branch.covers, result.attempt);
 			}
+			const entityNote = reportEntityNote(result.entities, result.conflicts);
 			if (result.kind === "crosscheck") {
 				return text(
-					`Crosscheck ${result.crosscheck.agreement} for ${branch.id} against ${result.winnerId}. ${coverageWords(campaign.state(), host)}`,
+					`Crosscheck ${result.crosscheck.agreement} for ${branch.id} against ${result.winnerId}. ${coverageWords(campaign.state(), host)}${entityNote}`,
 					{
 						branch: result.branch,
 						crosscheck: result.crosscheck,
 						...(result.intent === undefined ? {} : { intent: result.intent }),
+						entities: result.entities,
+						conflicts: result.conflicts,
 					},
 				);
 			}
 			if (result.kind === "checkpoint") {
 				return text(
-					`Checkpoint for ${branch.id} (${branch.covers}) stage=${result.checkpoint.stage}. ${coverageWords(campaign.state(), host)}`,
+					`Checkpoint for ${branch.id} (${branch.covers}) stage=${result.checkpoint.stage}. ${coverageWords(campaign.state(), host)}${entityNote}`,
 					{
 						branch: result.branch,
 						attempt: result.attempt,
 						checkpoint: result.checkpoint,
 						observations: result.observations,
+						entities: result.entities,
+						conflicts: result.conflicts,
 					},
 				);
 			}
 			return text(
-				`Reported ${result.attempt.outcome} for ${branch.id} (${branch.covers}). ${coverageWords(campaign.state(), host)}`,
+				`Reported ${result.attempt.outcome} for ${branch.id} (${branch.covers}). ${coverageWords(campaign.state(), host)}${entityNote}`,
 				{
 					branch: result.branch,
 					attempt: result.attempt,
 					...(result.intent === undefined ? {} : { intent: result.intent }),
 					observations: result.observations,
+					entities: result.entities,
+					conflicts: result.conflicts,
 				},
 			);
 		},
@@ -2146,6 +2173,7 @@ export function registerTools(
 				...(key === undefined ? {} : { key }),
 				branch: newBranch,
 				priorBranches: prior,
+				entities: state.entities,
 				hints: state.hints,
 				artifactRoot: campaign.config().artifactRoot,
 				parallelBound: effectiveParallelBound(state, campaign.config(), key?.id ?? ""),

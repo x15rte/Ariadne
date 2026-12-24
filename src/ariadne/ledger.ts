@@ -100,6 +100,28 @@ export type FactStatus = (typeof FACT_STATUSES)[number];
 export const FACT_KINDS = ["fact", "negative", "delta"] as const;
 export type FactKind = (typeof FACT_KINDS)[number];
 
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+export type EntityProps = { [key: string]: JsonValue };
+
+/** Worker provenance for a reported Entity; at is the report time. */
+export interface EntityProvenance {
+	author: "worker";
+	branchId: string;
+	attemptAt: number;
+	at: number;
+}
+
+export interface Entity {
+	id: string;
+	type: string;
+	key: string;
+	/** Normalized type:key identity used for merge and recall. */
+	identity: string;
+	props: EntityProps;
+	provenance: EntityProvenance;
+	evidence?: Evidence[];
+}
+
 /** The recorded activity a Fact was produced by; a Fact without it is context, not proof. */
 export interface FactProvenance {
 	branchId: string;
@@ -135,6 +157,8 @@ export interface Attempt {
 	facts: Fact[];
 	evidence: Evidence[];
 	candidateIntents: string[];
+	/** Entities merged by this Attempt; omitted when the report carried none. */
+	entities?: Entity[];
 	nextAngle?: string;
 	model?: string;
 	tier?: Tier;
@@ -170,6 +194,13 @@ export interface ReportDraftDebrief {
 	observedDeltas: ReportDraftDebriefItem[];
 }
 
+export interface ReportDraftEntity {
+	type: string;
+	key: string;
+	props: EntityProps;
+	evidence?: string[];
+}
+
 export interface ReportDraft {
 	at: number;
 	outcome: AttemptOutcome;
@@ -178,6 +209,7 @@ export interface ReportDraft {
 	facts: ReportDraftFact[];
 	candidateIntents: string[];
 	debrief?: ReportDraftDebrief;
+	entities?: ReportDraftEntity[];
 }
 
 export interface Branch {
@@ -352,6 +384,7 @@ export interface AriadneState {
 	branches: Record<string, Branch>;
 	intents: Record<string, Intent>;
 	observations: ObservedItem[];
+	entities: Entity[];
 	hints: Hint[];
 	steers: Steer[];
 	notes: Note[];
@@ -405,6 +438,11 @@ export interface AttemptEventInput {
 export interface ObservationEventInput {
 	type: "observation";
 	observations: ObservedItem[];
+}
+
+export interface EntityEventInput {
+	type: "entity";
+	entities: Entity[];
 }
 
 export interface VerifyEventInput {
@@ -479,6 +517,7 @@ export type AriadneEventInput =
 	| SpawnEventInput
 	| AttemptEventInput
 	| ObservationEventInput
+	| EntityEventInput
 	| VerifyEventInput
 	| HintEventInput
 	| SteerEventInput
@@ -498,6 +537,7 @@ export type AriadneEvent =
 	| (SpawnEventInput & EventEnvelope)
 	| (AttemptEventInput & EventEnvelope)
 	| (ObservationEventInput & EventEnvelope)
+	| (EntityEventInput & EventEnvelope)
 	| (VerifyEventInput & EventEnvelope)
 	| (HintEventInput & EventEnvelope)
 	| (SteerEventInput & EventEnvelope)
@@ -541,6 +581,7 @@ export function initialState(input: InitialStateInput): AriadneState {
 		branches: {},
 		intents: {},
 		observations: [],
+		entities: [],
 		hints: [],
 		steers: [],
 		notes: [],
@@ -666,6 +707,20 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 		return merged;
 	}
 
+	function upsertEntities(items: readonly Entity[]): Entity[] {
+		let merged = state.entities;
+		for (const item of items) {
+			const index = merged.findIndex(
+				existing => existing.id === item.id || existing.identity === item.identity,
+			);
+			merged =
+				index === -1
+					? [...merged, item]
+					: merged.map((existing, position) => (position === index ? item : existing));
+		}
+		return merged;
+	}
+
 	switch (event.type) {
 		case "mode":
 			return { ...next, mode: event.mode, autonomy: event.autonomy };
@@ -712,6 +767,8 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 			return { ...next, branches: putBranch(state, event.branch) };
 		case "observation":
 			return { ...next, observations: upsertObservations(event.observations) };
+		case "entity":
+			return { ...next, entities: upsertEntities(event.entities) };
 		case "intent":
 			return { ...next, intents: upsertIntent(event.intent) };
 		case "claim":
@@ -840,6 +897,7 @@ const EVENT_TYPES: Record<string, true> = {
 	spawn: true,
 	attempt: true,
 	observation: true,
+	entity: true,
 	verify: true,
 	hint: true,
 	steer: true,
@@ -936,6 +994,36 @@ function isCrosscheckRecord(value: unknown): boolean {
 function isCancelRecord(value: unknown): boolean {
 	const cancel = objectRecord(value);
 	return cancel !== undefined && typeof cancel["at"] === "number" && typeof cancel["reason"] === "string";
+}
+
+function isEntityRecord(value: unknown): boolean {
+	const entity = objectRecord(value);
+	if (entity === undefined) return false;
+	if (
+		typeof entity["id"] !== "string" ||
+		entity["id"] === "" ||
+		typeof entity["type"] !== "string" ||
+		entity["type"] === "" ||
+		typeof entity["key"] !== "string" ||
+		entity["key"] === "" ||
+		typeof entity["identity"] !== "string" ||
+		entity["identity"] === ""
+	) {
+		return false;
+	}
+	const props = objectRecord(entity["props"]);
+	if (props === undefined) return false;
+	const provenance = objectRecord(entity["provenance"]);
+	if (
+		provenance === undefined ||
+		provenance["author"] !== "worker" ||
+		typeof provenance["branchId"] !== "string" ||
+		typeof provenance["attemptAt"] !== "number" ||
+		typeof provenance["at"] !== "number"
+	) {
+		return false;
+	}
+	return entity["evidence"] === undefined || Array.isArray(entity["evidence"]);
 }
 
 function isResumeRecord(value: unknown): boolean {
@@ -1055,6 +1143,13 @@ function isEvent(value: unknown): value is AriadneEvent {
 		if (!Array.isArray(items)) return false;
 		for (const item of items) {
 			if (!isObservationRecord(item)) return false;
+		}
+	}
+	if (type === "entity") {
+		const items = record["entities"];
+		if (!Array.isArray(items) || items.length === 0) return false;
+		for (const item of items) {
+			if (!isEntityRecord(item)) return false;
 		}
 	}
 	if (type === "checkpoint" && !isCheckpointRecord(record["checkpoint"])) return false;

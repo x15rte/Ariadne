@@ -362,7 +362,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	report: {
 		description:
-			"Record one Attempt for a Branch. Accept the worker's structured Worker report fields status, summary, facts, debrief, evidence, and candidateIntents; a Debrief records falsified claims and observed deltas. A covered Attempt needs path or manifest evidence; a refuted Attempt needs evidence and its summary names the falsifier. Set acceptDraft to record the delivered Report draft without retyping its fields. A progress outcome records a Checkpoint, renews the claim, and is not an outcome. A terminal outcome sets the disposition and resolves its Intent; a recon Attempt records candidate Intents as observed items. A terminal outcome records even at a budget cap. A paused outcome is Director-only and requires killing the Worker first.",
+			"Record one Attempt for a Branch. Accept the worker's structured Worker report fields status, summary, facts, debrief, entities, evidence, and candidateIntents; a Debrief records falsified claims and observed deltas, and Entities merge non-secret target props by normalized type and key. A covered Attempt needs path or manifest evidence; a refuted Attempt needs evidence and its summary names the falsifier. Set acceptDraft to record the delivered Report draft without retyping its fields. A progress outcome records a Checkpoint, renews the claim, and is not an outcome. A terminal outcome sets the disposition and resolves its Intent; a recon Attempt records candidate Intents as observed items. A terminal outcome records even at a budget cap. A paused outcome is Director-only and requires killing the Worker first.",
 		parameters: (schema) =>
 			schema.object({
 				id: schema.describe(schema.string(), "Branch id"),
@@ -445,6 +445,25 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 					),
 					REPORT_FIELD_DESCRIPTIONS.debrief,
 				),
+				entities: schema.describe(
+					schema.optional(
+						schema.array(
+							schema.object({
+								type: schema.describe(schema.string(), REPORT_FIELD_DESCRIPTIONS.entityType),
+								key: schema.describe(schema.string(), REPORT_FIELD_DESCRIPTIONS.entityKey),
+								props: schema.describe(
+									schema.record === undefined ? schema.object({}) : schema.record(),
+									REPORT_FIELD_DESCRIPTIONS.entityProps,
+								),
+								evidence: schema.describe(
+									schema.optional(schema.array(schema.string())),
+									REPORT_FIELD_DESCRIPTIONS.entityEvidence,
+								),
+							}),
+						),
+					),
+					REPORT_FIELD_DESCRIPTIONS.entities,
+				),
 				evidence: schema.describe(
 					schema.optional(schema.array(schema.string())),
 					REPORT_FIELD_DESCRIPTIONS.evidence,
@@ -526,12 +545,12 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 	},
 	recall: {
 		description:
-			"Read-only normalized recall over Facts, Decisions, and Hints across the Campaign. Filter by kind, status, Coverage key, Entity, Branch, or case-insensitive substring over text, tags, and entityRefs; return newest-first entries with summary or full detail, keyset paging, and superseded or retired entries hidden unless requested.",
+			"Read-only normalized recall over Facts, Negative results, Observed deltas, Entities, Decisions, and Hints across the Campaign. Filter by kind, status, Coverage key, Entity, Branch, or case-insensitive substring over text, tags, entity props, and entityRefs; return newest-first entries with summary or full detail, keyset paging, and superseded or retired entries hidden unless requested.",
 		parameters: (schema) =>
 			schema.object({
 				kind: schema.describe(
 					schema.optional(schema.array(schema.string())),
-					"fact | negative | delta | decision | hint; omit for all",
+					"fact | negative | delta | entity | decision | hint; omit for all",
 				),
 				status: schema.describe(
 					schema.optional(schema.array(schema.string())),
@@ -551,7 +570,7 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 				),
 				q: schema.describe(
 					schema.optional(schema.string()),
-					"case-insensitive substring over text, tags, and entityRefs",
+					"case-insensitive substring over text, tags, entity props, and entityRefs",
 				),
 				includeInactive: schema.describe(
 					schema.optional(schema.boolean()),

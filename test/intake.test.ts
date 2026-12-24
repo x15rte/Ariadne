@@ -15,6 +15,7 @@ import {
 	type AriadneEventInput,
 	type AriadneState,
 	type Branch,
+	type Entity,
 	type Evidence,
 } from "../src/ariadne/ledger";
 
@@ -1349,5 +1350,332 @@ describe("report debrief", () => {
 				provenance: { branchId: "b1", attemptAt: NOW },
 			},
 		]);
+	});
+});
+
+describe("report entity draft", () => {
+	test("parseReportDraft normalizes Entity identity, props, and evidence", () => {
+		const draft = parseReportDraft({
+			at: NOW,
+			structuredOutput: {
+				data: {
+					status: "progress",
+					summary: "Entity draft",
+					evidence: ["path:report.txt"],
+					entities: [
+						{
+							type: " Host ",
+							key: " Web   01 ",
+							props: { os: "linux", ports: [80, 443], meta: { role: "edge", active: true } },
+						},
+						{
+							type: "SERVICE",
+							key: "http",
+							props: { banner: "nginx" },
+							evidence: ["cmd:curl -sI"],
+						},
+					],
+				},
+			},
+		});
+		expect(draft?.entities).toEqual([
+			{
+				type: "host",
+				key: "Web 01",
+				props: { os: "linux", ports: [80, 443], meta: { role: "edge", active: true } },
+				evidence: ["path:report.txt"],
+			},
+			{
+				type: "service",
+				key: "http",
+				props: { banner: "nginx" },
+				evidence: ["cmd:curl -sI"],
+			},
+		]);
+
+		const without = parseReportDraft({
+			at: NOW,
+			structuredOutput: {
+				data: { status: "progress", summary: "No entities", evidence: ["path:report.txt"] },
+			},
+		});
+		expect(without).toBeDefined();
+		expect(without).not.toHaveProperty("entities");
+	});
+
+	test("parseReportDraft rejects malformed JSON props and secret-like Entity props", () => {
+		const base = {
+			status: "progress",
+			summary: "Bad entity",
+			evidence: ["path:report.txt"],
+		};
+		const badEntities: unknown[] = [
+			"not-an-array",
+			[{ type: "host", key: "web", props: [] }],
+			[{ type: "host", key: "web", props: { nested: { bad: undefined } } }],
+			[{ type: "", key: "web", props: {} }],
+			[{ type: "host", key: "web", props: { password: "hunter2" } }],
+			[{ type: "host", key: "web", props: { note: "Authorization: Bearer abcdef123456" } }],
+			[{ type: "host", key: "web", props: { note: "-----BEGIN PRIVATE KEY-----" } }],
+			[{ type: "host", key: "web", props: {}, evidence: ["inline notes"] }],
+		];
+		for (const entities of badEntities) {
+			const draft = parseReportDraft({
+				at: NOW,
+				structuredOutput: { data: { ...base, entities } },
+			});
+			expect(draft).toBeUndefined();
+		}
+	});
+});
+
+describe("report entity intake", () => {
+	const pathEvidence = (name: string): Evidence => ({ kind: "path", value: name });
+
+	test("creates normalized Entities with provenance, inherited evidence, and an entity event", () => {
+		const branch = makeBranch({ status: "running" });
+		const context = makeReportContext(makeState([branch]));
+		const result = report(
+			branch,
+			{
+				outcome: "progress",
+				summary: "Found a host",
+				evidence: ["path:report.txt"],
+				entities: [
+					{
+						type: " Host ",
+						key: " Web   01 ",
+						props: { ip: "10.0.0.1", ports: [80, 443], meta: { role: "edge" } },
+					},
+					{
+						type: "SERVICE",
+						key: "http",
+						props: { banner: "nginx" },
+						evidence: ["cmd:curl -sI"],
+					},
+				],
+			},
+			context,
+		);
+		if (result.kind !== "checkpoint") throw new Error("Expected a checkpoint result");
+		expect(result.entities).toEqual([
+			{
+				id: "id-1",
+				type: "host",
+				key: "Web 01",
+				identity: "host:Web 01",
+				props: { ip: "10.0.0.1", ports: [80, 443], meta: { role: "edge" } },
+				provenance: { author: "worker", branchId: "b1", attemptAt: NOW, at: NOW },
+				evidence: [{ kind: "path", value: "report.txt" }],
+			},
+			{
+				id: "id-2",
+				type: "service",
+				key: "http",
+				identity: "service:http",
+				props: { banner: "nginx" },
+				provenance: { author: "worker", branchId: "b1", attemptAt: NOW, at: NOW },
+				evidence: [{ kind: "command", value: "curl -sI" }],
+			},
+		]);
+		expect(result.conflicts).toEqual([]);
+		expect(result.attempt.entities).toEqual(result.entities);
+		expect(context.events.map(event => event.type)).toEqual(["checkpoint", "entity"]);
+		const entityEvent = context.events[1];
+		expect(entityEvent).toEqual({ type: "entity", entities: result.entities });
+	});
+
+	test("merges fill-only scalars, unions arrays, merges nested objects, and reports deterministic conflicts", () => {
+		const branch = makeBranch({ status: "running" });
+		const existing: Entity = {
+			id: "ent-1",
+			type: "host",
+			key: "Web 01",
+			identity: "host:Web 01",
+			props: {
+				os: "linux",
+				ports: [80, 443],
+				empty: "",
+				note: null,
+				service: "http",
+				meta: { owner: "alice", region: "us", tags: ["a"], count: 0, enabled: false },
+			},
+			provenance: { author: "worker", branchId: "b0", attemptAt: NOW - 100, at: NOW - 100 },
+			evidence: [pathEvidence("old.txt")],
+		};
+		const state = { ...makeState([branch]), entities: [existing] };
+		const context = makeReportContext(state);
+		const result = report(
+			branch,
+			{
+				outcome: "progress",
+				summary: "Updated host",
+				evidence: ["path:new.txt"],
+				entities: [
+					{
+						type: "HOST",
+						key: " Web  01 ",
+						props: {
+							os: "windows",
+							ports: [443, 8443, 8443],
+							empty: "filled",
+							note: "now set",
+							service: "https",
+							newKey: "new",
+							meta: {
+								owner: "bob",
+								region: "eu",
+								tags: ["a", "b"],
+								count: 1,
+								enabled: true,
+								tier: "edge",
+							},
+						},
+						evidence: ["path:new.txt"],
+					},
+				],
+			},
+			context,
+		);
+		if (result.kind !== "checkpoint") throw new Error("Expected a checkpoint result");
+		expect(result.entities).toEqual([
+			{
+				id: "ent-1",
+				type: "host",
+				key: "Web 01",
+				identity: "host:Web 01",
+				props: {
+					empty: "filled",
+					meta: {
+						count: 0,
+						enabled: false,
+						owner: "alice",
+						region: "us",
+						tags: ["a", "b"],
+						tier: "edge",
+					},
+					newKey: "new",
+					note: "now set",
+					os: "linux",
+					ports: [80, 443, 8443],
+					service: "http",
+				},
+				provenance: { author: "worker", branchId: "b1", attemptAt: NOW, at: NOW },
+				evidence: [pathEvidence("old.txt"), pathEvidence("new.txt")],
+			},
+		]);
+		expect(result.conflicts).toEqual([
+			{ identity: "host:Web 01", path: "meta.count", existing: 0, incoming: 1 },
+			{ identity: "host:Web 01", path: "meta.enabled", existing: false, incoming: true },
+			{ identity: "host:Web 01", path: "meta.owner", existing: "alice", incoming: "bob" },
+			{ identity: "host:Web 01", path: "meta.region", existing: "us", incoming: "eu" },
+			{ identity: "host:Web 01", path: "os", existing: "linux", incoming: "windows" },
+			{ identity: "host:Web 01", path: "service", existing: "http", incoming: "https" },
+		]);
+		expect(context.events.map(event => event.type)).toEqual(["checkpoint", "entity"]);
+	});
+
+	test("rejects secret-like Entity props and malformed Entity shapes before any event", () => {
+		const secretCases: Record<string, unknown>[] = [
+			{ password: "hunter2" },
+			{ api_key: "abcd1234" },
+			{ authToken: "plain-token" },
+			{ headers: { Cookie: "sid=abc" } },
+			{ headers: { Authorization: "Bearer abcdef123456" } },
+			{ note: "Bearer abcdef123456" },
+			{ note: "Basic dXNlcjpwYXNz" },
+			{ note: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature" },
+			{ note: "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----" },
+			{ note: "password=hunter2" },
+			{ note: "token=abcd" },
+			{ sessionId: "session-1" },
+		];
+		for (const props of secretCases) {
+			const branch = makeBranch({ status: "running" });
+			const context = makeReportContext(makeState([branch]));
+			const error = errorOf(() =>
+				report(
+					branch,
+					{
+						outcome: "progress",
+						summary: "Secret entity",
+						evidence: ["path:report.txt"],
+						entities: [{ type: "host", key: "web", props }],
+					},
+					context,
+				),
+			);
+			expect(error.code).toBe("ENTITY_SECRET_REJECTED");
+			expect(error.message).not.toContain("hunter2");
+			expect(error.message).not.toContain("abcdef123456");
+			expect(error.message).not.toContain("dXNlcjpwYXNz");
+			expect(error.message).not.toContain("eyJhbGciOiJIUzI1NiJ9");
+			expect(error.message).not.toContain("BEGIN PRIVATE KEY");
+			expect(context.events).toEqual([]);
+		}
+
+		const shapeCases: [unknown, string][] = [
+			["not-an-array", "ENTITY_INVALID"],
+			[[{ type: "", key: "web", props: {} }], "ENTITY_INVALID"],
+			[[{ type: "host", key: "web", props: [] }], "ENTITY_PROPS_INVALID"],
+			[[{ type: "host", key: "web", props: { bad: Number.NaN } }], "ENTITY_PROPS_INVALID"],
+			[[{ type: "host", key: "web", props: { bad: () => 1 } }], "ENTITY_PROPS_INVALID"],
+			[[{ type: "host", key: "web", props: { __proto__: { polluted: true } } }], "ENTITY_PROPS_INVALID"],
+		];
+		for (const [entities, code] of shapeCases) {
+			const branch = makeBranch({ status: "running" });
+			const context = makeReportContext(makeState([branch]));
+			const error = errorOf(() =>
+				report(
+					branch,
+					{
+						outcome: "progress",
+						summary: "Bad entity shape",
+						evidence: ["path:report.txt"],
+						entities,
+					},
+					context,
+				),
+			);
+			expect(error.code).toBe(code);
+			expect(context.events).toEqual([]);
+		}
+	});
+
+	test("acceptDraft records Entities from the draft with the same validation", () => {
+		const draft = parseReportDraft({
+			at: NOW,
+			structuredOutput: {
+				data: {
+					status: "blocked",
+					summary: "Draft entity",
+					evidence: ["path:report.txt"],
+					entities: [
+						{
+							type: "Host",
+							key: "Web 01",
+							props: { os: "linux", ports: [443] },
+						},
+					],
+				},
+			},
+		});
+		if (draft === undefined) throw new Error("Expected a report draft");
+		const branch = makeBranch({ status: "running", draft });
+		const context = makeReportContext(makeState([branch]));
+		const result = report(branch, { acceptDraft: true }, context);
+		if (result.kind !== "attempt") throw new Error("Expected an attempt result");
+		expect(result.entities).toEqual([
+			{
+				id: "id-1",
+				type: "host",
+				key: "Web 01",
+				identity: "host:Web 01",
+				props: { os: "linux", ports: [443] },
+				provenance: { author: "worker", branchId: "b1", attemptAt: NOW, at: NOW },
+				evidence: [{ kind: "path", value: "report.txt" }],
+			},
+		]);
+		expect(context.events.map(event => event.type)).toEqual(["attempt", "entity"]);
 	});
 });

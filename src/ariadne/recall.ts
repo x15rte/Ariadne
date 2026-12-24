@@ -5,15 +5,23 @@ import {
 	legacyFactId,
 	normalizeBranchFacts,
 	type AriadneState,
+	type Entity,
+	type EntityProps,
 	type Evidence,
 	type Fact,
 	type FactKind,
 	type FactStatus,
 } from "./ledger";
+import {
+	boundEntityProps,
+	FULL_ENTITY_PROPS,
+	normalizeEntityKey,
+	normalizeEntityType,
+} from "./entities";
 import { optionalText } from "./input";
 import { renderUntrusted } from "./untrusted";
 
-export type RecallKind = FactKind | "decision" | "hint";
+export type RecallKind = FactKind | "entity" | "decision" | "hint";
 export type RecallDetail = "summary" | "full";
 export type RecallAuthor = "worker" | "director" | "human";
 
@@ -36,6 +44,11 @@ export interface RecallEntry {
 	evidence: string[];
 	provenance: RecallProvenance;
 	createdAt: number;
+	/** Entity identity fields; props are present only in full detail. */
+	type?: string;
+	key?: string;
+	identity?: string;
+	props?: EntityProps;
 	evidenceDetails?: Evidence[];
 }
 
@@ -68,7 +81,7 @@ interface RecallRecord extends RecallEntry {
 	evidenceDetails: Evidence[];
 }
 
-const RECALL_KINDS: readonly RecallKind[] = [...FACT_KINDS, "decision", "hint"];
+const RECALL_KINDS: readonly RecallKind[] = [...FACT_KINDS, "entity", "decision", "hint"];
 const INACTIVE_STATUSES: Record<string, true> = { superseded: true, retired: true };
 const SUMMARY_LIMIT = 200;
 
@@ -225,11 +238,37 @@ function factRecord(fact: Fact, fallbackId: string, context: FactRecordContext):
 	};
 }
 
+function entityRecord(entity: Entity): RecallRecord {
+	const evidence = entity.evidence ?? [];
+	return {
+		id: entity.id,
+		kind: "entity",
+		status: "observed",
+		entityRefs: [],
+		tags: [],
+		text: entity.identity,
+		evidence: evidence.map(evidenceLabel),
+		provenance: {
+			author: entity.provenance.author,
+			at: entity.provenance.at,
+			branchId: entity.provenance.branchId,
+			attemptAt: entity.provenance.attemptAt,
+		},
+		createdAt: entity.provenance.at,
+		type: entity.type,
+		key: entity.key,
+		identity: entity.identity,
+		props: entity.props,
+		evidenceDetails: [...evidence],
+	};
+}
+
 function collectRecords(state: AriadneState): RecallRecord[] {
 	const records = new Map<string, RecallRecord>();
 	const add = (record: RecallRecord): void => {
 		if (!records.has(record.id)) records.set(record.id, record);
 	};
+	for (const entity of state.entities) add(entityRecord(entity));
 	for (const branch of Object.values(state.branches)) {
 		const normalized = normalizeBranchFacts(branch);
 		normalized.attempts.forEach((attempt, attemptPosition) => {
@@ -307,19 +346,48 @@ function collectRecords(state: AriadneState): RecallRecord[] {
 	return [...records.values()];
 }
 
+function entityRefParts(value: string): { type: string; key?: string } {
+	const trimmed = value.trim();
+	const colon = trimmed.indexOf(":");
+	if (colon === -1) return { type: normalizeEntityType(trimmed) };
+	return {
+		type: normalizeEntityType(trimmed.slice(0, colon)),
+		key: normalizeEntityKey(trimmed.slice(colon + 1)),
+	};
+}
+
 function matchesEntity(refs: readonly string[], filter: string): boolean {
+	if (matchExactEntityRef(refs, filter)) return true;
+	const wanted = entityRefParts(filter);
+	return refs.some(ref => {
+		const candidate = entityRefParts(ref);
+		if (candidate.type !== wanted.type) return false;
+		return wanted.key === undefined || candidate.key === wanted.key;
+	});
+}
+
+function matchExactEntityRef(refs: readonly string[], filter: string): boolean {
 	if (filter.includes(":")) return refs.includes(filter);
 	return refs.some(ref => ref === filter || ref.startsWith(`${filter}:`));
 }
 
+function matchesEntityIdentity(identity: string, filter: string): boolean {
+	const colon = filter.indexOf(":");
+	if (colon === -1) return identity.startsWith(`${normalizeEntityType(filter)}:`);
+	const type = normalizeEntityType(filter.slice(0, colon));
+	const key = normalizeEntityKey(filter.slice(colon + 1));
+	return identity === `${type}:${key}`;
+}
+
 function shapeEntry(record: RecallRecord, detail: RecallDetail): RecallEntry {
+	const { evidenceDetails, props, ...entry } = record;
 	if (detail === "full") {
 		return {
-			...record,
-			evidenceDetails: [...record.evidenceDetails],
+			...entry,
+			...(props === undefined ? {} : { props: boundEntityProps(props, FULL_ENTITY_PROPS) }),
+			evidenceDetails: [...evidenceDetails],
 		};
 	}
-	const { evidenceDetails: _evidenceDetails, ...entry } = record;
 	return {
 		...entry,
 		text: summarizeText(record.text),
@@ -339,13 +407,23 @@ export function queryRecall(state: AriadneState, query: RecallQuery): RecallResu
 				return false;
 			}
 			if (query.key !== undefined && record.keyId !== query.key) return false;
-			if (query.entity !== undefined && !matchesEntity(record.entityRefs, query.entity)) {
-				return false;
+			if (query.entity !== undefined) {
+				const matches =
+					record.kind === "entity" && record.identity !== undefined
+						? matchesEntityIdentity(record.identity, query.entity)
+						: matchesEntity(record.entityRefs, query.entity);
+				if (!matches) return false;
 			}
 			if (query.branch !== undefined && record.provenance.branchId !== query.branch) return false;
 			if (query.q !== undefined) {
-				const haystack = [record.text, ...record.tags, ...record.entityRefs].join("\n").toLowerCase();
-				if (!haystack.includes(query.q.toLowerCase())) return false;
+				const haystack = [record.text, ...record.tags, ...record.entityRefs];
+				if (record.kind === "entity") {
+					if (record.type !== undefined) haystack.push(record.type);
+					if (record.key !== undefined) haystack.push(record.key);
+					if (record.identity !== undefined) haystack.push(record.identity);
+					if (record.props !== undefined) haystack.push(JSON.stringify(record.props));
+				}
+				if (!haystack.join("\n").toLowerCase().includes(query.q.toLowerCase())) return false;
 			}
 			return true;
 		})
@@ -387,6 +465,7 @@ export function renderRecall(result: RecallResult, detail: RecallDetail): string
 	for (const entry of result.entries) {
 		const inline = [entry.id, entry.kind, entry.status];
 		if (entry.keyId !== undefined) inline.push(`key=${entry.keyId}`);
+		if (entry.identity !== undefined) inline.push(`entity=${entry.identity}`);
 		inline.push(`author=${entry.provenance.author}`);
 		if (entry.provenance.branchId !== undefined) inline.push(`branch=${entry.provenance.branchId}`);
 		if (entry.provenance.intentId !== undefined) inline.push(`intent=${entry.provenance.intentId}`);
@@ -401,6 +480,10 @@ export function renderRecall(result: RecallResult, detail: RecallDetail): string
 				tags: entry.tags,
 				entityRefs: entry.entityRefs,
 				evidence: entry.evidence,
+				...(entry.type === undefined ? {} : { type: entry.type }),
+				...(entry.key === undefined ? {} : { key: entry.key }),
+				...(entry.identity === undefined ? {} : { identity: entry.identity }),
+				...(entry.props === undefined ? {} : { props: entry.props }),
 				...(entry.evidenceDetails === undefined
 					? {}
 					: { evidenceDetails: entry.evidenceDetails }),

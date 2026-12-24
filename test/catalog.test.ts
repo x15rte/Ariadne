@@ -102,7 +102,7 @@ const DIRECTOR_HELP_LINES: readonly (readonly [AriadneToolName, string])[] = [
 	],
 	[
 		"recall",
-		"Read-only normalized recall over Facts, Decisions, and Hints across the Campaign.",
+		"Read-only normalized recall over Facts, Negative results, Observed deltas, Entities, Decisions, and Hints across the Campaign.",
 	],
 	[
 		"attach",
@@ -226,6 +226,25 @@ describe("Ariadne tool catalog", () => {
 		);
 		expect(factProperties["entityRefs"]?.description).toBe(
 			REPORT_OUTPUT_SCHEMA.properties.facts.items.properties.entityRefs.description,
+		);
+		const entities = params["entities"]?.value as
+			| { value?: { items?: Record<string, Described> } }
+			| undefined;
+		const entityItems = entities?.value?.items ?? {};
+		expect(entityItems["type"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.entities.items.properties.type.description,
+		);
+		expect(entityItems["key"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.entities.items.properties.key.description,
+		);
+		expect(entityItems["props"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.entities.items.properties.props.description,
+		);
+		expect(entityItems["evidence"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.entities.items.properties.evidence.description,
+		);
+		expect(params["entities"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.entities.description,
 		);
 		for (const description of [
 			REPORT_OUTPUT_SCHEMA.properties.evidence.description,

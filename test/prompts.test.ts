@@ -469,7 +469,7 @@ describe("director and worker prompt contracts", () => {
 		expect(brief).toContain("Checkpoint");
 		expect(brief).toContain("60000");
 		expect(brief).toContain("# Report");
-		for (const field of ["status", "summary", "facts", "debrief", "evidence", "candidateIntents"]) {
+		for (const field of ["status", "summary", "facts", "debrief", "entities", "evidence", "candidateIntents"]) {
 			expect(brief).toContain(field);
 		}
 		for (const label of ["COVERS:", "HYPOTHESIS:", "FALSIFIED_BY:", "OPEN QUESTIONS:", "SUGGESTED BRANCHES:"]) {
@@ -546,6 +546,7 @@ describe("director and worker prompt contracts", () => {
 		expect(Object.keys(REPORT_OUTPUT_SCHEMA.properties).sort()).toEqual([
 			"candidateIntents",
 			"debrief",
+			"entities",
 			"evidence",
 			"facts",
 			"status",
@@ -569,6 +570,16 @@ describe("director and worker prompt contracts", () => {
 		expect(debrief.properties.falsifiedClaims.items.properties.evidence.description).toContain("path:");
 		expect(debrief.properties.falsifiedClaims.items.properties.evidence.description).toContain("manifest:");
 		expect(debrief.properties.falsifiedClaims.items.properties.evidence.description).toContain("cmd:");
+		const entities = REPORT_OUTPUT_SCHEMA.properties.entities;
+		expect(typeof entities.description).toBe("string");
+		expect(entities.items.required).toEqual(["type", "key", "props"]);
+		expect(entities.items.required).not.toContain("evidence");
+		expect(entities.items.properties.type.description).toContain("Entity type");
+		expect(entities.items.properties.key.description).toContain("Entity key");
+		expect(entities.items.properties.props.description).toContain("JSON-compatible");
+		expect(entities.items.properties.evidence.description).toContain("path:");
+		expect(entities.items.properties.evidence.description).toContain("manifest:");
+		expect(entities.items.properties.evidence.description).toContain("cmd:");
 		expect(REPORT_OUTPUT_SCHEMA.properties).not.toHaveProperty("adjacentPivots");
 	});
 
