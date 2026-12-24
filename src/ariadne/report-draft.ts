@@ -1,4 +1,4 @@
-import type { AttemptOutcome, ReportDraft } from "./ledger";
+import type { AttemptOutcome, FactKind, ReportDraft, ReportDraftFact } from "./ledger";
 
 const DRAFT_OUTCOMES: Record<string, true> = {
 	progress: true,
@@ -76,12 +76,23 @@ function draftOutcome(value: unknown): AttemptOutcome | undefined {
 	return typeof value === "string" && DRAFT_OUTCOMES[value] === true ? (value as AttemptOutcome) : undefined;
 }
 
+function draftMetadataList(value: unknown): string[] | null | undefined {
+	if (value === undefined) return undefined;
+	if (!Array.isArray(value)) return null;
+	const items: string[] = [];
+	for (const item of value) {
+		if (typeof item !== "string" || item.trim() === "") return null;
+		items.push(item.trim());
+	}
+	return items.length === 0 ? undefined : items;
+}
+
 function parseStructuredFacts(
 	value: unknown,
 	reportEvidence: readonly string[],
-): { text: string; evidence: string[] }[] | undefined {
+): ReportDraftFact[] | undefined {
 	if (!Array.isArray(value)) return [];
-	const facts: { text: string; evidence: string[] }[] = [];
+	const facts: ReportDraftFact[] = [];
 	for (const item of value) {
 		if (typeof item === "string") {
 			const text = textValue(item);
@@ -98,7 +109,24 @@ function parseStructuredFacts(
 		if (own === undefined) return undefined;
 		const evidence = own.length > 0 ? own : [...reportEvidence];
 		if (evidence.length === 0) return undefined;
-		facts.push({ text, evidence });
+		const rawKind = fact["kind"];
+		let kind: FactKind | undefined;
+		if (rawKind !== undefined) {
+			const trimmed = textValue(rawKind);
+			if (trimmed !== "fact" && trimmed !== "negative" && trimmed !== "delta") return undefined;
+			kind = trimmed;
+		}
+		const tags = draftMetadataList(fact["tags"]);
+		if (tags === null) return undefined;
+		const entityRefs = draftMetadataList(fact["entityRefs"]);
+		if (entityRefs === null) return undefined;
+		facts.push({
+			text,
+			evidence,
+			...(kind === undefined ? {} : { kind }),
+			...(tags === undefined ? {} : { tags }),
+			...(entityRefs === undefined ? {} : { entityRefs }),
+		});
 	}
 	return facts;
 }

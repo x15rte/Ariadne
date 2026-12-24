@@ -1,0 +1,423 @@
+import { AriadneError } from "./ledger";
+import {
+	legacyFactId,
+	normalizeBranchFacts,
+	type AriadneState,
+	type Evidence,
+	type Fact,
+	type FactKind,
+	type FactStatus,
+} from "./ledger";
+import { renderUntrusted } from "./untrusted";
+
+export type RecallKind = FactKind | "decision" | "hint";
+export type RecallDetail = "summary" | "full";
+export type RecallAuthor = "worker" | "director" | "human";
+
+export interface RecallProvenance {
+	author: RecallAuthor;
+	at: number;
+	branchId?: string;
+	attemptAt?: number;
+	intentId?: string;
+}
+
+export interface RecallEntry {
+	id: string;
+	kind: RecallKind;
+	status: FactStatus;
+	keyId?: string;
+	entityRefs: string[];
+	tags: string[];
+	text: string;
+	evidence: string[];
+	provenance: RecallProvenance;
+	createdAt: number;
+	evidenceDetails?: Evidence[];
+}
+
+export interface RecallCursor {
+	createdAt: number;
+	id: string;
+}
+
+export interface RecallQuery {
+	kind?: RecallKind[];
+	status?: FactStatus[];
+	key?: string;
+	entity?: string;
+	branch?: string;
+	q?: string;
+	includeInactive: boolean;
+	before?: RecallCursor;
+	limit: number;
+	detail: RecallDetail;
+}
+
+export interface RecallResult {
+	entries: RecallEntry[];
+	total: number;
+	hasMore: boolean;
+	nextBefore: string | null;
+}
+
+interface RecallRecord extends RecallEntry {
+	evidenceDetails: Evidence[];
+}
+
+const RECALL_KINDS: readonly RecallKind[] = ["fact", "negative", "delta", "decision", "hint"];
+const FACT_STATUSES: readonly FactStatus[] = [
+	"observed",
+	"inferred",
+	"verified",
+	"refuted",
+	"superseded",
+	"retired",
+];
+const INACTIVE_STATUSES: Record<string, true> = { superseded: true, retired: true };
+const SUMMARY_LIMIT = 200;
+
+function parseValueList<T extends string>(
+	value: unknown,
+	allowed: readonly T[],
+	field: string,
+): T[] | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (!Array.isArray(value)) throw new AriadneError("INVALID_INPUT", `${field} must be an array.`);
+	const items: T[] = [];
+	for (const [index, item] of value.entries()) {
+		if (typeof item !== "string" || !allowed.includes(item.trim() as T)) {
+			throw new AriadneError(
+				"INVALID_INPUT",
+				`${field}[${index}] must be one of ${allowed.join(", ")}.`,
+			);
+		}
+		const normalized = item.trim() as T;
+		if (!items.includes(normalized)) items.push(normalized);
+	}
+	return items.length === 0 ? undefined : items;
+}
+
+function queryText(value: unknown, field: string): string | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (typeof value !== "string" || value.trim() === "") {
+		throw new AriadneError("INVALID_INPUT", `${field} must be non-empty.`);
+	}
+	return value.trim();
+}
+
+function encodeCursor(cursor: RecallCursor): string {
+	return Buffer.from(JSON.stringify({ createdAt: cursor.createdAt, id: cursor.id }), "utf8").toString(
+		"base64url",
+	);
+}
+
+function decodeCursor(value: string): RecallCursor {
+	let raw: unknown;
+	try {
+		raw = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+	} catch {
+		throw new AriadneError("INVALID_CURSOR", "before is not a valid recall cursor.");
+	}
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+		throw new AriadneError("INVALID_CURSOR", "before is not a valid recall cursor.");
+	}
+	const record = raw as Record<string, unknown>;
+	const createdAt = record["createdAt"];
+	const id = record["id"];
+	if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || typeof id !== "string" || id === "") {
+		throw new AriadneError("INVALID_CURSOR", "before is not a valid recall cursor.");
+	}
+	return { createdAt, id };
+}
+
+export function parseRecallQuery(input: Record<string, unknown>): RecallQuery {
+	const kind = parseValueList(input["kind"], RECALL_KINDS, "kind");
+	const status = parseValueList(input["status"], FACT_STATUSES, "status");
+	const key = queryText(input["key"], "key");
+	const entity = queryText(input["entity"], "entity");
+	const branch = queryText(input["branch"], "branch");
+	let q: string | undefined;
+	const rawQ = input["q"];
+	if (rawQ !== undefined && rawQ !== null) {
+		if (typeof rawQ !== "string") throw new AriadneError("INVALID_INPUT", "q must be a string.");
+		const trimmed = rawQ.trim();
+		if (trimmed !== "") q = trimmed;
+	}
+	let includeInactive = false;
+	const rawIncludeInactive = input["includeInactive"];
+	if (rawIncludeInactive !== undefined && rawIncludeInactive !== null) {
+		if (typeof rawIncludeInactive !== "boolean") {
+			throw new AriadneError("INVALID_INPUT", "includeInactive must be a boolean.");
+		}
+		includeInactive = rawIncludeInactive;
+	}
+	let limit = 20;
+	const rawLimit = input["limit"];
+	if (rawLimit !== undefined && rawLimit !== null) {
+		if (typeof rawLimit !== "number" || !Number.isInteger(rawLimit) || rawLimit <= 0) {
+			throw new AriadneError("INVALID_INPUT", "limit must be a positive integer.");
+		}
+		limit = Math.min(rawLimit, 100);
+	}
+	const detail = queryText(input["detail"], "detail") ?? "summary";
+	if (detail !== "summary" && detail !== "full") {
+		throw new AriadneError("INVALID_INPUT", "detail must be summary or full.");
+	}
+	let before: RecallCursor | undefined;
+	const rawBefore = input["before"];
+	if (rawBefore !== undefined && rawBefore !== null) {
+		if (typeof rawBefore !== "string" || rawBefore.trim() === "") {
+			throw new AriadneError("INVALID_CURSOR", "before is not a valid recall cursor.");
+		}
+		before = decodeCursor(rawBefore.trim());
+	}
+	return {
+		...(kind === undefined ? {} : { kind }),
+		...(status === undefined ? {} : { status }),
+		...(key === undefined ? {} : { key }),
+		...(entity === undefined ? {} : { entity }),
+		...(branch === undefined ? {} : { branch }),
+		...(q === undefined ? {} : { q }),
+		includeInactive,
+		...(before === undefined ? {} : { before }),
+		limit,
+		detail,
+	};
+}
+
+function evidenceLabel(item: Evidence): string {
+	if (item.kind === "command") {
+		const command = item.value.startsWith("cmd:")
+			? item.value.slice("cmd:".length)
+			: item.value.startsWith("command:")
+				? item.value.slice("command:".length)
+				: item.value;
+		return `cmd:${command}`;
+	}
+	const prefix = item.kind === "manifest" ? "manifest:" : "path:";
+	return item.value.startsWith(prefix) ? item.value : `${prefix}${item.value}`;
+}
+
+function summarizeText(text: string): string {
+	const collapsed = text.replace(/\s+/g, " ").trim();
+	if (collapsed.length <= SUMMARY_LIMIT) return collapsed;
+	return `${collapsed.slice(0, SUMMARY_LIMIT - 3).trimEnd()}...`;
+}
+
+function factRecord(
+	fact: Fact,
+	branchId: string,
+	covers: string,
+	createdAt: number,
+	attemptAt: number,
+	intentId: string | undefined,
+	fallbackId: string,
+): RecallRecord {
+	const rawKeyId = fact.keyId !== undefined && fact.keyId !== "" ? fact.keyId : covers;
+	const keyId = rawKeyId === "" ? undefined : rawKeyId;
+	return {
+		id: fact.id ?? fallbackId,
+		kind: fact.kind ?? "fact",
+		status: fact.status ?? "observed",
+		...(keyId === undefined ? {} : { keyId }),
+		entityRefs: fact.entityRefs === undefined ? [] : [...fact.entityRefs],
+		tags: fact.tags === undefined ? [] : [...fact.tags],
+		text: fact.text,
+		evidence: fact.evidence.map(evidenceLabel),
+		provenance: {
+			author: "worker",
+			at: createdAt,
+			branchId,
+			attemptAt,
+			...(intentId === undefined ? {} : { intentId }),
+		},
+		createdAt,
+		evidenceDetails: [...fact.evidence],
+	};
+}
+
+function collectRecords(state: AriadneState): RecallRecord[] {
+	const records = new Map<string, RecallRecord>();
+	const add = (record: RecallRecord): void => {
+		if (!records.has(record.id)) records.set(record.id, record);
+	};
+	for (const branch of Object.values(state.branches)) {
+		const normalized = normalizeBranchFacts(branch);
+		normalized.attempts.forEach((attempt, attemptPosition) => {
+			const attemptAt = attempt.at;
+			attempt.facts.forEach((fact, factPosition) => {
+				const branchId = fact.provenance?.branchId ?? normalized.id;
+				const createdAt = fact.provenance?.attemptAt ?? attemptAt;
+				const intentId = state.branches[branchId]?.intentId ?? normalized.intentId;
+				add(
+					factRecord(
+						fact,
+						normalized.id,
+						normalized.covers,
+						createdAt,
+						createdAt,
+						intentId,
+						legacyFactId(normalized.id, attemptPosition, factPosition),
+					),
+				);
+			});
+		});
+		const checkpoint = normalized.checkpoint;
+		if (checkpoint !== undefined) {
+			const checkpointAt = checkpoint.at;
+			checkpoint.facts.forEach((fact, factPosition) => {
+				const branchId = fact.provenance?.branchId ?? normalized.id;
+				const createdAt = fact.provenance?.attemptAt ?? checkpointAt;
+				const intentId = state.branches[branchId]?.intentId ?? normalized.intentId;
+				add(
+					factRecord(
+						fact,
+						normalized.id,
+						normalized.covers,
+						createdAt,
+						checkpointAt,
+						intentId,
+						legacyFactId(normalized.id, normalized.attempts.length, factPosition),
+					),
+				);
+			});
+		}
+	}
+	const decisions = state.notes.filter(note => note.kind === "decision");
+	decisions.forEach((note, index) => {
+		const id = `decision:${index}`;
+		add({
+			id,
+			kind: "decision",
+			status: "observed",
+			...(note.keyId === undefined || note.keyId === "" ? {} : { keyId: note.keyId }),
+			entityRefs: [],
+			tags: [],
+			text: note.text,
+			evidence: [],
+			provenance: {
+				author: note.author,
+				at: note.at,
+				...(note.branchId === undefined ? {} : { branchId: note.branchId }),
+				...(note.intentId === undefined ? {} : { intentId: note.intentId }),
+			},
+			createdAt: note.at,
+			evidenceDetails: [],
+		});
+	});
+	for (const hint of state.hints) {
+		add({
+			id: hint.id,
+			kind: "hint",
+			status: "observed",
+			entityRefs: [],
+			tags: [],
+			text: hint.text,
+			evidence: [],
+			provenance: { author: "human", at: hint.at },
+			createdAt: hint.at,
+			evidenceDetails: [],
+		});
+	}
+	return [...records.values()];
+}
+
+function matchesEntity(refs: readonly string[], filter: string): boolean {
+	if (filter.includes(":")) return refs.includes(filter);
+	return refs.some(ref => ref === filter || ref.startsWith(`${filter}:`));
+}
+
+function present(record: RecallRecord, detail: RecallDetail): RecallEntry {
+	if (detail === "full") {
+		return {
+			...record,
+			evidenceDetails: [...record.evidenceDetails],
+		};
+	}
+	const { evidenceDetails: _evidenceDetails, ...entry } = record;
+	return {
+		...entry,
+		text: summarizeText(record.text),
+	};
+}
+
+export function queryRecall(state: AriadneState, query: RecallQuery): RecallResult {
+	const kinds = query.kind;
+	const statuses = query.status;
+	const hasStatusFilter = statuses !== undefined && statuses.length > 0;
+	const matched = collectRecords(state)
+		.filter(record => {
+			if (kinds !== undefined && kinds.length > 0 && !kinds.includes(record.kind)) return false;
+			if (hasStatusFilter) {
+				if (statuses === undefined || !statuses.includes(record.status)) return false;
+			} else if (!query.includeInactive && INACTIVE_STATUSES[record.status] === true) {
+				return false;
+			}
+			if (query.key !== undefined && record.keyId !== query.key) return false;
+			if (query.entity !== undefined && !matchesEntity(record.entityRefs, query.entity)) {
+				return false;
+			}
+			if (query.branch !== undefined && record.provenance.branchId !== query.branch) return false;
+			if (query.q !== undefined) {
+				const haystack = [record.text, ...record.tags, ...record.entityRefs].join("\n").toLowerCase();
+				if (!haystack.includes(query.q.toLowerCase())) return false;
+			}
+			return true;
+		})
+		.sort(
+			(left, right) =>
+				right.createdAt - left.createdAt ||
+				(left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+		);
+	const total = matched.length;
+	const before = query.before;
+	const afterCursor =
+		before === undefined
+			? matched
+			: matched.filter(record => {
+					if (record.createdAt !== before.createdAt) {
+						return record.createdAt < before.createdAt;
+					}
+					return record.id > before.id;
+				});
+	const page = afterCursor.slice(0, query.limit);
+	const hasMore = afterCursor.length > page.length;
+	const last = page.at(-1);
+	const nextBefore =
+		hasMore && last !== undefined
+			? encodeCursor({ createdAt: last.createdAt, id: last.id })
+			: null;
+	return {
+		entries: page.map(record => present(record, query.detail)),
+		total,
+		hasMore,
+		nextBefore,
+	};
+}
+
+export function renderRecall(result: RecallResult, detail: RecallDetail): string {
+	const lines = [
+		`Recall · ${result.entries.length}/${result.total} matched${result.hasMore && result.nextBefore !== null ? ` · nextBefore=${result.nextBefore}` : ""} · detail=${detail}`,
+	];
+	for (const entry of result.entries) {
+		const inline = [entry.id, entry.kind, entry.status];
+		if (entry.keyId !== undefined) inline.push(`key=${entry.keyId}`);
+		inline.push(`author=${entry.provenance.author}`);
+		if (entry.provenance.branchId !== undefined) inline.push(`branch=${entry.provenance.branchId}`);
+		if (entry.provenance.intentId !== undefined) inline.push(`intent=${entry.provenance.intentId}`);
+		lines.push(`- ${inline.join(" · ")}`);
+		lines.push(
+			renderUntrusted(entry.kind, {
+				text: entry.text,
+				tags: entry.tags,
+				entityRefs: entry.entityRefs,
+				evidence: entry.evidence,
+				...(entry.evidenceDetails === undefined
+					? {}
+					: { evidenceDetails: entry.evidenceDetails }),
+			}),
+		);
+	}
+	return lines.join("\n");
+}

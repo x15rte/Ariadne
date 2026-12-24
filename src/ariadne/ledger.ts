@@ -2,7 +2,7 @@ import type { AriadneConfig, Autonomy, Tier } from "./config";
 import type { AgentLiveness, SessionEntryLike } from "./types";
 
 export const EVENT_CUSTOM_TYPE = "dev.ariadne.event";
-export const EVENT_VERSION = 3;
+export const EVENT_VERSION = 4;
 
 export type BranchRole = "recon" | "explore" | "verify" | "report" | "custom";
 export type BranchStatus =
@@ -88,6 +88,15 @@ export interface Evidence {
 	check?: EvidenceCheck;
 }
 
+export type FactStatus =
+	| "observed"
+	| "inferred"
+	| "verified"
+	| "refuted"
+	| "superseded"
+	| "retired";
+export type FactKind = "fact" | "negative" | "delta";
+
 /** The recorded activity a Fact was produced by; a Fact without it is context, not proof. */
 export interface FactProvenance {
 	branchId: string;
@@ -95,7 +104,14 @@ export interface FactProvenance {
 }
 
 export interface Fact {
+	/** Stable entry identity; legacy Facts without one receive a deterministic fallback. */
+	id?: string;
 	text: string;
+	status?: FactStatus;
+	kind?: FactKind;
+	keyId?: string;
+	entityRefs?: string[];
+	tags?: string[];
 	evidence: Evidence[];
 	provenance?: FactProvenance;
 }
@@ -133,12 +149,20 @@ export interface Spawn {
 	branchName?: string;
 }
 
+export interface ReportDraftFact {
+	text: string;
+	evidence: string[];
+	kind?: FactKind;
+	tags?: string[];
+	entityRefs?: string[];
+}
+
 export interface ReportDraft {
 	at: number;
 	outcome: AttemptOutcome;
 	summary: string;
 	evidence: string[];
-	facts: { text: string; evidence: string[] }[];
+	facts: ReportDraftFact[];
 	candidateIntents: string[];
 }
 
@@ -301,7 +325,7 @@ export interface SealReceipt {
 }
 
 export interface AriadneState {
-	v: 3;
+	v: 4;
 	campaignId: string;
 	sessionId: string;
 	directorAgentId: string;
@@ -327,7 +351,7 @@ export interface AriadneState {
 }
 
 export interface EventEnvelope {
-	v: 3;
+	v: 4;
 	campaignId: string;
 	seq: number;
 	at: number;
@@ -513,6 +537,81 @@ export function initialState(input: InitialStateInput): AriadneState {
 	};
 }
 
+export function legacyFactId(branchId: string, attemptPosition: number, factPosition: number): string {
+	return `legacy-fact:${branchId}:${attemptPosition}:${factPosition}`;
+}
+
+/** Normalize one Fact in memory without changing the stored Ledger event. */
+export function normalizeFact(fact: Fact, fallbackId: string, defaultKeyId: string | undefined): Fact {
+	const { id: rawId, status: rawStatus, keyId: rawKeyId, ...rest } = fact;
+	const id = rawId !== undefined && rawId !== "" ? rawId : fallbackId;
+	const status: FactStatus = rawStatus ?? "observed";
+	const keyId = rawKeyId !== undefined && rawKeyId !== "" ? rawKeyId : defaultKeyId;
+	if (id === rawId && status === rawStatus && keyId === rawKeyId) return fact;
+	return {
+		...rest,
+		id,
+		status,
+		...(keyId === undefined ? {} : { keyId }),
+	};
+}
+
+/**
+ * Normalize every Fact on a Branch in memory. Attempt positions and fact
+ * positions seed deterministic fallback ids; checkpoint Facts reuse the id of
+ * the matching Attempt Fact so Recall does not count one fact twice.
+ */
+export function normalizeBranchFacts(branch: Branch): Branch {
+	const defaultKeyId = branch.covers === "" ? undefined : branch.covers;
+	const attempts = branch.attempts.map((attempt, attemptPosition) => {
+		const facts = attempt.facts.map((fact, factPosition) =>
+			normalizeFact(
+				fact,
+				legacyFactId(branch.id, attemptPosition, factPosition),
+				defaultKeyId,
+			),
+		);
+		return facts.every((fact, position) => fact === attempt.facts[position])
+			? attempt
+			: { ...attempt, facts };
+	});
+	let checkpoint = branch.checkpoint;
+	if (checkpoint !== undefined) {
+		const current = checkpoint;
+		let sourcePosition = -1;
+		for (let position = attempts.length - 1; position >= 0; position -= 1) {
+			if (attempts[position]?.at === current.at) {
+				sourcePosition = position;
+				break;
+			}
+		}
+		const fallbackPosition = sourcePosition >= 0 ? sourcePosition : attempts.length;
+		const sourceFacts = sourcePosition >= 0 ? attempts[sourcePosition]?.facts : undefined;
+		const facts = current.facts.map((fact, factPosition) => {
+			const sourceFact = sourceFacts?.[factPosition];
+			const matches =
+				sourceFact !== undefined &&
+				sourceFact.text === fact.text &&
+				JSON.stringify(sourceFact.evidence) === JSON.stringify(fact.evidence);
+			const fallbackId =
+				matches && sourceFact?.id !== undefined
+					? sourceFact.id
+					: legacyFactId(branch.id, fallbackPosition, factPosition);
+			return normalizeFact(fact, fallbackId, defaultKeyId);
+		});
+		if (!facts.every((fact, position) => fact === current.facts[position])) {
+			checkpoint = { ...current, facts };
+		}
+	}
+	const unchangedAttempts = attempts.every((attempt, position) => attempt === branch.attempts[position]);
+	if (unchangedAttempts && checkpoint === branch.checkpoint) return branch;
+	return {
+		...branch,
+		attempts,
+		...(checkpoint === undefined ? {} : { checkpoint }),
+	};
+}
+
 export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 	const next: AriadneState = {
 		...state,
@@ -570,13 +669,13 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 			};
 		}
 		case "open":
-			return upsertBranch(event.intent, event.branch);
+			return upsertBranch(event.intent, normalizeBranchFacts(event.branch));
 		case "attempt": {
 			const intents: Record<string, Intent> = {
 				...state.intents,
 				...(event.intent === undefined ? {} : { [event.intent.id]: event.intent }),
 			};
-			const branch = event.branch;
+			const branch = normalizeBranchFacts(event.branch);
 			if (!isLive(branch) && branch.intentId !== undefined) {
 				const intent = intents[branch.intentId];
 				if (intent !== undefined && (intent.status === "claimed" || intent.status === "open")) {
@@ -591,21 +690,24 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 			return { ...next, intents, branches: { ...state.branches, [branch.id]: branch } };
 		}
 		case "spawn":
+			return { ...next, branches: { ...state.branches, [event.branch.id]: normalizeBranchFacts(event.branch) } };
 		case "verify":
-			return { ...next, branches: { ...state.branches, [event.branch.id]: event.branch } };
+			return { ...next, branches: { ...state.branches, [event.branch.id]: normalizeBranchFacts(event.branch) } };
 		case "observation":
 			return { ...next, observations: upsertObservations(event.observations) };
 		case "intent":
 			return { ...next, intents: upsertIntent(event.intent) };
 		case "claim":
-			return upsertBranch(event.intent, { ...event.branch, claim: event.claim });
-		case "checkpoint":
-			return upsertBranch(event.intent, { ...event.branch, checkpoint: event.checkpoint });
+			return upsertBranch(event.intent, { ...normalizeBranchFacts(event.branch), claim: event.claim });
+		case "checkpoint": {
+			const branch = normalizeBranchFacts({ ...event.branch, checkpoint: event.checkpoint });
+			return upsertBranch(event.intent, branch);
+		}
 		case "crosscheck":
-			return upsertBranch(event.intent, { ...event.branch, crosscheck: event.crosscheck });
+			return upsertBranch(event.intent, { ...normalizeBranchFacts(event.branch), crosscheck: event.crosscheck });
 		case "cancel": {
 			const branch: Branch = {
-				...event.branch,
+				...normalizeBranchFacts(event.branch),
 				status: "canceled",
 				leaseUntil: 0,
 				cancelReason: event.cancel.reason,
@@ -615,7 +717,7 @@ export function apply(state: AriadneState, event: AriadneEvent): AriadneState {
 		}
 		case "resume":
 			return upsertBranch(event.intent, {
-				...event.branch,
+				...normalizeBranchFacts(event.branch),
 				intentId: event.branch.intentId ?? event.resume.intentId,
 				parentId: event.branch.parentId ?? event.resume.fromBranchId,
 			});
@@ -709,7 +811,12 @@ export interface ReplayResult {
 	entered: boolean;
 }
 
-const READABLE_VERSIONS: Record<number, true> = { 1: true, 2: true, [EVENT_VERSION]: true };
+const READABLE_VERSIONS: Record<number, true> = {
+	1: true,
+	2: true,
+	3: true,
+	[EVENT_VERSION]: true,
+};
 
 const EVENT_TYPES: Record<string, true> = {
 	mode: true,
@@ -975,7 +1082,7 @@ function isEvent(value: unknown): value is AriadneEvent {
 export function replayEvents(entries: readonly SessionEntryLike[], options: ReplayOptions): ReplayResult {
 	const warnings: string[] = [];
 	const valid: AriadneEvent[] = [];
-	const legacyEvents: AriadneEvent[] = [];
+	const legacyEvents: { event: AriadneEvent; version: number }[] = [];
 	for (const entry of entries) {
 		if (entry.customType !== EVENT_CUSTOM_TYPE) continue;
 		const data = entry.data;
@@ -1000,7 +1107,7 @@ export function replayEvents(entries: readonly SessionEntryLike[], options: Repl
 			continue;
 		}
 		if (version !== EVENT_VERSION) {
-			legacyEvents.push(candidate);
+			legacyEvents.push({ event: candidate, version });
 		}
 		valid.push(candidate);
 	}
@@ -1024,8 +1131,8 @@ export function replayEvents(entries: readonly SessionEntryLike[], options: Repl
 	const campaignId = valid[valid.length - 1]?.campaignId ?? "";
 	const campaignEvents = valid.filter(event => event.campaignId === campaignId);
 	const legacyBranchIds = new Set<string>();
-	for (const event of legacyEvents) {
-		if (event.campaignId !== campaignId) continue;
+	for (const { event, version } of legacyEvents) {
+		if (event.campaignId !== campaignId || version >= 3) continue;
 		const branchId = eventBranchId(event);
 		if (branchId !== undefined) legacyBranchIds.add(branchId);
 	}

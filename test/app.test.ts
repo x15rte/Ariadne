@@ -22,6 +22,7 @@ const TOOL_NAMES = [
 	"hint",
 	"board",
 	"retro",
+	"recall",
 	"seal",
 	"attach",
 	"adopt",
@@ -805,16 +806,19 @@ describe("mode shell and prompt", () => {
 		}
 	});
 
-	test("every tool rejects a non-director without journaling", async () => {
+	test("every tool rejects a non-director without journaling except worker-callable ones", async () => {
 		const host = await makeHost();
 		await enter(host);
 		const before = host.entries.length;
 		for (const name of TOOL_NAMES) {
-			if (name === "suggest") continue;
+			if (name === "suggest" || name === "recall") continue;
 			const result = await host.runTool(name, {}, SUB);
 			expect(result.isError).toBe(true);
 			expect(result.content).toContain("DIRECTOR_ONLY");
 		}
+		expect(host.entries.length).toBe(before);
+		const recalled = await host.runTool("recall", {}, SUB);
+		expect(recalled.isError).not.toBe(true);
 		expect(host.entries.length).toBe(before);
 	});
 });
@@ -3078,7 +3082,11 @@ describe("report draft", () => {
 				summary: string;
 				evidence: { kind: string; value: string }[];
 				facts: {
+					id: string;
 					text: string;
+					status: string;
+					kind: string;
+					keyId?: string;
 					evidence: { kind: string; value: string }[];
 					provenance: { branchId: string; attemptAt: number };
 				}[];
@@ -3090,7 +3098,11 @@ describe("report draft", () => {
 		expect(attempt.evidence).toEqual([{ kind: "path", value: "proof.txt" }]);
 		expect(attempt.facts).toEqual([
 			{
+				id: expect.stringMatching(/^id-\d+$/),
 				text: "proof.txt exists",
+				status: "observed",
+				kind: "fact",
+				keyId: "a",
 				evidence: [{ kind: "path", value: "proof.txt" }],
 				provenance: { branchId: "b1", attemptAt: 1_700_000_000_000 },
 			},

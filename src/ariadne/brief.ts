@@ -30,6 +30,21 @@ export const REPORT_OUTPUT_SCHEMA = {
 				required: ["text"],
 				properties: {
 					text: { type: "string", description: REPORT_FIELD_DESCRIPTIONS.factText },
+					kind: {
+						type: "string",
+						enum: ["fact", "negative", "delta"],
+						description: REPORT_FIELD_DESCRIPTIONS.factKind,
+					},
+					tags: {
+						type: "array",
+						items: { type: "string" },
+						description: REPORT_FIELD_DESCRIPTIONS.factTags,
+					},
+					entityRefs: {
+						type: "array",
+						items: { type: "string" },
+						description: REPORT_FIELD_DESCRIPTIONS.factEntityRefs,
+					},
 					evidence: {
 						type: "array",
 						items: { type: "string" },

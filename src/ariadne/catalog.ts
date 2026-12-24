@@ -12,6 +12,7 @@ export type AriadneToolName =
 	| "hint"
 	| "board"
 	| "retro"
+	| "recall"
 	| "seal"
 	| "attach"
 	| "adopt"
@@ -41,6 +42,7 @@ export const ARIADNE_TOOL_NAMES: readonly AriadneToolName[] = [
 	"hint",
 	"board",
 	"retro",
+	"recall",
 	"attach",
 	"adopt",
 	"cancel",
@@ -381,6 +383,18 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 						schema.array(
 							schema.object({
 								text: schema.describe(schema.string(), REPORT_FIELD_DESCRIPTIONS.factText),
+								kind: schema.describe(
+									schema.optional(schema.string()),
+									REPORT_FIELD_DESCRIPTIONS.factKind,
+								),
+								tags: schema.describe(
+									schema.optional(schema.array(schema.string())),
+									REPORT_FIELD_DESCRIPTIONS.factTags,
+								),
+								entityRefs: schema.describe(
+									schema.optional(schema.array(schema.string())),
+									REPORT_FIELD_DESCRIPTIONS.factEntityRefs,
+								),
 								evidence: schema.describe(
 									schema.optional(schema.array(schema.string())),
 									REPORT_FIELD_DESCRIPTIONS.factEvidence,
@@ -464,6 +478,57 @@ export const TOOL_CATALOG: Record<AriadneToolName, AriadneToolCatalogEntry> = {
 		description:
 			"Return Attempts by key with angle, model/tier, outcome, evidence, review, and terminal reason.",
 		parameters: (schema) => schema.object({}),
+		defaultInactive: true,
+		approval: "read",
+		observerBlocked: false,
+		workerOnly: false,
+	},
+	recall: {
+		description:
+			"Read-only normalized recall over Facts, Decisions, and Hints across the Campaign. Filter by kind, status, Coverage key, Entity, Branch, or case-insensitive substring over text, tags, and entityRefs; return newest-first entries with summary or full detail, keyset paging, and superseded or retired entries hidden unless requested.",
+		parameters: (schema) =>
+			schema.object({
+				kind: schema.describe(
+					schema.optional(schema.array(schema.string())),
+					"fact | negative | delta | decision | hint; omit for all",
+				),
+				status: schema.describe(
+					schema.optional(schema.array(schema.string())),
+					"observed | inferred | verified | refuted | superseded | retired; omit for all active statuses",
+				),
+				key: schema.describe(
+					schema.optional(schema.string()),
+					"Coverage key id to match",
+				),
+				entity: schema.describe(
+					schema.optional(schema.string()),
+					"Entity reference as type or type:key",
+				),
+				branch: schema.describe(
+					schema.optional(schema.string()),
+					"Branch id from entry provenance",
+				),
+				q: schema.describe(
+					schema.optional(schema.string()),
+					"case-insensitive substring over text, tags, and entityRefs",
+				),
+				includeInactive: schema.describe(
+					schema.optional(schema.boolean()),
+					"include superseded and retired entries; default false",
+				),
+				before: schema.describe(
+					schema.optional(schema.string()),
+					"keyset cursor returned as nextBefore by a previous page",
+				),
+				limit: schema.describe(
+					schema.optional(schema.number()),
+					"page size; default 20, max 100",
+				),
+				detail: schema.describe(
+					schema.optional(schema.string()),
+					"summary | full; summary truncates text and omits evidenceDetails",
+				),
+			}),
 		defaultInactive: true,
 		approval: "read",
 		observerBlocked: false,

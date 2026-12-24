@@ -1233,7 +1233,7 @@ const COMMAND_TREE: CommandNode = {
 						{
 							value: "observer",
 							description:
-								"Reports only; a mid-Campaign switch needs an existing Contract. Allowed: report, verify, hint, board, retro, seal. Refused: contract, add_intents, open_branch_for_intent, open_branch, open_wave, attach, adopt, cancel, correct, resume, record_decision; Steer and cancel of live Branches are also refused.",
+								"Reports only; a mid-Campaign switch needs an existing Contract. Allowed: report, verify, hint, board, retro, recall, seal. Refused: contract, add_intents, open_branch_for_intent, open_branch, open_wave, attach, adopt, cancel, correct, resume, record_decision; Steer and cancel of live Branches are also refused.",
 							availability: context =>
 								context.state.contract === undefined
 									? "Requires an existing Contract (OBSERVER_NEEDS_CONTRACT)."

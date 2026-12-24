@@ -76,7 +76,7 @@ function event(
 	seq: number,
 	type: string,
 	payload: Record<string, unknown>,
-	version = 3,
+	version = 4,
 	campaignId = "dynamic-campaign",
 ): SessionEntryLike {
 	return {
@@ -171,7 +171,7 @@ function start(host: FakeHost, entries: SessionEntryLike[]): Promise<unknown> {
 }
 
 describe("dynamic frontier ledger", () => {
-	test("v3 events round-trip intents, claims, checkpoints, crosschecks, cancels, and resumes", async () => {
+	test("v4 events round-trip intents, claims, checkpoints, crosschecks, cancels, and resumes", async () => {
 		const host = await makeHost();
 		const claim: ClaimView = {
 			token: "token-b1",
@@ -375,7 +375,7 @@ describe("dynamic frontier ledger", () => {
 		expect(appended[0]?.content).toContain('<ariadne-mode status="on">');
 	});
 
-	test("a v3 tool append records the new envelope version", async () => {
+	test("a v4 tool append records the new envelope version", async () => {
 		const host = await makeHost();
 		await host.runCommand("ariadne");
 		await ok(host, "contract", {
@@ -391,7 +391,7 @@ describe("dynamic frontier ledger", () => {
 			angle: "angle-a",
 		});
 		const last = host.entries.at(-1)?.data as Record<string, unknown> | undefined;
-		expect(last?.["v"]).toBe(3);
+		expect(last?.["v"]).toBe(4);
 		expect(last?.["type"]).toBe("open");
 		const data = details<LedgerBoardDetails>(await ok(host, "board", {}));
 		const intents = Object.values(data.intents);
@@ -429,9 +429,9 @@ describe("dynamic frontier ledger", () => {
 
 	test("replay ignores an identical duplicate, warns on conflict, and skips unknown versions", async () => {
 		const baseEntries = (campaignId: string): SessionEntryLike[] => [
-			event(1, "mode", { mode: true, autonomy: "autopilot" }, 3, campaignId),
-			event(2, "contract", { contract: contract(), retired: [] }, 3, campaignId),
-			event(3, "intent", { intent: intent() }, 3, campaignId),
+			event(1, "mode", { mode: true, autonomy: "autopilot" }, 4, campaignId),
+			event(2, "contract", { contract: contract(), retired: [] }, 4, campaignId),
+			event(3, "intent", { intent: intent() }, 4, campaignId),
 		];
 
 		const duplicateHost = await makeHost();

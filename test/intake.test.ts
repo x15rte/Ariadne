@@ -8,6 +8,7 @@ import {
 	type ReportRequest,
 	type VerifyContext,
 } from "../src/ariadne/intake";
+import { parseReportDraft } from "../src/ariadne/report-draft";
 import {
 	AriadneError,
 	initialState,
@@ -465,7 +466,11 @@ describe("report intake", () => {
 		expect(result.attempt.evidence).toEqual([{ kind: "path", value: "proof.txt" }]);
 		expect(result.attempt.facts).toEqual([
 			{
+				id: "id-1",
 				text: "proof exists",
+				status: "observed",
+				kind: "fact",
+				keyId: "a",
 				evidence: [{ kind: "path", value: "proof.txt" }],
 				provenance: { branchId: "b1", attemptAt: NOW },
 			},
@@ -776,5 +781,243 @@ describe("verify intake", () => {
 		expect((missing as AriadneError).message).toBe("Branch b5 has no covering attempt.");
 		expect(calls).toBe(0);
 	});
+});
 
+describe("report fact metadata", () => {
+	test("object facts carry ids, observed status, default kind, keyId, and normalized metadata", () => {
+		const branch = makeBranch({ status: "running" });
+		const context = makeReportContext(makeState([branch]));
+
+		const result = report(
+			branch,
+			{
+				outcome: "progress",
+				summary: "metadata",
+				evidence: ["path:proof.txt"],
+				facts: [
+					{
+						text: "structured fact",
+						kind: "delta",
+						tags: [" Foo ", "foo", "BAR"],
+						entityRefs: [" Host:web ", "Host:web", "svc"],
+					},
+					"string fact",
+				],
+			},
+			context,
+		);
+
+		if (result.kind !== "checkpoint") throw new Error("Expected a checkpoint result");
+		expect(result.attempt.facts).toEqual([
+			{
+				id: "id-1",
+				text: "structured fact",
+				status: "observed",
+				kind: "delta",
+				keyId: "a",
+				tags: ["foo", "bar"],
+				entityRefs: ["Host:web", "svc"],
+				evidence: [{ kind: "path", value: "proof.txt" }],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+			{
+				id: "id-2",
+				text: "string fact",
+				status: "observed",
+				kind: "fact",
+				keyId: "a",
+				evidence: [{ kind: "path", value: "proof.txt" }],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+		]);
+		expect(result.checkpoint.facts).toEqual(result.attempt.facts);
+	});
+
+	test("a keyless branch omits keyId from its facts", () => {
+		const branch = makeBranch({ covers: "", status: "running" });
+		const context = makeReportContext(makeState([branch]));
+
+		const result = report(
+			branch,
+			{
+				outcome: "progress",
+				summary: "keyless",
+				evidence: ["path:proof.txt"],
+				facts: [{ text: "unbound fact" }],
+			},
+			context,
+		);
+
+		if (result.kind !== "checkpoint") throw new Error("Expected a checkpoint result");
+		expect(result.attempt.facts).toEqual([
+			{
+				id: "id-1",
+				text: "unbound fact",
+				status: "observed",
+				kind: "fact",
+				evidence: [{ kind: "path", value: "proof.txt" }],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+		]);
+		expect(result.attempt.facts[0]).not.toHaveProperty("keyId");
+	});
+
+	test("invalid fact metadata throws INVALID_INPUT without appending an event", () => {
+		const cases: Record<string, unknown>[] = [
+			{ kind: "bogus" },
+			{ tags: "not-an-array" },
+			{ tags: ["ok", 1] },
+			{ tags: ["  "] },
+			{ entityRefs: "not-an-array" },
+			{ entityRefs: ["ok", ""] },
+		];
+		for (const metadata of cases) {
+			const branch = makeBranch({ status: "running" });
+			const context = makeReportContext(makeState([branch]));
+			const error = errorOf(() =>
+				report(
+					branch,
+					{
+						outcome: "progress",
+						summary: "invalid metadata",
+						evidence: ["path:proof.txt"],
+						facts: [{ text: "bad fact", ...metadata }],
+					},
+					context,
+				),
+			);
+			expect(error.code).toBe("INVALID_INPUT");
+			expect(context.events).toEqual([]);
+		}
+	});
+
+	test("duplicate delivery compares fact text and evidence, not generated ids", () => {
+		const prior: Branch["attempts"][number] = {
+			at: NOW - 10,
+			angle: "angle-b1",
+			outcome: "progress",
+			summary: "same delivery",
+			facts: [
+				{
+					id: "old-fact-id",
+					text: "same fact",
+					status: "observed",
+					kind: "fact",
+					keyId: "a",
+					evidence: [{ kind: "path", value: "proof.txt" }],
+					provenance: { branchId: "b1", attemptAt: NOW - 10 },
+				},
+			],
+			evidence: [{ kind: "path", value: "proof.txt" }],
+			candidateIntents: [],
+		};
+		const branch = makeBranch({ status: "checkpointed", attempts: [prior] });
+		const context = makeReportContext(makeState([branch]));
+
+		const error = errorOf(() =>
+			report(
+				branch,
+				{
+					outcome: "progress",
+					summary: "same delivery",
+					evidence: ["path:proof.txt"],
+					facts: [{ text: "same fact" }],
+				},
+				context,
+			),
+		);
+
+		expect(error.code).toBe("DUPLICATE_DELIVERY");
+		expect(context.events).toEqual([]);
+	});
+
+	test("parseReportDraft preserves optional fact metadata and omits absent fields", () => {
+		const draft = parseReportDraft({
+			at: NOW,
+			structuredOutput: {
+				data: {
+					status: "blocked",
+					summary: "Draft metadata",
+					evidence: ["path:proof.txt"],
+					facts: [
+						{
+							text: "with metadata",
+							kind: "negative",
+							tags: [" Foo ", "foo"],
+							entityRefs: [" Host:web "],
+						},
+						{ text: "plain" },
+					],
+				},
+			},
+		});
+
+		expect(draft?.facts).toEqual([
+			{
+				text: "with metadata",
+				evidence: ["path:proof.txt"],
+				kind: "negative",
+				tags: ["Foo", "foo"],
+				entityRefs: ["Host:web"],
+			},
+			{ text: "plain", evidence: ["path:proof.txt"] },
+		]);
+		expect(draft?.facts[1]).not.toHaveProperty("kind");
+		expect(draft?.facts[1]).not.toHaveProperty("tags");
+		expect(draft?.facts[1]).not.toHaveProperty("entityRefs");
+
+		const invalid = parseReportDraft({
+			at: NOW,
+			structuredOutput: {
+				data: {
+					status: "blocked",
+					summary: "Invalid metadata",
+					evidence: ["path:proof.txt"],
+					facts: [{ text: "bad", kind: "bogus" }],
+				},
+			},
+		});
+		expect(invalid).toBeUndefined();
+	});
+
+	test("acceptDraft records normalized metadata from the draft", () => {
+		const draft = parseReportDraft({
+			at: NOW,
+			structuredOutput: {
+				data: {
+					status: "blocked",
+					summary: "Draft metadata",
+					evidence: ["path:proof.txt"],
+					facts: [
+						{
+							text: "with metadata",
+							kind: "negative",
+							tags: [" Foo ", "foo"],
+							entityRefs: [" Host:web ", "Host:web"],
+						},
+					],
+				},
+			},
+		});
+		if (draft === undefined) throw new Error("Expected a report draft");
+		const branch = makeBranch({ status: "running", draft });
+		const context = makeReportContext(makeState([branch]));
+
+		const result = report(branch, { acceptDraft: true }, context);
+
+		if (result.kind !== "attempt") throw new Error("Expected an attempt result");
+		expect(result.attempt.facts).toEqual([
+			{
+				id: "id-1",
+				text: "with metadata",
+				status: "observed",
+				kind: "negative",
+				keyId: "a",
+				tags: ["foo"],
+				entityRefs: ["Host:web"],
+				evidence: [{ kind: "path", value: "proof.txt" }],
+				provenance: { branchId: "b1", attemptAt: NOW },
+			},
+		]);
+	});
 });

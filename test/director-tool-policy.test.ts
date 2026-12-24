@@ -136,6 +136,7 @@ const CAMPAIGN_TOOLS = [
 	"hint",
 	"board",
 	"retro",
+	"recall",
 	"attach",
 	"adopt",
 	"cancel",

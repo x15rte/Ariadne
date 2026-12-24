@@ -32,6 +32,7 @@ const TOOL_ORDER: readonly AriadneToolName[] = [
 	"hint",
 	"board",
 	"retro",
+	"recall",
 	"attach",
 	"adopt",
 	"cancel",
@@ -62,6 +63,7 @@ const OBSERVER_ALLOWED: readonly AriadneToolName[] = [
 	"hint",
 	"board",
 	"retro",
+	"recall",
 	"seal",
 	"suggest",
 ];
@@ -97,6 +99,10 @@ const DIRECTOR_HELP_LINES: readonly (readonly [AriadneToolName, string])[] = [
 	[
 		"retro",
 		"Return Attempts by key with angle, model/tier, outcome, evidence, review, and terminal reason.",
+	],
+	[
+		"recall",
+		"Read-only normalized recall over Facts, Decisions, and Hints across the Campaign.",
 	],
 	[
 		"attach",
@@ -141,14 +147,14 @@ const GUARD_FACTS: GuardFacts = {
 };
 
 describe("Ariadne tool catalog", () => {
-	test("registers exactly eighteen unique tools", () => {
-		expect(ARIADNE_TOOL_NAMES).toHaveLength(18);
-		expect(new Set(ARIADNE_TOOL_NAMES).size).toBe(18);
+	test("registers exactly nineteen unique tools", () => {
+		expect(ARIADNE_TOOL_NAMES).toHaveLength(19);
+		expect(new Set(ARIADNE_TOOL_NAMES).size).toBe(19);
 		expect(Object.keys(TOOL_CATALOG).sort()).toEqual([...ARIADNE_TOOL_NAMES].sort());
 	});
 
 	test("keeps the registration order", () => {
-		expect(TOOL_ORDER).toHaveLength(18);
+		expect(TOOL_ORDER).toHaveLength(19);
 		expect([...ARIADNE_TOOL_NAMES]).toEqual([...TOOL_ORDER]);
 	});
 
@@ -197,6 +203,15 @@ describe("Ariadne tool catalog", () => {
 		expect(factProperties["evidence"]?.description).toBe(
 			REPORT_OUTPUT_SCHEMA.properties.facts.items.properties.evidence.description,
 		);
+		expect(factProperties["kind"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.facts.items.properties.kind.description,
+		);
+		expect(factProperties["tags"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.facts.items.properties.tags.description,
+		);
+		expect(factProperties["entityRefs"]?.description).toBe(
+			REPORT_OUTPUT_SCHEMA.properties.facts.items.properties.entityRefs.description,
+		);
 		for (const description of [
 			REPORT_OUTPUT_SCHEMA.properties.evidence.description,
 			REPORT_OUTPUT_SCHEMA.properties.facts.items.properties.evidence.description,
@@ -233,6 +248,28 @@ describe("Ariadne tool catalog", () => {
 		for (const name of ARIADNE_TOOL_NAMES) {
 			expect(TOOL_CATALOG[name].description).not.toContain("acceptance property");
 		}
+	});
+
+	test("recall is a read-only director and worker query tool", () => {
+		const entry = TOOL_CATALOG.recall;
+		expect(entry.observerBlocked).toBe(false);
+		expect(entry.workerOnly).toBe(false);
+		expect(entry.defaultInactive).toBe(true);
+		expect(entry.approval).toBe("read");
+		expect(entry.description).toContain("Read-only normalized recall");
+		const parameters = entry.parameters(minimalSchema) as Record<string, unknown>;
+		expect(Object.keys(parameters)).toEqual([
+			"kind",
+			"status",
+			"key",
+			"entity",
+			"branch",
+			"q",
+			"includeInactive",
+			"before",
+			"limit",
+			"detail",
+		]);
 	});
 
 	test("record_decision is a director-only narrow note tool", () => {

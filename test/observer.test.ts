@@ -125,7 +125,7 @@ describe("observer autonomy", () => {
 			const decision = await host.fire("tool_call", { agent: MAIN, toolName, input: {} });
 			expect(decision?.block).toBe(true);
 		}
-		for (const toolName of ["report", "verify", "hint", "board", "retro", "seal"]) {
+		for (const toolName of ["report", "verify", "hint", "board", "retro", "recall", "seal"]) {
 			const decision = await host.fire("tool_call", { agent: MAIN, toolName, input: {} });
 			expect(decision?.block).toBeUndefined();
 		}
@@ -147,7 +147,7 @@ describe("observer autonomy", () => {
 
 		const content = host.sentMessages.at(-1)?.content ?? "";
 		expect(content).toContain("mid-Campaign switch");
-		expect(content).toContain("report, verify, hint, board, retro, seal");
+		expect(content).toContain("report, verify, hint, board, retro, recall, seal");
 		expect(content).toContain(
 			"contract, add_intents, open_branch_for_intent, open_branch, open_wave, attach, adopt, cancel, correct, resume, record_decision",
 		);

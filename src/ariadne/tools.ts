@@ -23,6 +23,7 @@ import {
 	renderCrosscheckMessage,
 	renderSuggestionMessage,
 } from "./prompts";
+import { parseRecallQuery, queryRecall, renderRecall } from "./recall";
 import { reclaimStale } from "./reclaim";
 import { rehashEvidence } from "./rehash";
 import { renderUntrusted } from "./untrusted";
@@ -1912,6 +1913,13 @@ export function registerTools(
 				candidateRanking: rankCandidates(branchList(state)),
 				untrackedAgents: untrackedAgents(state, host.agents.list()),
 			});
+		},
+		async recall(params, _call) {
+			const state = campaign.state();
+			requireMode(state);
+			const query = parseRecallQuery(params);
+			const result = queryRecall(state, query);
+			return text(renderRecall(result, query.detail), { ...result });
 		},
 		async cancel(params, call) {
 			requireDirector(call);

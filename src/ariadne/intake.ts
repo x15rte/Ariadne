@@ -10,6 +10,7 @@ import type {
 	Crosscheck,
 	Evidence,
 	Fact,
+	FactKind,
 	FactProvenance,
 	Intent,
 	ObservedItem,
@@ -123,10 +124,38 @@ function parseEvidence(value: unknown, field: string): Evidence[] {
 	});
 }
 
+function parseFactKind(value: unknown, field: string): FactKind {
+	if (value === undefined || value === null) return "fact";
+	if (value !== "fact" && value !== "negative" && value !== "delta") {
+		throw new AriadneError("INVALID_INPUT", `${field} must be fact, negative, or delta.`);
+	}
+	return value;
+}
+
+function parseNormalizedList(
+	value: unknown,
+	field: string,
+	lowercase: boolean,
+): string[] | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (!Array.isArray(value)) throw new AriadneError("INVALID_INPUT", `${field} must be an array.`);
+	const items: string[] = [];
+	for (const [index, item] of value.entries()) {
+		if (typeof item !== "string" || item.trim() === "") {
+			throw new AriadneError("INVALID_INPUT", `${field}[${index}] must be non-empty.`);
+		}
+		const normalized = lowercase ? item.trim().toLowerCase() : item.trim();
+		if (!items.includes(normalized)) items.push(normalized);
+	}
+	return items.length === 0 ? undefined : items;
+}
+
 function parseFacts(
 	value: unknown,
 	reportEvidence: readonly Evidence[],
 	provenance: FactProvenance,
+	keyId: string | undefined,
+	newId: () => string,
 ): Fact[] {
 	if (value === undefined || value === null) return [];
 	if (!Array.isArray(value)) throw new AriadneError("INVALID_INPUT", "facts must be an array.");
@@ -136,7 +165,15 @@ function parseFacts(
 			if (reportEvidence.length === 0) {
 				throw new AriadneError("FACT_EVIDENCE", `facts[${index}] needs evidence in the same report.`);
 			}
-			return { text: factText, evidence: [...reportEvidence], provenance };
+			return {
+				id: newId(),
+				text: factText,
+				status: "observed",
+				kind: "fact",
+				...(keyId === undefined ? {} : { keyId }),
+				evidence: [...reportEvidence],
+				provenance,
+			};
 		}
 		if (typeof item !== "object" || item === null || Array.isArray(item)) {
 			throw new AriadneError("INVALID_INPUT", `facts[${index}] must be an object.`);
@@ -148,7 +185,24 @@ function parseFacts(
 		if (evidence.length === 0) {
 			throw new AriadneError("FACT_EVIDENCE", `facts[${index}] needs at least one evidence line.`);
 		}
-		return { text: factText, evidence, provenance };
+		const kind = parseFactKind(fact["kind"], `facts[${index}].kind`);
+		const tags = parseNormalizedList(fact["tags"], `facts[${index}].tags`, true);
+		const entityRefs = parseNormalizedList(
+			fact["entityRefs"],
+			`facts[${index}].entityRefs`,
+			false,
+		);
+		return {
+			id: newId(),
+			text: factText,
+			status: "observed",
+			kind,
+			...(keyId === undefined ? {} : { keyId }),
+			...(tags === undefined ? {} : { tags }),
+			...(entityRefs === undefined ? {} : { entityRefs }),
+			evidence,
+			provenance,
+		};
 	});
 }
 
@@ -248,10 +302,11 @@ export function reportIntake(
 			? parseEvidence(request.evidence, "evidence")
 			: parseEvidence(acceptedDraft.evidence, "draft.evidence");
 	const factProvenance: FactProvenance = { branchId: branch.id, attemptAt: now };
+	const factKeyId = branch.covers === "" ? undefined : branch.covers;
 	const facts =
 		acceptedDraft === undefined
-			? parseFacts(request.facts, evidence, factProvenance)
-			: parseFacts(acceptedDraft.facts, evidence, factProvenance);
+			? parseFacts(request.facts, evidence, factProvenance, factKeyId, context.newId)
+			: parseFacts(acceptedDraft.facts, evidence, factProvenance, factKeyId, context.newId);
 	if (
 		outcome === "covered" &&
 		winner === undefined &&
