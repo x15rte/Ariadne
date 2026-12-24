@@ -266,7 +266,7 @@ describe("director tool settings surfaces", () => {
 			`directorBlockedTools=${DEFAULT_BLOCKED.join(",")} — Tool names removed from the main Director surface in block mode. (replaces the default list; [] blocks nothing)`,
 		);
 		expect(content).toContain(
-			"directorAllowedTools=unset — Tool names allowed on the main Director surface in allow mode. (replaces the default; [] allows only campaign tools)",
+			"directorAllowedTools=unset — Tool names allowed on the main Director surface in allow mode. (unset = falls back to block; [] allows only campaign tools)",
 		);
 	});
 
@@ -280,6 +280,22 @@ describe("director tool settings surfaces", () => {
 		expect(policy).toContain("DIRECTOR_TOOL_BLOCKED");
 		expect(policy).toContain("Unlisted MCP, custom, and extension tools remain prompt-governed");
 		expect(policy).not.toContain("Tool discipline is prompt-level");
+	});
+
+	test("help Policy reflects the effective configured policy and allow fallback", () => {
+		const policySlice = (config: Record<string, unknown>): string => {
+			const content = renderHelp(resolveConfig(config, () => {}));
+			return content.slice(content.indexOf("Policy\n"), content.indexOf("\n\nNotices"));
+		};
+		expect(
+			policySlice({ directorToolMode: "allow", directorAllowedTools: ["read", "lsp"] }),
+		).toContain("currently allows read, lsp plus the Campaign tools");
+		expect(policySlice({ directorToolMode: "block", directorBlockedTools: ["bash"] })).toContain(
+			"currently blocks bash",
+		);
+		expect(policySlice({ directorToolMode: "allow" })).toContain(
+			"currently blocks bash, eval, debug, edit, write, ast_edit, security_scan (allow mode requested without directorAllowedTools; using block mode)",
+		);
 	});
 
 	test("the plugin manifest exposes all settings including the director tool policy", () => {
@@ -519,6 +535,38 @@ describe("director tool surface lifecycle", () => {
 		await host.runCommand("ariadne", "new");
 		expect(host.getSessionId()).toBe("session-2");
 		expectDefaultBlockSurface(host.getActiveTools());
+	});
+
+	test("/ariadne config reset reapplies the Director tool surface from the pre-entry baseline", async () => {
+		const custom = await makeHost({
+			activeTools: ["read", "bash", "edit", "lsp"],
+			config: { directorBlockedTools: ["edit"] },
+		});
+		await custom.runCommand("ariadne");
+		expect(custom.getActiveTools()).toContain("bash");
+		expect(custom.getActiveTools()).not.toContain("edit");
+
+		await custom.runCommand("ariadne", "config reset");
+		expect(custom.getActiveTools()).toContain("read");
+		expect(custom.getActiveTools()).not.toContain("bash");
+		expect(custom.getActiveTools()).not.toContain("edit");
+
+		const allow = await makeHost({
+			activeTools: ["read"],
+			config: { directorToolMode: "allow", directorAllowedTools: ["read", "lsp"] },
+		});
+		allow.registerTool({
+			name: "lsp",
+			description: "language server",
+			parameters: {},
+			execute: async () => ({ content: "ok" }),
+		});
+		await allow.runCommand("ariadne");
+		expect(allow.getActiveTools()).toContain("lsp");
+
+		await allow.runCommand("ariadne", "config reset");
+		expect(allow.getActiveTools()).toContain("read");
+		expect(allow.getActiveTools()).not.toContain("lsp");
 	});
 
 	test("a never-entered session keeps its full tool surface", async () => {

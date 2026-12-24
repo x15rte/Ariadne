@@ -7,6 +7,7 @@ export type DirectorToolPolicy =
 export interface ResolvedDirectorToolPolicy {
 	policy: DirectorToolPolicy;
 	warnings: string[];
+	fallback?: "allow-without-allowed-tools";
 }
 
 export type DirectorToolPolicyConfig = Pick<
@@ -34,6 +35,7 @@ export function resolveDirectorToolPolicy(config: DirectorToolPolicyConfig): Res
 				warnings: [
 					"Ariadne: directorToolMode is allow but directorAllowedTools is unset; using block mode.",
 				],
+				fallback: "allow-without-allowed-tools",
 			};
 		}
 		return {

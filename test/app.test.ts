@@ -236,7 +236,7 @@ describe("help", () => {
 			"directorBlockedTools=bash,eval,debug,edit,write,ast_edit,security_scan — Tool names removed from the main Director surface in block mode. (replaces the default list; [] blocks nothing)",
 		);
 		expect(content).toContain(
-			"directorAllowedTools=unset — Tool names allowed on the main Director surface in allow mode. (replaces the default; [] allows only campaign tools)",
+			"directorAllowedTools=unset — Tool names allowed on the main Director surface in allow mode. (unset = falls back to block; [] allows only campaign tools)",
 		);
 		expect(content).not.toContain("readOnlyTools");
 		expect(content).toContain("Director tool policy");
@@ -569,14 +569,15 @@ describe("mode shell and prompt", () => {
 		expect(prompt).toContain("Rules of engagement:");
 		expect(prompt).toContain("Done when");
 		expect(prompt).toContain(
-			"Your surface is directing: read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp), the campaign tools, task, wait, and todo.",
+			"Your surface is directing: read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp), task, wait, todo, the campaign tools.",
 		);
 		expect(prompt).toContain(
 			"Chair go-ahead: ask the Chair before taking on execution or file edits that remain on your surface.",
 		);
 		expect(prompt).toContain(
-			"Unclassified tools (MCP, custom, computer, debug, github) are read-only for you.",
+			"Unclassified tools (MCP, custom, computer, github) are read-only for you.",
 		);
+		expect(prompt).not.toContain("Unclassified tools (MCP, custom, computer, debug, github)");
 		expect(prompt).toContain(
 			"Tool policy: blocked for this director: bash, eval, debug, edit, write, ast_edit, security_scan. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
 		);

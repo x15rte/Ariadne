@@ -7,7 +7,7 @@ import {
 	type ConfigSource,
 	type ConfigSources,
 } from "./config";
-import { effectiveDirectorToolPolicy } from "./tool-policy";
+import { resolveDirectorToolPolicy } from "./tool-policy";
 
 interface AutonomyHelp {
 	value: Autonomy;
@@ -56,7 +56,7 @@ export const CONFIG_HELP: Record<keyof AriadneConfig, ConfigHelpEntry> = {
 	},
 	directorAllowedTools: {
 		description: "Tool names allowed on the main Director surface in allow mode.",
-		special: "replaces the default; [] allows only campaign tools",
+		special: "unset = falls back to block; [] allows only campaign tools",
 	},
 	minAttempts: { description: "Floor on attempts recorded for a required key.", special: "0 = unset" },
 	maxAttemptsPerKey: {
@@ -141,17 +141,17 @@ function differsFromDefault(value: unknown, fallback: unknown): boolean {
 
 export function renderConfigView(config: AriadneConfig, sources: ConfigSources): string {
 	const keys = (Object.keys(CONFIG_HELP) as (keyof AriadneConfig)[]).sort();
-	const policy = effectiveDirectorToolPolicy(config);
+	const resolved = resolveDirectorToolPolicy(config);
 	const rows = keys
 		.filter(key => differsFromDefault(config[key], DEFAULT_CONFIG[key]))
 		.map(key => {
 			const layer = sources[key] ?? "default";
 			if (key === "directorToolMode") {
 				const fallbackNote =
-					config.directorToolMode === "allow" && policy.mode === "block"
+					resolved.fallback === "allow-without-allowed-tools"
 						? " (allow requested; directorAllowedTools unset)"
 						: "";
-				return `  ${key}=${policy.mode}${fallbackNote} — ${CONFIG_SOURCE_LABELS[layer]}`;
+				return `  ${key}=${resolved.policy.mode}${fallbackNote} — ${CONFIG_SOURCE_LABELS[layer]}`;
 			}
 			return `  ${key}=${formatSettingValue(config[key])} — ${CONFIG_SOURCE_LABELS[layer]}`;
 		});
@@ -175,6 +175,18 @@ export function renderHelp(config: AriadneConfig): string {
 	const rootPath = config.artifactRoot;
 	const directorNames = ARIADNE_TOOL_NAMES.filter(name => !TOOL_CATALOG[name].workerOnly);
 	const workerNames = ARIADNE_TOOL_NAMES.filter(name => TOOL_CATALOG[name].workerOnly);
+	const resolved = resolveDirectorToolPolicy(config);
+	const policy = resolved.policy;
+	const policySummary =
+		policy.mode === "block"
+			? `currently blocks ${policy.blockedTools.length === 0 ? "none" : policy.blockedTools.join(", ")}`
+			: policy.allowedTools.length === 0
+				? "currently allows only the Campaign tools"
+				: `currently allows ${policy.allowedTools.join(", ")} plus the Campaign tools`;
+	const fallbackNote =
+		resolved.fallback === "allow-without-allowed-tools"
+			? " (allow mode requested without directorAllowedTools; using block mode)"
+			: "";
 	return [
 		"Ariadne reference",
 		"",
@@ -189,8 +201,8 @@ export function renderHelp(config: AriadneConfig): string {
 		"  chair and autopilot differ only in whether a Contract change waits for confirmation; observer is the participation axis.",
 		"",
 		"Policy",
-		`  Director tool policy: while Ariadne mode is on, the main Director tool surface keeps read-only inspection (including lsp), task, wait, todo, and the Campaign tools, and blocks the default execution and file tools ${DEFAULT_CONFIG.directorBlockedTools.join(", ")}. For execution and file edits the Director opens a Branch and dispatches a Worker with task; Workers keep their own tool availability.`,
-		"  directorToolMode is block (default) or allow; allow without directorAllowedTools warns and falls back to block, while an explicit empty allow list leaves only the Campaign tools. /ariadne off is the Chair's execution exception: it restores the policy-removed tools so the main agent runs as an ordinary omp agent, and /ariadne on reapplies the policy.",
+		`  Director tool policy: while Ariadne mode is on, the main Director tool surface ${policySummary}${fallbackNote}. Execution and file edits belong to Worker Branches: the Director opens a Branch and dispatches a Worker with task; Workers keep their own tool availability.`,
+		`  Defaults: directorToolMode is block (default) or allow; block mode blocks the default execution and file tools ${DEFAULT_CONFIG.directorBlockedTools.join(", ")}; allow without directorAllowedTools warns and falls back to block, while an explicit empty allow list leaves only the Campaign tools. /ariadne off is the Chair's execution exception: it restores the policy-removed tools so the main agent runs as an ordinary omp agent, and /ariadne on reapplies the policy.`,
 		"  The guard refuses a main Director call to a policy-forbidden tool with DIRECTOR_TOOL_BLOCKED and names the fix: open a Branch and dispatch a Worker, or have the Chair run /ariadne off. Unlisted MCP, custom, and extension tools remain prompt-governed; this policy is not a sandbox.",
 		"  The guard also hard-blocks observer exclusions, isolated dispatch without a live Branch under the configured isolation preset, an unconfirmed Contract under chair Autonomy, and Campaign tool calls while Ariadne mode is off.",
 		"",

@@ -2,7 +2,7 @@ import { DEFAULT_DIRECTOR_BLOCKED_TOOLS, type AuthorizationPromptOptions } from 
 import type { Branch, Contract, CoverageKey, Evidence, Hint } from "./ledger";
 import { isTerminal, AriadneError } from "./ledger";
 import { REPORT_FIELD_DESCRIPTIONS } from "./report-contract";
-import type { DirectorToolPolicy } from "./tool-policy";
+import { isDirectorToolAllowed, type DirectorToolPolicy } from "./tool-policy";
 import { renderUntrusted } from "./untrusted";
 
 export const EMPTY_STATUS = "Ariadne · no contract";
@@ -116,6 +116,41 @@ function toolPolicyLine(policy: DirectorToolPolicy): string {
 	return `Tool policy: blocked for this director: ${blocked}. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.`;
 }
 
+const READ_ONLY_DIRECTING_TOOLS = ["read", "grep", "glob", "find", "ast_grep", "web_search"] as const;
+const COORDINATING_DIRECTING_TOOLS = ["task", "wait", "todo"] as const;
+
+function directorSurfaceLine(policy: DirectorToolPolicy, campaignTools: readonly string[]): string {
+	const inspection = READ_ONLY_DIRECTING_TOOLS.filter(name =>
+		isDirectorToolAllowed(policy, name, campaignTools),
+	);
+	const lspAllowed = isDirectorToolAllowed(policy, "lsp", campaignTools);
+	const coordinating = COORDINATING_DIRECTING_TOOLS.filter(name =>
+		isDirectorToolAllowed(policy, name, campaignTools),
+	);
+	const inspectionText =
+		inspection.length === 0 && !lspAllowed
+			? undefined
+			: `read-only inspection (${[...inspection, ...(lspAllowed ? ["read-only lsp"] : [])].join(", ")})`;
+	const parts: string[] = [];
+	if (policy.mode === "allow" && policy.allowedTools.length > 0) {
+		const classified = new Set<string>([
+			...READ_ONLY_DIRECTING_TOOLS,
+			...COORDINATING_DIRECTING_TOOLS,
+			"lsp",
+			...campaignTools,
+		]);
+		const extra = policy.allowedTools.filter(name => !classified.has(name));
+		if (inspectionText !== undefined) parts.push(inspectionText);
+		if (coordinating.length > 0) parts.push(coordinating.join(", "));
+		if (extra.length > 0) parts.push(extra.join(", "));
+	} else if (policy.mode === "block") {
+		if (inspectionText !== undefined) parts.push(inspectionText);
+		if (coordinating.length > 0) parts.push(coordinating.join(", "));
+	}
+	parts.push("the campaign tools");
+	return `Your surface is directing: ${parts.join(", ")}.`;
+}
+
 export function renderDirectorPrompt(
 	names: readonly string[],
 	input: DirectorPromptInput = {},
@@ -129,6 +164,7 @@ export function renderDirectorPrompt(
 		blockedTools: DEFAULT_DIRECTOR_BLOCKED_TOOLS,
 	};
 	const policyRule = toolPolicyLine(policy);
+	const surfaceRule = directorSurfaceLine(policy, names);
 	const isolationRule =
 		preset === ""
 			? ""
@@ -163,8 +199,8 @@ Rules:
 - An orphaned claim blocks seal; a quiet claim warns.
 - A pause is the chair's decision; a worker reports blocked with the reason.
 - ${policyRule}
-- Your surface is directing: read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp), the campaign tools, task, wait, and todo.
-- Chair go-ahead: ask the Chair before taking on execution or file edits that remain on your surface. A chair-granted action ("do it yourself") is a one-off: do it, then return to directing and say what you did. Unclassified tools (MCP, custom, computer, debug, github) are read-only for you.
+- ${surfaceRule}
+- Chair go-ahead: ask the Chair before taking on execution or file edits that remain on your surface. A chair-granted action ("do it yourself") is a one-off: do it, then return to directing and say what you did. Unclassified tools (MCP, custom, computer, github) are read-only for you.
 - Autonomy: the default is autopilot, which sets and revises the contract and journals the skipped confirmation; chair confirms both creation and additive revisions, and a denial blocks; observer reports only.${isolationRule}
 </ariadne-director>`;
 }

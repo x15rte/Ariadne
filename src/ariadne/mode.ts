@@ -235,36 +235,22 @@ export function registerMode(
 
 	let toolChange: DirectorToolChange | undefined;
 
-	function mergeTools(current: readonly string[], extra: readonly string[]): string[] {
-		const merged = [...current];
-		const seen = new Set(merged);
-		for (const name of extra) {
-			if (seen.has(name)) continue;
-			seen.add(name);
-			merged.push(name);
-		}
-		return merged;
-	}
-
 	async function applyDirectorToolPolicy(): Promise<void> {
 		if (host.getAgentIdentity().kind !== "main") return;
-		const active = host.getActiveTools();
+		const baseline = toolChange?.before ?? host.getActiveTools();
 		const surface = computeDirectorToolSurface({
 			policy: effectiveDirectorToolPolicy(campaign.config()),
 			knownTools: host.getAllTools(),
 			campaignTools: tools.names,
-			activeTools: active,
+			activeTools: baseline,
 		});
 		const campaignSet = new Set<string>(tools.names);
-		const previous = toolChange;
 		toolChange = {
-			removed: mergeTools(previous?.removed ?? [], surface.removedTools),
-			added: mergeTools(
-				previous?.added ?? [],
-				surface.addedTools.filter(name => !campaignSet.has(name)),
-			),
-			before: previous?.before ?? [...active],
+			removed: surface.removedTools.filter(name => !campaignSet.has(name)),
+			added: surface.addedTools.filter(name => !campaignSet.has(name)),
+			before: baseline,
 		};
+		const active = host.getActiveTools();
 		if (
 			active.length !== surface.activeTools.length ||
 			active.some((name, index) => name !== surface.activeTools[index])
@@ -407,8 +393,9 @@ export function registerMode(
 		});
 	}
 
-	function runConfigReset(): void {
+	async function runConfigReset(): Promise<void> {
 		campaign.swapConfiguration({ config: { ...DEFAULT_CONFIG }, sources: {} });
+		if (campaign.state().mode) await applyDirectorToolPolicy();
 		syncUi();
 		host.ui.notify(
 			"Ariadne: configuration reset to built-in defaults. This reset is session-only: stored plugin settings and ARIADNE_CONFIG are unchanged and apply again next session.",

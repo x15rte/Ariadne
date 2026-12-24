@@ -211,7 +211,7 @@ describe("director and worker prompt contracts", () => {
 			"ask the Chair before taking on execution or file edits that remain on your surface",
 		);
 		expect(first).toContain("A chair-granted action (\"do it yourself\") is a one-off");
-		expect(first).toContain("Unclassified tools (MCP, custom, computer, debug, github) are read-only for you");
+		expect(first).toContain("Unclassified tools (MCP, custom, computer, github) are read-only for you");
 		expect(first).not.toContain("policy guard");
 		expect(first).not.toContain("/ariadne override");
 		expect(first.indexOf("<ariadne-authorization>")).toBeLessThan(first.indexOf("Your loop:"));
@@ -254,6 +254,29 @@ describe("director and worker prompt contracts", () => {
 		expect(prompt).toContain("Tool policy: allowed for this director: only the campaign tools.");
 	});
 
+	test("the surface bullet follows allow mode and custom block lists", () => {
+		const allow = renderDirectorPrompt(names, {
+			toolPolicy: { mode: "allow", allowedTools: ["read", "lsp"] },
+		});
+		expect(allow).toContain(
+			"Your surface is directing: read-only inspection (read, read-only lsp), the campaign tools.",
+		);
+		expect(allow).not.toContain("task, wait, todo, the campaign tools");
+
+		const empty = renderDirectorPrompt(names, {
+			toolPolicy: { mode: "allow", allowedTools: [] },
+		});
+		expect(empty).toContain("Your surface is directing: the campaign tools.");
+
+		const custom = renderDirectorPrompt(names, {
+			toolPolicy: { mode: "block", blockedTools: ["read", "lsp", "bash"] },
+		});
+		expect(custom).toContain(
+			"Your surface is directing: read-only inspection (grep, glob, find, ast_grep, web_search), task, wait, todo, the campaign tools.",
+		);
+		expect(custom).not.toContain("read-only lsp");
+	});
+
 	test("the director prompt drops stale worker-channel claims and keeps read-only and Chair rules positive", () => {
 		const prompt = renderDirectorPrompt(names);
 		expect(prompt).not.toContain("write agent://");
@@ -268,7 +291,7 @@ describe("director and worker prompt contracts", () => {
 			"ask the Chair before taking on execution or file edits that remain on your surface",
 		);
 		expect(prompt).toContain("A chair-granted action (\"do it yourself\") is a one-off");
-		expect(prompt).toContain("Unclassified tools (MCP, custom, computer, debug, github) are read-only for you");
+		expect(prompt).toContain("Unclassified tools (MCP, custom, computer, github) are read-only for you");
 	});
 
 	test("the director prompt uses canonical frontier, wait, and Worker report vocabulary", () => {
