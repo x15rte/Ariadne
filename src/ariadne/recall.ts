@@ -86,6 +86,17 @@ export interface RecallResult {
 	nextBefore: string | null;
 }
 
+export interface RecallCounts {
+	total: number;
+	byStatus: Record<FactStatus, number>;
+	byKind: Record<RecallKind, number>;
+}
+
+export interface RecallSnapshot {
+	counts: RecallCounts;
+	entries: RecallEntry[];
+}
+
 interface RecallRecord extends RecallEntry {
 	evidenceDetails: Evidence[];
 }
@@ -444,6 +455,42 @@ function shapeEntry(record: RecallRecord, detail: RecallDetail): RecallEntry {
 	};
 }
 
+function newestFirst(left: RecallRecord, right: RecallRecord): number {
+	return (
+		right.createdAt - left.createdAt ||
+		(left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+	);
+}
+
+function countRecords(records: readonly RecallRecord[]): RecallCounts {
+	const byStatus = Object.fromEntries(
+		FACT_STATUSES.map(status => [status, 0]),
+	) as Record<FactStatus, number>;
+	const byKind = Object.fromEntries(
+		RECALL_KINDS.map(kind => [kind, 0]),
+	) as Record<RecallKind, number>;
+	for (const record of records) {
+		byStatus[record.status] += 1;
+		byKind[record.kind] += 1;
+	}
+	return { total: records.length, byStatus, byKind };
+}
+
+export function recallSnapshot(
+	state: AriadneState,
+	detail: RecallDetail,
+	options: { includeInactive?: boolean } = {},
+): RecallSnapshot {
+	const records = collectRecords(state);
+	return {
+		counts: countRecords(records),
+		entries: records
+			.filter(record => options.includeInactive === true || INACTIVE_STATUSES[record.status] !== true)
+			.sort(newestFirst)
+			.map(record => shapeEntry(record, detail)),
+	};
+}
+
 export function queryRecall(state: AriadneState, query: RecallQuery): RecallResult {
 	const kinds = query.kind;
 	const statuses = query.status;
@@ -477,11 +524,7 @@ export function queryRecall(state: AriadneState, query: RecallQuery): RecallResu
 			}
 			return true;
 		})
-		.sort(
-			(left, right) =>
-				right.createdAt - left.createdAt ||
-				(left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
-		);
+		.sort(newestFirst);
 	const total = matched.length;
 	const before = query.before;
 	const afterCursor =

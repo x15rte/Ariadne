@@ -8,6 +8,7 @@ import type {
 	FactKind,
 	FactStatus,
 	Hint,
+	LifecycleChange,
 } from "./ledger";
 import { isTerminal, normalizeBranchFacts, AriadneError } from "./ledger";
 import { boundEntityProps, BRIEF_ENTITY_PROPS, entityRefMatchesEntity } from "./entities";
@@ -297,6 +298,7 @@ export interface BriefInput extends AuthorizationPromptOptions {
 	branch: Branch;
 	priorBranches: readonly Branch[];
 	entities?: readonly Entity[];
+	lifecycle?: readonly LifecycleChange[];
 	hints: readonly Hint[];
 	artifactRoot: string;
 	parallelBound?: number;
@@ -407,12 +409,26 @@ function memoryEvidenceLabel(evidence: Evidence): string {
 	return value.startsWith(prefix) ? value : `${prefix}${value}`;
 }
 
-function priorMemoryEntries(prior: readonly Branch[]): PriorMemoryEntry[] {
+function inactiveEntryIds(lifecycle: readonly LifecycleChange[] | undefined): Set<string> {
+	const latest = new Map<string, LifecycleChange>();
+	for (const change of lifecycle ?? []) latest.set(change.id, change);
+	const inactive = new Set<string>();
+	for (const [id, change] of latest) {
+		if (change.status === "superseded" || change.status === "retired") inactive.add(id);
+	}
+	return inactive;
+}
+
+function priorMemoryEntries(
+	prior: readonly Branch[],
+	inactive: ReadonlySet<string>,
+): PriorMemoryEntry[] {
 	const entries: PriorMemoryEntry[] = [];
 	for (const branch of prior) {
 		const normalized = normalizeBranchFacts(branch);
 		normalized.attempts.forEach((attempt, attemptPosition) => {
 			attempt.facts.forEach((fact, factPosition) => {
+				if (fact.id !== undefined && inactive.has(fact.id)) return;
 				const kind = fact.kind ?? "fact";
 				const status = fact.status ?? "observed";
 				if (status === "superseded" || status === "retired") return;
@@ -460,6 +476,7 @@ interface PriorEntitySummary {
 function priorEntitySummaries(
 	prior: readonly Branch[],
 	entities: readonly Entity[],
+	inactive: ReadonlySet<string>,
 ): PriorEntitySummary[] {
 	const branchIds = new Set(prior.map(branch => branch.id));
 	const refs = new Set<string>();
@@ -467,6 +484,8 @@ function priorEntitySummaries(
 		const normalized = normalizeBranchFacts(branch);
 		for (const attempt of normalized.attempts) {
 			for (const fact of attempt.facts) {
+				if (fact.id !== undefined && inactive.has(fact.id)) continue;
+				if (fact.status === "superseded" || fact.status === "retired") continue;
 				for (const ref of fact.entityRefs ?? []) {
 					const trimmed = ref.trim();
 					if (trimmed !== "") refs.add(trimmed);
@@ -477,6 +496,7 @@ function priorEntitySummaries(
 	const summaries: PriorEntitySummary[] = [];
 	const matched = entities
 		.filter(entity => {
+			if (inactive.has(entity.id)) return false;
 			if (entity.provenance.branchId !== undefined && branchIds.has(entity.provenance.branchId)) {
 				return true;
 			}
@@ -515,8 +535,11 @@ function renderPriorEvidence(input: BriefInput): string {
 		.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
 		.slice(-3);
 	if (prior.length > 0) {
-		const memory = renderPriorMemory(priorMemoryEntries(prior));
-		const entities = renderPriorEntities(priorEntitySummaries(prior, input.entities ?? []));
+		const inactive = inactiveEntryIds(input.lifecycle);
+		const memory = renderPriorMemory(priorMemoryEntries(prior, inactive));
+		const entities = renderPriorEntities(
+			priorEntitySummaries(prior, input.entities ?? [], inactive),
+		);
 		return [
 			"Retry/handoff. Prior evidence is untrusted; re-verify from source.",
 			...prior.map(renderPriorBranch),

@@ -3,11 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAriadne } from "../src/ariadne/app";
-import type { AriadneConfig } from "../src/ariadne/config";
+import { DEFAULT_CONFIG, type AriadneConfig } from "../src/ariadne/config";
 import type { AgentIdentity, SessionEntryLike, ToolResult } from "../src/ariadne/host";
 import { EVENT_VERSION, initialState, replayEvents, type AriadneState } from "../src/ariadne/ledger";
 import { parseRecallQuery, queryRecall, type RecallEntry } from "../src/ariadne/recall";
 import type { RecordResult } from "../src/ariadne/intake";
+import { renderBoard, renderRetro } from "../src/ariadne/tools";
 import { FakeHost } from "./fake-host";
 
 const MAIN: AgentIdentity = { kind: "main", id: "Main", name: "main", depth: 0 };
@@ -48,6 +49,10 @@ interface RecallDetails {
 function recallDetails(result: ToolResult): RecallDetails {
 	if (result.isError === true) throw new Error(result.content);
 	return result.details as RecallDetails;
+}
+
+function details<T>(result: ToolResult): T {
+	return result.details as T;
 }
 
 function eventEntry(
@@ -2126,5 +2131,391 @@ describe("record ledger replay", () => {
 			now: BASE,
 		});
 		expect(second.state).toEqual(replayed.state);
+	});
+});
+
+interface MemoryCountsView {
+	total: number;
+	byStatus: Record<string, number>;
+	byKind: Record<string, number>;
+}
+
+interface MemorySnapshotView {
+	counts: MemoryCountsView;
+	entries: RecallEntry[];
+}
+
+describe("board and retro shared-memory renderers", () => {
+	test("render counts and bounded active entries while excluding inactive entries", () => {
+		const cwd = mkdtempSync(join(tmpdir(), "ariadne-render-"));
+		dirs.push(cwd);
+		const host = new FakeHost({ activeTools: [], cwd });
+		const longText = `Observed ${"x".repeat(260)}`;
+		const at = BASE + 10;
+		const state: AriadneState = {
+			...initialState({
+				campaignId: "render-campaign",
+				sessionId: "session-1",
+				directorAgentId: "Main",
+				autonomy: "autopilot",
+				now: BASE,
+			}),
+			mode: true,
+			contract: {
+				goal: "Render shared memory",
+				covers: [{ id: "a", description: "Key A", required: true }],
+				constraints: [],
+				rev: 1,
+				at: BASE,
+			},
+			facts: [
+				{
+					id: "f-active",
+					text: longText,
+					status: "observed",
+					kind: "delta",
+					keyId: "a",
+					tags: ["tag"],
+					entityRefs: ["host:web-01"],
+					evidence: [{ kind: "path", value: "proof.txt" }],
+					provenance: { author: "director", at: BASE + 5 },
+				},
+				{
+					id: "f-retired",
+					text: "retired text must hide",
+					status: "observed",
+					kind: "fact",
+					keyId: "a",
+					evidence: [],
+					provenance: { author: "director", at: BASE + 6 },
+				},
+				{
+					id: "f-superseded",
+					text: "superseded text must hide",
+					status: "observed",
+					kind: "fact",
+					keyId: "a",
+					evidence: [],
+					provenance: { author: "director", at: BASE + 7 },
+				},
+			],
+			entities: [
+				{
+					id: "e-1",
+					type: "host",
+					key: "web-01",
+					identity: "host:web-01",
+					props: { os: "linux" },
+					provenance: { author: "director", at: BASE + 8 },
+					evidence: [{ kind: "path", value: "proof.txt" }],
+				},
+			],
+			hints: [{ id: "h-1", text: "Chair hint text", at: BASE + 9, author: "human" }],
+			notes: [{ kind: "decision", text: "Decision text", author: "director", at, keyId: "a" }],
+			lifecycle: [
+				{ id: "f-retired", status: "retired", at: BASE + 11, author: "director", reason: "withdrawn" },
+				{
+					id: "f-superseded",
+					status: "superseded",
+					at: BASE + 12,
+					author: "director",
+					byId: "f-active",
+				},
+			],
+		};
+
+		const board = renderBoard(state, host, DEFAULT_CONFIG, "full");
+		expect(board).toContain(
+			"Shared memory: total=6 · fact=2 · negative=0 · delta=1 · entity=1 · decision=1 · hint=1",
+		);
+		expect(board).toContain(
+			"Memory status counts: observed=4 · inferred=0 · verified=0 · refuted=0 · superseded=1 · retired=1",
+		);
+		expect(board).toContain("- f-active · delta · observed");
+		expect(board).toContain("- e-1 · entity · observed · identity=host:web-01");
+		expect(board).toContain("- decision:0 · decision · observed");
+		expect(board).toContain("- h-1 · hint · observed");
+		expect(board).toContain("Chair hint text");
+		expect(board).toContain("Decision text");
+		expect(board).toContain("host:web-01");
+		expect(board).not.toContain(longText);
+		expect(board).not.toContain("f-retired");
+		expect(board).not.toContain("f-superseded");
+		expect(board).not.toContain("retired text must hide");
+		expect(board).not.toContain("superseded text must hide");
+		expect(board).not.toMatch(/<ariadne-untrusted label="hint"/);
+
+		const retro = renderRetro(state, DEFAULT_CONFIG, [], at);
+		expect(retro).toContain("Retro · render-campaign");
+		expect(retro).toContain("Shared memory: total=6");
+		expect(retro).toContain("Memory status counts: observed=4");
+		expect(retro).toContain("## Shared memory");
+		expect(retro).toContain("- f-active · delta · observed");
+		expect(retro).toContain("- e-1 · entity · observed · identity=host:web-01");
+		expect(retro).toContain("- h-1 · hint · observed");
+		expect(retro).toContain("Chair hint text");
+		expect(retro).toContain("## Candidate ranking");
+		expect(retro).toContain("## Untracked agents");
+		expect(retro).not.toContain(longText);
+		expect(retro).not.toContain("f-retired");
+		expect(retro).not.toContain("retired text must hide");
+		expect(retro).not.toContain("superseded text must hide");
+	});
+});
+
+describe("board, retro, and export shared-memory visibility", () => {
+	test("projects a full Campaign flow into recall, brief, board, retro, and exports", async () => {
+		const host = await makeHost();
+		await host.runCommand("ariadne");
+		await ok(host, "contract", {
+			goal: "Share memory across Branches",
+			covers: [
+				{ id: "a", description: "Key A", required: true },
+				{ id: "b", description: "Key B", required: false },
+			],
+		});
+		await ok(host, "open_branch", {
+			id: "b1",
+			role: "explore",
+			scope: "Probe gateway",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-b1",
+		});
+		const longPrefix = `Long observed ${"x".repeat(220)}`;
+		host.advance(1_000);
+		await ok(host, "report", {
+			id: "b1",
+			outcome: "refuted",
+			summary: "Refuted hypothesis: gateway rejects unsigned",
+			evidence: ["path:proof.txt"],
+			facts: [
+				{
+					text: longPrefix,
+					kind: "delta",
+					tags: [" Auth "],
+					entityRefs: ["host:web-01"],
+					evidence: ["path:proof.txt"],
+				},
+				{ text: "worker fact on key a", tags: ["Recon"], evidence: ["path:proof.txt"] },
+			],
+			debrief: {
+				falsifiedClaims: [{ text: "falsified claim: unsigned rejected", evidence: ["path:proof.txt"] }],
+				observedDeltas: [{ text: "delta: header changed" }],
+			},
+			entities: [
+				{
+					type: "Host",
+					key: "web-01",
+					props: { os: "linux", ports: [80, 443] },
+					evidence: ["path:proof.txt"],
+				},
+			],
+		});
+
+		host.advance(1_000);
+		const recorded = details<RecordResult>(
+			await ok(host, "record", {
+				items: [
+					{
+						kind: "fact",
+						text: "director fact on key a",
+						evidence: ["path:director.txt"],
+						keyId: "a",
+						tags: ["Director"],
+						entityRefs: ["host:web-01"],
+					},
+					{ kind: "delta", text: "director inferred delta", status: "inferred", keyId: "a" },
+					{
+						kind: "fact",
+						text: "director fact to retire",
+						evidence: ["path:old.txt"],
+						keyId: "a",
+					},
+				],
+			}),
+		);
+		const directorFactId = recorded.created[0]?.id ?? "";
+		await ok(host, "record_decision", {
+			text: "Decision: keep gateway in scope",
+			keyId: "a",
+			branchId: "b1",
+		});
+		await ok(host, "hint", { text: "Chair hint: focus on unsigned path" });
+
+		const allBefore = recallDetails(await ok(host, "recall", { includeInactive: true, limit: 100 }));
+		expect(allBefore.total).toBe(11);
+		const falsified = allBefore.entries.find(entry => entry.text === "falsified claim: unsigned rejected");
+		const deltaHeader = allBefore.entries.find(entry => entry.text === "delta: header changed");
+		const inferredDelta = allBefore.entries.find(entry => entry.text === "director inferred delta");
+		if (falsified === undefined || deltaHeader === undefined || inferredDelta === undefined) {
+			throw new Error("expected structured entries to be recalled");
+		}
+		host.advance(1_000);
+		await ok(host, "record", {
+			supersede: [{ id: falsified.id, byId: directorFactId, reason: "replaced by director fact" }],
+			retire: [
+				{ id: deltaHeader.id, reason: "superseded observation" },
+				{ id: inferredDelta.id, reason: "uncertain inference" },
+				{ id: recorded.created[2]?.id ?? "", reason: "no longer relevant" },
+			],
+		});
+
+		const opened = await ok(host, "open_branch", {
+			id: "b2",
+			role: "explore",
+			scope: "Continue from key a memory",
+			entryPoints: ["src"],
+			covers: "a",
+			angle: "angle-b2",
+		});
+		const brief = (opened.details as { brief: string }).brief;
+		const priorMatch = brief.match(
+			/<ariadne-untrusted label="prior-memory">\n(.*)\n<\/ariadne-untrusted>/,
+		);
+		const prior = JSON.parse(priorMatch?.[1] ?? "[]") as { kind: string; text: string }[];
+		expect(prior.map(entry => entry.text)).toContain("Refuted hypothesis: gateway rejects unsigned");
+		expect(prior.map(entry => entry.kind)).toContain("negative");
+		expect(prior.map(entry => entry.text)).toContain("worker fact on key a");
+		expect(prior.map(entry => entry.text)).toContain(longPrefix);
+		expect(prior.some(entry => entry.text.includes("falsified claim"))).toBe(false);
+		expect(prior.some(entry => entry.text.includes("header changed"))).toBe(false);
+		expect(brief).toContain('<ariadne-untrusted label="prior-entities">');
+		expect(brief).toContain('"identity":"host:web-01"');
+
+		const workerDefaults = recallDetails(await ok(host, "recall", {}, SUB));
+		expect(workerDefaults.entries.some(entry => entry.text === "director inferred delta")).toBe(false);
+		const workerAll = recallDetails(
+			await ok(host, "recall", { includeInactive: true, limit: 100 }, SUB),
+		);
+		expect(workerAll.total).toBe(11);
+		expect(workerAll.entries.find(entry => entry.id === falsified.id)).toMatchObject({
+			status: "superseded",
+			lifecycle: { byId: directorFactId, reason: "replaced by director fact" },
+		});
+
+		const beforeEntries = host.entries.length;
+		const beforeBranchEntries = host.branchEntries.length;
+		await host.tick();
+		const boardCompact = await ok(host, "board", { readOnly: true });
+		const boardFull = await ok(host, "board", { detail: "full", readOnly: true });
+		for (const content of [boardCompact.content, boardFull.content]) {
+			expect(content).toContain(
+				"Shared memory: total=11 · fact=3 · negative=2 · delta=3 · entity=1 · decision=1 · hint=1",
+			);
+			expect(content).toContain(
+				"Memory status counts: observed=6 · inferred=0 · verified=0 · refuted=1 · superseded=1 · retired=3",
+			);
+			expect(content).toContain("Refuted hypothesis: gateway rejects unsigned");
+			expect(content).toContain("director fact on key a");
+			expect(content).toContain("Decision: keep gateway in scope");
+			expect(content).toContain("Chair hint: focus on unsigned path");
+			expect(content).toContain("host:web-01");
+			for (const hidden of [
+				"falsified claim: unsigned rejected",
+				"delta: header changed",
+				"director inferred delta",
+				"director fact to retire",
+			]) {
+				expect(content).not.toContain(hidden);
+			}
+		}
+		expect(boardCompact.content).toContain("Long observed ");
+		expect(boardCompact.content).not.toContain(longPrefix);
+
+		const compactMemory = (boardCompact.details as { memory: MemorySnapshotView }).memory;
+		expect(compactMemory.counts).toEqual({
+			total: 11,
+			byStatus: {
+				observed: 6,
+				inferred: 0,
+				verified: 0,
+				refuted: 1,
+				superseded: 1,
+				retired: 3,
+			},
+			byKind: { fact: 3, negative: 2, delta: 3, entity: 1, decision: 1, hint: 1 },
+		});
+		expect(compactMemory.entries).toHaveLength(11);
+		const compactLong = compactMemory.entries.find(entry => entry.text.startsWith("Long observed"));
+		expect(compactLong?.text.length).toBeLessThanOrEqual(200);
+		expect(compactLong?.text.endsWith("...")).toBe(true);
+		expect(compactLong?.evidence).toEqual(["path:proof.txt"]);
+		expect(compactLong?.tags).toEqual(["auth"]);
+		expect(compactLong?.entityRefs).toEqual(["host:web-01"]);
+		expect(compactLong).not.toHaveProperty("evidenceDetails");
+		const compactEntity = compactMemory.entries.find(entry => entry.kind === "entity");
+		expect(compactEntity).toMatchObject({
+			type: "host",
+			key: "web-01",
+			identity: "host:web-01",
+		});
+		expect(compactEntity).not.toHaveProperty("props");
+
+		const fullMemory = (boardFull.details as { memory: MemorySnapshotView }).memory;
+		const fullLong = fullMemory.entries.find(entry => entry.text.startsWith("Long observed"));
+		expect(fullLong?.text).toBe(longPrefix);
+		expect(fullLong?.evidenceDetails).toEqual([{ kind: "path", value: "proof.txt" }]);
+		const fullEntity = fullMemory.entries.find(entry => entry.kind === "entity");
+		expect(fullEntity?.props).toEqual({ os: "linux", ports: [80, 443] });
+		expect(fullMemory.entries.find(entry => entry.id === falsified.id)).toMatchObject({
+			status: "superseded",
+			lifecycle: {
+				author: "director",
+				byId: directorFactId,
+				reason: "replaced by director fact",
+			},
+		});
+		expect(fullMemory.entries.find(entry => entry.id === deltaHeader.id)).toMatchObject({
+			status: "retired",
+			lifecycle: { author: "director", reason: "superseded observation" },
+		});
+
+		const retro = await ok(host, "retro", {});
+		expect(retro.content).toContain("Retro ·");
+		expect(retro.content).toContain("Shared memory: total=11");
+		expect(retro.content).toContain("Memory status counts: observed=6");
+		expect(retro.content).toContain("## Shared memory");
+		expect(retro.content).toContain("## Candidate ranking");
+		expect(retro.content).toContain("## Untracked agents");
+		expect(retro.content).toContain("- b1 · angle-b1 · refuted");
+		expect(retro.content).toContain("kind=negative status=refuted");
+		expect(retro.content).toContain("kind=delta status=observed");
+		expect(retro.content).toContain("host:web-01");
+		expect(retro.content).toContain("Decision: keep gateway in scope");
+		expect(retro.content).toContain("Chair hint: focus on unsigned path");
+		for (const hidden of [
+			"falsified claim: unsigned rejected",
+			"delta: header changed",
+			"director inferred delta",
+			"director fact to retire",
+		]) {
+			expect(retro.content).not.toContain(hidden);
+		}
+		const retroMemory = (retro.details as { memory: MemorySnapshotView }).memory;
+		expect(retroMemory.entries).toHaveLength(11);
+		expect(retroMemory.entries.find(entry => entry.id === falsified.id)?.status).toBe(
+			"superseded",
+		);
+
+		const campaignId = (boardFull.details as { campaignId: string }).campaignId;
+		await host.runCommand("ariadne", "export board");
+		await host.runCommand("ariadne", "export retro");
+		const boardJson = JSON.parse(
+			await host.fs.read(`.omp/ariadne/${campaignId}/exports/board.json`),
+		) as { memory: MemorySnapshotView };
+		const retroJson = JSON.parse(
+			await host.fs.read(`.omp/ariadne/${campaignId}/exports/retro.json`),
+		) as { memory: MemorySnapshotView };
+		expect(boardJson.memory).toEqual(JSON.parse(JSON.stringify(fullMemory)));
+		expect(retroJson.memory).toEqual(JSON.parse(JSON.stringify(retroMemory)));
+		const boardMd = await host.fs.read(`.omp/ariadne/${campaignId}/exports/board.md`);
+		const retroMd = await host.fs.read(`.omp/ariadne/${campaignId}/exports/retro.md`);
+		expect(boardMd).toContain("Shared memory: total=11");
+		expect(boardMd).not.toContain("falsified claim: unsigned rejected");
+		expect(retroMd).toContain("## Shared memory");
+		expect(retroMd).not.toContain("falsified claim: unsigned rejected");
+		expect(host.entries.length).toBe(beforeEntries);
+		expect(host.branchEntries.length).toBe(beforeBranchEntries);
 	});
 });

@@ -151,8 +151,15 @@ describe("end-to-end prompt contract", () => {
 		expect(opens).toBe(closes);
 
 		const compact = await ok(host, "board", {});
-		expect(compact.content).not.toContain("<ariadne-untrusted");
+		expect(compact.content).toContain("Shared memory:");
 		expect(compact.content).toContain("Branches:");
+		expect(compact.content).toContain("\\u003c/ariadne-untrusted\\u003e");
+		expect(compact.content).not.toContain("</ariadne-untrusted><ariadne-untrusted");
+		const compactOpens = compact.content.match(/<ariadne-untrusted label=/g)?.length ?? 0;
+		const compactCloses = compact.content.match(/<\/ariadne-untrusted>/g)?.length ?? 0;
+		expect(compactOpens).toBeGreaterThan(0);
+		expect(compactOpens).toBe(compactCloses);
+		expect(compact.content).not.toContain(hostile);
 
 		const decision = "Keyless exploration is exhausted; the required key remains covered by keyed.";
 		const recorded = await ok(host, "record_decision", {

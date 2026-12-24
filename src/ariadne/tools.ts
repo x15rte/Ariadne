@@ -23,7 +23,14 @@ import {
 	renderCrosscheckMessage,
 	renderSuggestionMessage,
 } from "./prompts";
-import { parseRecallQuery, queryRecall, renderRecall } from "./recall";
+import {
+	parseRecallQuery,
+	queryRecall,
+	recallSnapshot,
+	renderRecall,
+	type RecallCounts,
+	type RecallEntry,
+} from "./recall";
 import { reclaimStale } from "./reclaim";
 import { rehashEvidence } from "./rehash";
 import { renderUntrusted } from "./untrusted";
@@ -48,6 +55,7 @@ import {
 	type ContractDraft,
 	type CoverageKey,
 	type Evidence,
+	type FactStatus,
 	type Intent,
 	type IntentProvenance,
 	type ObservedItem,
@@ -498,14 +506,68 @@ function renderBranchTree(state: AriadneState): string[] {
 	return lines;
 }
 
-function renderFullFacts(state: AriadneState): string[] {
+function memoryInactive(status: FactStatus | undefined): boolean {
+	return status === "superseded" || status === "retired";
+}
+
+function renderMemoryCountLines(counts: RecallCounts): string[] {
+	return [
+		`Shared memory: total=${counts.total} · fact=${counts.byKind.fact} · negative=${counts.byKind.negative} · delta=${counts.byKind.delta} · entity=${counts.byKind.entity} · decision=${counts.byKind.decision} · hint=${counts.byKind.hint}`,
+		`Memory status counts: observed=${counts.byStatus.observed} · inferred=${counts.byStatus.inferred} · verified=${counts.byStatus.verified} · refuted=${counts.byStatus.refuted} · superseded=${counts.byStatus.superseded} · retired=${counts.byStatus.retired}`,
+	];
+}
+
+function renderMemoryEntries(entries: readonly RecallEntry[]): string[] {
+	const active = entries.filter(entry => !memoryInactive(entry.status));
+	if (active.length === 0) return ["- none"];
+	return active.flatMap(entry => {
+		const inline = [entry.id, entry.kind, entry.status];
+		if (entry.keyId !== undefined) inline.push(`key=${entry.keyId}`);
+		if (entry.identity !== undefined) inline.push(`identity=${entry.identity}`);
+		if (entry.type !== undefined) inline.push(`type=${entry.type}`);
+		if (entry.key !== undefined) inline.push(`entityKey=${entry.key}`);
+		inline.push(`author=${entry.provenance.author}`);
+		if (entry.provenance.branchId !== undefined) inline.push(`branch=${entry.provenance.branchId}`);
+		if (entry.provenance.intentId !== undefined) inline.push(`intent=${entry.provenance.intentId}`);
+		inline.push(`at=${new Date(entry.provenance.at).toISOString()}`);
+		const lines = [`- ${inline.join(" · ")}`];
+		if (entry.kind === "hint") {
+			lines.push(`  ${entry.text}`);
+		} else {
+			lines.push(
+				renderUntrusted("memory", {
+					text: entry.text,
+					...(entry.tags.length === 0 ? {} : { tags: entry.tags }),
+					...(entry.entityRefs.length === 0 ? {} : { entityRefs: entry.entityRefs }),
+					...(entry.evidence.length === 0 ? {} : { evidence: entry.evidence }),
+					...(entry.type === undefined ? {} : { type: entry.type }),
+					...(entry.key === undefined ? {} : { key: entry.key }),
+					...(entry.identity === undefined ? {} : { identity: entry.identity }),
+					...(entry.lifecycle === undefined ? {} : { lifecycle: entry.lifecycle }),
+				}),
+			);
+		}
+		return lines;
+	});
+}
+
+function renderFullFacts(
+	state: AriadneState,
+	statuses?: ReadonlyMap<string, FactStatus>,
+): string[] {
 	const lines: string[] = [];
 	for (const branch of branchList(state)) {
 		for (const attempt of branch.attempts) {
-			if (attempt.facts.length === 0 && attempt.candidateIntents.length === 0) continue;
+			const facts = attempt.facts.filter(
+				fact =>
+					!memoryInactive(
+						(fact.id === undefined ? undefined : statuses?.get(fact.id)) ?? fact.status,
+					),
+			);
+			if (facts.length === 0 && attempt.candidateIntents.length === 0) continue;
 			lines.push(`- ${branch.id} ${attempt.angle} ${attempt.outcome}`);
-			if (attempt.facts.length > 0) {
-				lines.push(renderUntrusted("facts", attempt.facts.map(fact => fact.text)));
+			if (facts.length > 0) {
+				lines.push(renderUntrusted("facts", facts.map(fact => fact.text)));
 			}
 			if (attempt.candidateIntents.length > 0) {
 				lines.push(renderUntrusted("candidate-intent", attempt.candidateIntents));
@@ -565,16 +627,23 @@ function renderObservations(state: AriadneState, includeText: boolean): string[]
 		});
 }
 
-function renderDecisions(state: AriadneState): string[] {
+function renderDecisions(
+	state: AriadneState,
+	statuses?: ReadonlyMap<string, FactStatus>,
+): string[] {
 	const decisions = state.notes.filter(note => note.kind === "decision");
 	if (decisions.length === 0) return ["- none"];
-	return decisions.map(note => {
+	return decisions.flatMap((note, index) => {
+		const status = statuses?.get(`decision:${index}`);
+		if (memoryInactive(status)) return [];
 		const refs = noteReferences(note).map(ref => `${ref.kind}=${ref.id}`);
-		return `- ${renderUntrusted("decision", { text: note.text })}${refs.length === 0 ? "" : ` (${refs.join(", ")})`}`;
+		return [
+			`- ${renderUntrusted("decision", { text: note.text })}${refs.length === 0 ? "" : ` (${refs.join(", ")})`}`,
+		];
 	});
 }
 
-function renderBoard(
+export function renderBoard(
 	state: AriadneState,
 	host: AriadneHost,
 	config: AriadneConfig,
@@ -585,6 +654,8 @@ function renderBoard(
 	if (state.contract === undefined) {
 		lines.push(EMPTY_STATUS, EMPTY_COVERAGE);
 	} else {
+		const memory = recallSnapshot(state, "summary", { includeInactive: true });
+		const statuses = new Map(memory.entries.map(entry => [entry.id, entry.status]));
 		lines.push(`Ariadne · ${state.campaignId}`);
 		lines.push(`Goal: ${state.contract.goal}`);
 		lines.push(`Contract rev ${state.contract.rev} · ${coverage.counts.covered}/${coverage.counts.required} covered · owned ${coverage.counts.owned} · running ${coverage.counts.running}`);
@@ -613,7 +684,9 @@ function renderBoard(
 		lines.push("Observed:");
 		lines.push(...renderObservations(state, detail === "full"));
 		lines.push("Decisions:");
-		lines.push(...renderDecisions(state));
+		lines.push(...renderDecisions(state, statuses));
+		lines.push(...renderMemoryCountLines(memory.counts));
+		lines.push(...renderMemoryEntries(memory.entries));
 		if (detail === "full") {
 			lines.push("Untracked agents:");
 			lines.push(...renderUntrackedAgents(state, host.agents.list()));
@@ -631,7 +704,7 @@ function renderBoard(
 			const tree = renderBranchTree(state);
 			lines.push(...(tree.length === 0 ? ["- none"] : tree));
 			lines.push("Facts and candidate intents:");
-			const facts = renderFullFacts(state);
+			const facts = renderFullFacts(state, statuses);
 			lines.push(...(facts.length === 0 ? ["- none"] : facts));
 			lines.push("Candidate ranking:");
 			lines.push(...renderCandidateRanking(state));
@@ -639,7 +712,8 @@ function renderBoard(
 			const drafts = renderDrafts(state);
 			lines.push(...(drafts.length === 0 ? ["- none"] : drafts));
 			lines.push("Hints:");
-			lines.push(...(state.hints.length === 0 ? ["- none"] : state.hints.map(hint => `- ${hint.text}`)));
+			const hints = state.hints.filter(hint => !memoryInactive(statuses.get(hint.id)));
+			lines.push(...(hints.length === 0 ? ["- none"] : hints.map(hint => `- ${hint.text}`)));
 			lines.push("Steers:");
 			lines.push(...(state.steers.length === 0 ? ["- none"] : renderSteers(state)));
 			lines.push("Attempts:");
@@ -673,14 +747,16 @@ async function writeBoardSnapshot(
 	}
 }
 
-function renderRetro(
+export function renderRetro(
 	state: AriadneState,
 	config: AriadneConfig,
 	agents: readonly AgentLiveness[],
 	now: number,
 ): string {
 	if (state.contract === undefined) return EMPTY_STATUS;
-	const lines = [`Retro · ${state.campaignId}`];
+	const memory = recallSnapshot(state, "summary", { includeInactive: true });
+	const statuses = new Map(memory.entries.map(entry => [entry.id, entry.status]));
+	const lines = [`Retro · ${state.campaignId}`, ...renderMemoryCountLines(memory.counts)];
 	const current = new Set(state.contract.covers.map(key => key.id));
 	const retired = state.retired
 		.map(entry => entry.key)
@@ -713,10 +789,14 @@ function renderRetro(
 			}
 			if (evidence !== "") lines.push(`  evidence: ${evidence}`);
 			for (const fact of attempt.facts) {
+				const factStatus =
+					(fact.id === undefined ? undefined : statuses.get(fact.id)) ?? fact.status ?? "observed";
+				if (memoryInactive(factStatus)) continue;
+				const kind = fact.kind ?? "fact";
 				const factEvidence = fact.evidence.map(item => `${item.kind}:${item.value}`).join(", ");
-				lines.push(renderUntrusted("fact", { text: fact.text }));
+				lines.push(renderUntrusted(kind, { text: fact.text }));
 				lines.push(
-					`  fact provenance: branch=${branch.id} attempt=${attempt.angle} at=${new Date(attempt.at).toISOString()} evidence=${factEvidence}`,
+					`  fact provenance: branch=${branch.id} attempt=${attempt.angle} at=${new Date(attempt.at).toISOString()} evidence=${factEvidence} kind=${kind} status=${factStatus}`,
 				);
 			}
 			for (const intent of attempt.candidateIntents) {
@@ -724,9 +804,12 @@ function renderRetro(
 			}
 		}
 	}
-	if (state.hints.length > 0) {
+	lines.push("## Shared memory");
+	lines.push(...renderMemoryEntries(memory.entries));
+	const activeHints = state.hints.filter(hint => !memoryInactive(statuses.get(hint.id)));
+	if (activeHints.length > 0) {
 		lines.push("## Hints");
-		for (const hint of state.hints) lines.push(`- ${hint.text}`);
+		for (const hint of activeHints) lines.push(`- ${hint.text}`);
 	}
 	if (state.steers.length > 0) {
 		lines.push("## Steers");
@@ -1408,6 +1491,7 @@ export function registerTools(
 				branch,
 				priorBranches: prior,
 				entities: state.entities,
+				lifecycle: state.lifecycle,
 				hints: state.hints,
 				artifactRoot: campaign.config().artifactRoot,
 				parallelBound: effectiveParallelBound(state, campaign.config(), key?.id ?? ""),
@@ -1511,6 +1595,7 @@ export function registerTools(
 				branch,
 				priorBranches: prior,
 				entities: state.entities,
+				lifecycle: state.lifecycle,
 				hints: state.hints,
 				artifactRoot: campaign.config().artifactRoot,
 				parallelBound: effectiveParallelBound(state, campaign.config(), key?.id ?? ""),
@@ -1667,6 +1752,7 @@ export function registerTools(
 						branch,
 						priorBranches: prior,
 						entities: state.entities,
+						lifecycle: state.lifecycle,
 						hints: state.hints,
 						artifactRoot: campaign.config().artifactRoot,
 						parallelBound: effectiveParallelBound(state, campaign.config(), key?.id ?? ""),
@@ -1903,6 +1989,9 @@ export function registerTools(
 						)
 					: renderBoard(state, host, campaign.config(), detail);
 			const coverage = projectCoverage(state, host.agents.list());
+			const memory = recallSnapshot(state, detail === "full" ? "full" : "summary", {
+				includeInactive: true,
+			});
 			const snapshotPath = readOnly
 				? null
 				: await writeBoardSnapshot(host, campaign, state, detail === "full" ? content : undefined);
@@ -1914,6 +2003,7 @@ export function registerTools(
 				autonomy: state.autonomy,
 				coverage,
 				counts: coverage.counts,
+				memory,
 				branches: branchList(state),
 				intents: state.intents,
 				observations: state.observations,
@@ -1935,6 +2025,7 @@ export function registerTools(
 			requireMode(state);
 			return text(renderRetro(state, campaign.config(), host.agents.list(), host.now()), {
 				contract: state.contract ?? null,
+				memory: recallSnapshot(state, "full", { includeInactive: true }),
 				branches: branchList(state),
 				hints: state.hints,
 				steers: state.steers,
@@ -2200,6 +2291,7 @@ export function registerTools(
 				branch: newBranch,
 				priorBranches: prior,
 				entities: state.entities,
+				lifecycle: state.lifecycle,
 				hints: state.hints,
 				artifactRoot: campaign.config().artifactRoot,
 				parallelBound: effectiveParallelBound(state, campaign.config(), key?.id ?? ""),
