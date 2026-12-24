@@ -7,6 +7,7 @@ import {
 	type ConfigSource,
 	type ConfigSources,
 } from "./config";
+import { effectiveDirectorToolPolicy } from "./tool-policy";
 
 interface AutonomyHelp {
 	value: Autonomy;
@@ -44,6 +45,18 @@ export const CONFIG_HELP: Record<keyof AriadneConfig, ConfigHelpEntry> = {
 	authorizationStatement: {
 		description: "Replace only the authorization premise carried into prompts.",
 		special: "empty = built-in premise",
+	},
+	directorToolMode: {
+		description: "Director tool policy mode for the main session.",
+		special: "block | allow; allow without directorAllowedTools falls back to block",
+	},
+	directorBlockedTools: {
+		description: "Tool names removed from the main Director surface in block mode.",
+		special: "replaces the default list; [] blocks nothing",
+	},
+	directorAllowedTools: {
+		description: "Tool names allowed on the main Director surface in allow mode.",
+		special: "replaces the default; [] allows only campaign tools",
 	},
 	minAttempts: { description: "Floor on attempts recorded for a required key.", special: "0 = unset" },
 	maxAttemptsPerKey: {
@@ -114,13 +127,33 @@ const CONFIG_SOURCE_LABELS: Record<ConfigSource, string> = {
 	default: "built-in default",
 };
 
+function formatSettingValue(value: unknown): string {
+	if (Array.isArray(value)) return value.length === 0 ? "[]" : value.map(String).join(",");
+	return String(value);
+}
+
+function differsFromDefault(value: unknown, fallback: unknown): boolean {
+	if (Array.isArray(value) || Array.isArray(fallback)) {
+		return JSON.stringify(value) !== JSON.stringify(fallback);
+	}
+	return value !== fallback;
+}
+
 export function renderConfigView(config: AriadneConfig, sources: ConfigSources): string {
 	const keys = (Object.keys(CONFIG_HELP) as (keyof AriadneConfig)[]).sort();
+	const policy = effectiveDirectorToolPolicy(config);
 	const rows = keys
-		.filter(key => config[key] !== DEFAULT_CONFIG[key])
+		.filter(key => differsFromDefault(config[key], DEFAULT_CONFIG[key]))
 		.map(key => {
 			const layer = sources[key] ?? "default";
-			return `  ${key}=${String(config[key])} — ${CONFIG_SOURCE_LABELS[layer]}`;
+			if (key === "directorToolMode") {
+				const fallbackNote =
+					config.directorToolMode === "allow" && policy.mode === "block"
+						? " (allow requested; directorAllowedTools unset)"
+						: "";
+				return `  ${key}=${policy.mode}${fallbackNote} — ${CONFIG_SOURCE_LABELS[layer]}`;
+			}
+			return `  ${key}=${formatSettingValue(config[key])} — ${CONFIG_SOURCE_LABELS[layer]}`;
 		});
 	if (rows.length === 0) rows.push("  All settings are at their built-in defaults.");
 	return [
@@ -175,7 +208,7 @@ export function renderHelp(config: AriadneConfig): string {
 		"  Persist settings on /settings → Extensions. ARIADNE_CONFIG is a one-process override; settings apply on the next session.",
 		...Object.entries(CONFIG_HELP).map(([key, entry]) => {
 			const fallback = DEFAULT_CONFIG[key as keyof AriadneConfig];
-			const value = fallback === undefined ? "unset" : String(fallback);
+			const value = fallback === undefined ? "unset" : formatSettingValue(fallback);
 			const special = entry.special === undefined ? "" : ` (${entry.special})`;
 			return `  ${key}=${value} — ${entry.description}${special}`;
 		}),

@@ -36,12 +36,30 @@ export interface AriadneConfig {
 	defaultTier?: Tier;
 	/** Named host worker-isolation preset for task dispatch; not a sandbox. */
 	isolationPreset?: string;
+	/** Director tool policy mode for the main session. */
+	directorToolMode: DirectorToolMode;
+	/** Tool names removed from the main Director surface in block mode. */
+	directorBlockedTools: string[];
+	/** Tool names allowed on the main Director surface in allow mode; unset falls back to block. */
+	directorAllowedTools?: string[];
 	maxParallelPerKey: number;
 	patrolIntervalMs: number;
 	crosscheckWindowMs?: number;
 	effortMs?: number;
 	checkpointEveryMs?: number;
 }
+
+export type DirectorToolMode = "block" | "allow";
+
+export const DEFAULT_DIRECTOR_BLOCKED_TOOLS: readonly string[] = [
+	"bash",
+	"eval",
+	"debug",
+	"edit",
+	"write",
+	"ast_edit",
+	"security_scan",
+];
 
 export const DEFAULT_CONFIG: AriadneConfig = {
 	autonomy: "autopilot",
@@ -57,6 +75,8 @@ export const DEFAULT_CONFIG: AriadneConfig = {
 	lessons: false,
 	lessonsMaxBlocks: 50,
 	lessonsMaxBytes: 65536,
+	directorToolMode: "block",
+	directorBlockedTools: [...DEFAULT_DIRECTOR_BLOCKED_TOOLS],
 	maxParallelPerKey: 0,
 	patrolIntervalMs: 600000,
 };
@@ -95,6 +115,20 @@ const BOOLEAN_FIELDS = [
 
 function warnInvalid(warn: ConfigWarning, key: string, fallback: string): void {
 	warn(`Ariadne: ignoring invalid ${key} setting; ${fallback}.`);
+}
+
+function sanitizeToolNameList(value: unknown): string[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	if (!value.every(item => typeof item === "string")) return undefined;
+	const names: string[] = [];
+	const seen = new Set<string>();
+	for (const item of value) {
+		const name = item.trim();
+		if (name === "" || seen.has(name)) continue;
+		seen.add(name);
+		names.push(name);
+	}
+	return names;
 }
 
 export function sanitizeConfig(raw: unknown, warn: ConfigWarning): Partial<AriadneConfig> {
@@ -162,6 +196,27 @@ export function sanitizeConfig(raw: unknown, warn: ConfigWarning): Partial<Ariad
 		const artifactRoot = input["artifactRoot"];
 		if (typeof artifactRoot === "string" && artifactRoot.trim() !== "") result.artifactRoot = artifactRoot;
 		else warnInvalid(warn, "artifactRoot", `using ${DEFAULT_CONFIG.artifactRoot}`);
+	}
+	if (present("directorToolMode")) {
+		const value = input["directorToolMode"];
+		if (value === "block" || value === "allow") result.directorToolMode = value;
+		else warnInvalid(warn, "directorToolMode", `using ${DEFAULT_CONFIG.directorToolMode}`);
+	}
+	if (present("directorBlockedTools")) {
+		const names = sanitizeToolNameList(input["directorBlockedTools"]);
+		if (names === undefined) {
+			warnInvalid(warn, "directorBlockedTools", "using the default list");
+		} else {
+			result.directorBlockedTools = names;
+		}
+	}
+	if (present("directorAllowedTools")) {
+		const names = sanitizeToolNameList(input["directorAllowedTools"]);
+		if (names === undefined) {
+			warnInvalid(warn, "directorAllowedTools", "leaving the allowed list unset");
+		} else {
+			result.directorAllowedTools = names;
+		}
 	}
 	if (present("isolationPreset")) {
 		const isolationPreset = input["isolationPreset"];

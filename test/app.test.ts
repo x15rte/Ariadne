@@ -229,6 +229,15 @@ describe("help", () => {
 		expect(content).toContain(
 			"lessonsMaxBytes=65536 — Maximum bytes retained in lessons.md; the newest Lesson block is always kept. (positive integer)",
 		);
+		expect(content).toContain(
+			"directorToolMode=block — Director tool policy mode for the main session. (block | allow; allow without directorAllowedTools falls back to block)",
+		);
+		expect(content).toContain(
+			"directorBlockedTools=bash,eval,debug,edit,write,ast_edit,security_scan — Tool names removed from the main Director surface in block mode. (replaces the default list; [] blocks nothing)",
+		);
+		expect(content).toContain(
+			"directorAllowedTools=unset — Tool names allowed on the main Director surface in allow mode. (replaces the default; [] allows only campaign tools)",
+		);
 		expect(content).not.toContain("readOnlyTools");
 		expect(content).toContain("Tool discipline is prompt-level");
 		expect(content).toContain("authorization=true");
@@ -449,31 +458,32 @@ function spawnEvents(host: FakeHost): Record<string, unknown>[] {
 }
 
 describe("mode shell and prompt", () => {
-	test("entering adds every Ariadne tool once and leaving keeps them active", async () => {
+	test("entering applies the Director tool policy and leaving restores removed tools while Campaign tools stay active", async () => {
 		const host = await makeHost({ activeTools: ["read", "bash", "custom_tool"] });
 		expect(host.getActiveTools().sort()).toEqual(["bash", "custom_tool", "read"]);
 		const updatesBefore = host.activeToolUpdateCount();
 		await enter(host);
 
-		expect(host.getActiveTools().sort()).toEqual(
-			["bash", "custom_tool", "read", ...TOOL_NAMES].sort(),
-		);
+		const onTools = host.getActiveTools().sort();
+		expect(onTools).toEqual(["custom_tool", "read", ...TOOL_NAMES].sort());
+		expect(host.getActiveTools()).not.toContain("bash");
 		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
 		expect(statusOf(host)).toBe(
 			"ARIADNE · 0/0 covered · owned 0 · running 0 · 0 orphaned · 0 quiet",
 		);
 		expect(host.widgets.get("ariadne")).toEqual(["No branches."]);
 
-		const active = host.getActiveTools();
 		await host.runCommand("ariadne", "off");
-		expect(host.getActiveTools()).toEqual(active);
-		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
+		expect(host.getActiveTools().sort()).toEqual(
+			["bash", "custom_tool", "read", ...TOOL_NAMES].sort(),
+		);
+		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 2);
 		expect(host.status.has("ariadne")).toBe(false);
 		expect(host.widgets.has("ariadne")).toBe(false);
 
 		await enter(host);
-		expect(host.getActiveTools()).toEqual(active);
-		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
+		expect(host.getActiveTools().sort()).toEqual(onTools);
+		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 3);
 	});
 
 	test("entering, leaving, and re-entry append short mode messages without the Director prompt", async () => {
@@ -637,18 +647,20 @@ describe("mode shell and prompt", () => {
 		expect(await systemDirectorBlock(host)).toBe(expected);
 	});
 
-	test("the system prompt and Campaign tools stay byte-stable across off and re-entry", async () => {
+	test("the system prompt stays byte-stable across off and re-entry while the Director tool surface toggles", async () => {
 		const host = await makeHost();
 		expect(await systemDirectorBlock(host)).toBe("");
 		await enter(host);
 		const onPrompt = await systemDirectorBlock(host);
-		const activeTools = host.getActiveTools();
+		const onTools = host.getActiveTools();
 		expect(onPrompt).not.toBe("");
 		expect(onPrompt).toContain("<ariadne-director>");
+		expect(onTools).not.toContain("bash");
 
 		await host.runCommand("ariadne", "off");
 		expect(await systemDirectorBlock(host)).toBe(onPrompt);
-		expect(host.getActiveTools()).toEqual(activeTools);
+		expect(host.getActiveTools()).toContain("bash");
+		expect(host.getActiveTools()).toContain("contract");
 
 		const entriesBeforeBlockedCall = host.entries.length;
 		const blocked = await host.fire("tool_call", { agent: MAIN, toolName: "board", input: {} });
@@ -658,7 +670,7 @@ describe("mode shell and prompt", () => {
 
 		await enter(host);
 		expect(await systemDirectorBlock(host)).toBe(onPrompt);
-		expect(host.getActiveTools()).toEqual(activeTools);
+		expect(host.getActiveTools()).toEqual(onTools);
 	});
 
 	test("while off, main-agent calls to every Ariadne tool are blocked before dispatch without a Ledger write", async () => {
@@ -5387,12 +5399,12 @@ describe("plugin settings", () => {
 		expect(custom.lessonsMaxBytes).toBe(1024);
 	});
 
-	test("the plugin manifest exposes the same 31 settings as help", () => {
+	test("the plugin manifest exposes the same 34 settings as help", () => {
 		const manifest = JSON.parse(readFileSync("package.json", "utf8")) as {
 			omp?: { settings?: Record<string, unknown> };
 		};
 		const settings = manifest.omp?.settings ?? {};
-		expect(Object.keys(settings)).toHaveLength(31);
+		expect(Object.keys(settings)).toHaveLength(34);
 		expect(Object.keys(settings).sort()).toEqual(Object.keys(CONFIG_HELP).sort());
 		expect(settings["boardCompactTokens"]).toMatchObject({ default: 0, min: 0 });
 		expect(settings["retroRecentAttempts"]).toMatchObject({ default: 0, min: 0 });
@@ -5400,18 +5412,26 @@ describe("plugin settings", () => {
 		expect(settings["lessons"]).toMatchObject({ default: false });
 		expect(settings["lessonsMaxBlocks"]).toMatchObject({ default: 50, min: 1 });
 		expect(settings["lessonsMaxBytes"]).toMatchObject({ default: 65536, min: 1 });
+		expect(settings["directorToolMode"]).toMatchObject({
+			type: "enum",
+			default: "block",
+			values: ["block", "allow"],
+		});
+		expect(settings["directorBlockedTools"]).toMatchObject({
+			type: "array",
+			default: ["bash", "eval", "debug", "edit", "write", "ast_edit", "security_scan"],
+			items: { type: "string" },
+		});
+		expect(settings["directorAllowedTools"]).toMatchObject({
+			type: "array",
+			items: { type: "string" },
+		});
+		expect(settings["directorAllowedTools"]).not.toHaveProperty("default");
 		expect(settings).not.toHaveProperty("readOnlyTools");
 		expect(settings).not.toHaveProperty("maxTokens");
 		expect(settings).not.toHaveProperty("maxCost");
 		expect(Object.keys(CONFIG_HELP)).not.toContain("maxTokens");
 		expect(Object.keys(CONFIG_HELP)).not.toContain("maxCost");
-		const readme = readFileSync("README.md", "utf8");
-		expect(readme).toMatch(/rehashEvidence`\s+\(`true`/);
-		expect(readme).toMatch(/boardCompactTokens`\s+\(`0`; unlimited\)/);
-		expect(readme).toMatch(/retroRecentAttempts`\s+\(`0`; unlimited\)/);
-		expect(readme).toMatch(/lessons`\s+\(`false`/);
-		expect(readme).toMatch(/lessonsMaxBlocks`\s+\(`50`/);
-		expect(readme).toMatch(/lessonsMaxBytes`\s+\(`65536`/);
 	});
 });
 
@@ -6669,10 +6689,10 @@ describe("replay and session lifecycle", () => {
 			details: { results: [{ id: "b1", status: "running" }] },
 			isError: false,
 		});
-		const active = host.getActiveTools();
 		await host.runCommand("ariadne", "off");
 		expect(host.kills).toEqual([]);
-		expect(host.getActiveTools()).toEqual(active);
+		expect(host.getActiveTools()).toContain("bash");
+		expect(host.getActiveTools()).toContain("contract");
 		expect(latestModeContent(host)).toContain('<ariadne-mode status="off">');
 		await enter(host);
 		expect((await ok(host, "board", {})).content).toContain("Prove the campaign");

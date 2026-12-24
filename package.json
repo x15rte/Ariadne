@@ -27,6 +27,23 @@
         "description": "Replace only the authorization premise in prompts; empty uses the built-in premise.",
         "default": ""
       },
+      "directorToolMode": {
+        "type": "enum",
+        "description": "Director tool policy mode for the main session.",
+        "default": "block",
+        "values": ["block", "allow"]
+      },
+      "directorBlockedTools": {
+        "type": "array",
+        "description": "Tool names removed from the main Director surface in block mode; replaces the default list; [] blocks nothing.",
+        "default": ["bash", "eval", "debug", "edit", "write", "ast_edit", "security_scan"],
+        "items": { "type": "string" }
+      },
+      "directorAllowedTools": {
+        "type": "array",
+        "description": "Tool names allowed on the main Director surface in allow mode; unset falls back to block; [] allows only campaign tools.",
+        "items": { "type": "string" }
+      },
       "minAttempts": {
         "type": "number",
         "description": "Attempt floor: independent attempts that avoid a seal warning; 0 leaves it unset.",
