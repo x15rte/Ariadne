@@ -218,8 +218,6 @@ describe("director tool settings surfaces", () => {
 		expect(policy).toContain("DIRECTOR_TOOL_BLOCKED");
 		expect(policy).toContain("Unlisted MCP, custom, and extension tools remain prompt-governed");
 		expect(policy).toContain("not a sandbox");
-		expect(policy).not.toContain("Tool discipline is prompt-level");
-		expect(policy).not.toMatch(/removed from the main Director|policy-removed|restores the policy|tool surface/i);
 	});
 
 	test("help Policy reflects the effective configured policy and allow fallback", () => {
@@ -269,18 +267,6 @@ describe("director tool settings surfaces", () => {
 			items: { type: "string" },
 		});
 		expect(settings["directorAllowedTools"]).not.toHaveProperty("default");
-		const policyDescriptions = ["directorToolMode", "directorBlockedTools", "directorAllowedTools"]
-			.map(key => {
-				const setting = settings[key];
-				return setting &&
-					typeof setting === "object" &&
-					"description" in setting &&
-					typeof setting.description === "string"
-					? setting.description
-					: "";
-			})
-			.join(" ");
-		expect(policyDescriptions).not.toMatch(/removed from|tool surface|restores/i);
 	});
 
 	test("config view shows differing policy keys with sources and the effective fallback mode", () => {

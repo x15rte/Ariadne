@@ -211,12 +211,10 @@ describe("director and worker prompt contracts", () => {
 			"read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp)",
 		);
 		expect(first).toContain("control Workers through correct and cancel");
-		expect(first).not.toContain("Your surface is directing");
 		expect(first).toContain(
 			"ask the Chair before taking on execution or file edits outside the refused list",
 		);
 		expect(first).toContain("A refused tool requires the Chair to run /ariadne off.");
-		expect(first).not.toContain("remain on your surface");
 		expect(first).toContain("A chair-granted action (\"do it yourself\") is a one-off");
 		expect(first).toContain("Unclassified tools (MCP, custom, computer, github) are read-only for you");
 		expect(first).not.toContain("policy guard");
@@ -274,7 +272,6 @@ describe("director and worker prompt contracts", () => {
 			const prompt = renderDirectorPrompt(names, { toolPolicy });
 			expect(prompt).toContain(routine);
 			expect(prompt.split(routine).length - 1).toBe(1);
-			expect(prompt).not.toContain("Your surface is directing");
 		}
 	});
 

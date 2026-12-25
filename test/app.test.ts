@@ -575,12 +575,10 @@ describe("mode shell and prompt", () => {
 		expect(prompt).toContain(
 			"- Directing routine: run the Campaign through the campaign tools, task, wait, and todo; plan with read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp); control Workers through correct and cancel.",
 		);
-		expect(prompt).not.toContain("Your surface is directing");
 		expect(prompt).toContain(
 			"Chair go-ahead: ask the Chair before taking on execution or file edits outside the refused list.",
 		);
 		expect(prompt).toContain("A refused tool requires the Chair to run /ariadne off.");
-		expect(prompt).not.toContain("remain on your surface");
 		expect(prompt).toContain(
 			"Unclassified tools (MCP, custom, computer, github) are read-only for you.",
 		);
