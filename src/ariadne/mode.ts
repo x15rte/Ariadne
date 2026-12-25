@@ -20,7 +20,7 @@ import { AriadneError, isLive, newClaim, renewClaim, type Branch, type ContractD
 import { lessonsPathFor } from "./lessons";
 import type { ModelReuseNoticer } from "./models";
 import { reclaimStale } from "./reclaim";
-import { computeDirectorToolSurface, effectiveDirectorToolPolicy } from "./tool-policy";
+import { effectiveDirectorToolPolicy } from "./tool-policy";
 import { normalizeSettledTaskResult } from "./task-result";
 import { hasReportDraftSource, parseReportDraft } from "./report-draft";
 import { createPatrol } from "./patrol";
@@ -220,6 +220,7 @@ export function registerMode(
 	campaign.subscribe(syncReclaimTimer);
 
 	async function activateTools(): Promise<void> {
+		if (host.getAgentIdentity().kind !== "main") return;
 		const current = host.getActiveTools();
 		const known = new Set(host.getAllTools());
 		const additions = tools.names.filter(name => known.has(name) && !current.includes(name));
@@ -227,67 +228,13 @@ export function registerMode(
 		await host.setActiveTools([...current, ...additions]);
 	}
 
-	interface DirectorToolChange {
-		removed: string[];
-		added: string[];
-		before: string[];
-	}
-
-	let toolChange: DirectorToolChange | undefined;
-
-	async function applyDirectorToolPolicy(): Promise<void> {
+	async function deactivateCampaignTools(): Promise<void> {
 		if (host.getAgentIdentity().kind !== "main") return;
-		const baseline = toolChange?.before ?? host.getActiveTools();
-		const surface = computeDirectorToolSurface({
-			policy: effectiveDirectorToolPolicy(campaign.config()),
-			knownTools: host.getAllTools(),
-			campaignTools: tools.names,
-			activeTools: baseline,
-		});
 		const campaignSet = new Set<string>(tools.names);
-		toolChange = {
-			removed: surface.removedTools.filter(name => !campaignSet.has(name)),
-			added: surface.addedTools.filter(name => !campaignSet.has(name)),
-			before: baseline,
-		};
-		const active = host.getActiveTools();
-		if (
-			active.length !== surface.activeTools.length ||
-			active.some((name, index) => name !== surface.activeTools[index])
-		) {
-			await host.setActiveTools([...surface.activeTools]);
-		}
-	}
-
-	async function restoreDirectorToolPolicy(options: { deactivateCampaign: boolean }): Promise<void> {
-		if (host.getAgentIdentity().kind !== "main") return;
-		const record = toolChange;
-		toolChange = undefined;
-		const active = host.getActiveTools();
-		const known = new Set(host.getAllTools());
-		const campaignSet = new Set<string>(tools.names);
-		const added = new Set<string>(record?.added ?? []);
-		const removed = (record?.removed ?? []).filter(name => known.has(name));
-		const kept = active.filter(name => {
-			if (added.has(name)) return false;
-			if (options.deactivateCampaign && campaignSet.has(name)) return false;
-			return true;
-		});
-		const finalSet = new Set(kept);
-		for (const name of removed) finalSet.add(name);
-		const next: string[] = [];
-		const included = new Set<string>();
-		const include = (name: string): void => {
-			if (included.has(name) || !finalSet.has(name)) return;
-			included.add(name);
-			next.push(name);
-		};
-		for (const name of record?.before ?? []) include(name);
-		for (const name of kept) include(name);
-		for (const name of removed) include(name);
-		if (active.length !== next.length || active.some((name, index) => name !== next[index])) {
-			await host.setActiveTools(next);
-		}
+		const current = host.getActiveTools();
+		const next = current.filter(name => !campaignSet.has(name));
+		if (next.length === current.length) return;
+		await host.setActiveTools(next);
 	}
 
 	function directorBlockContent(): string {
@@ -332,7 +279,7 @@ export function registerMode(
 			);
 			return;
 		}
-		await applyDirectorToolPolicy();
+		await activateTools();
 		campaign.append({ type: "mode", mode: true, autonomy: seeded });
 		entered = true;
 		host.sendMessage({ customType: MODE_CUSTOM_TYPE, content: renderModeOnMessage(), display: true });
@@ -375,7 +322,7 @@ export function registerMode(
 			if (reason === undefined) host.ui.notify("Ariadne is not active.", "info");
 			return;
 		}
-		await restoreDirectorToolPolicy({ deactivateCampaign: options.deactivate === true });
+		if (options.deactivate === true) await deactivateCampaignTools();
 		campaign.append({ type: "mode", mode: false, autonomy: state.autonomy });
 		host.sendMessage({
 			customType: MODE_CUSTOM_TYPE,
@@ -395,7 +342,6 @@ export function registerMode(
 
 	async function runConfigReset(): Promise<void> {
 		campaign.swapConfiguration({ config: { ...DEFAULT_CONFIG }, sources: {} });
-		if (campaign.state().mode) await applyDirectorToolPolicy();
 		syncUi();
 		host.ui.notify(
 			"Ariadne: configuration reset to built-in defaults. This reset is session-only: stored plugin settings and ARIADNE_CONFIG are unchanged and apply again next session.",
@@ -873,14 +819,13 @@ export function registerMode(
 			return;
 		}
 		if (vibeIsActive) {
-			await restoreDirectorToolPolicy({ deactivateCampaign: true });
+			await deactivateCampaignTools();
 		} else if (state.mode) {
-			await applyDirectorToolPolicy();
+			await activateTools();
 		} else if (replay.entered) {
-			await restoreDirectorToolPolicy({ deactivateCampaign: false });
 			await activateTools();
 		} else {
-			await restoreDirectorToolPolicy({ deactivateCampaign: true });
+			await deactivateCampaignTools();
 		}
 
 		const latestMode = latestPersistedModeStatus(host.getBranch());
@@ -925,7 +870,7 @@ export function registerMode(
 			await leave("Vibe activated; Ariadne exited to keep one director.", { deactivate: true });
 			return;
 		}
-		await restoreDirectorToolPolicy({ deactivateCampaign: true });
+		await deactivateCampaignTools();
 	});
 	host.on("before_agent_start", event => {
 		if (event.agent.kind !== "main" || event.reason !== "prompt" || !entered) return undefined;

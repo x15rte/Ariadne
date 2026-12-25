@@ -470,15 +470,15 @@ function spawnEvents(host: FakeHost): Record<string, unknown>[] {
 }
 
 describe("mode shell and prompt", () => {
-	test("entering applies the Director tool policy and leaving restores removed tools while Campaign tools stay active", async () => {
+	test("entering activates Campaign tools without removing policy-blocked tools, and leaving leaves them active", async () => {
 		const host = await makeHost({ activeTools: ["read", "bash", "custom_tool"] });
 		expect(host.getActiveTools().sort()).toEqual(["bash", "custom_tool", "read"]);
 		const updatesBefore = host.activeToolUpdateCount();
 		await enter(host);
 
 		const onTools = host.getActiveTools().sort();
-		expect(onTools).toEqual(["custom_tool", "read", ...TOOL_NAMES].sort());
-		expect(host.getActiveTools()).not.toContain("bash");
+		expect(onTools).toEqual(["bash", "custom_tool", "read", ...TOOL_NAMES].sort());
+		expect(host.getActiveTools()).toContain("bash");
 		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
 		expect(statusOf(host)).toBe(
 			"ARIADNE · 0/0 covered · owned 0 · running 0 · 0 orphaned · 0 quiet",
@@ -486,16 +486,14 @@ describe("mode shell and prompt", () => {
 		expect(host.widgets.get("ariadne")).toEqual(["No branches."]);
 
 		await host.runCommand("ariadne", "off");
-		expect(host.getActiveTools().sort()).toEqual(
-			["bash", "custom_tool", "read", ...TOOL_NAMES].sort(),
-		);
-		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 2);
+		expect(host.getActiveTools().sort()).toEqual(onTools);
+		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
 		expect(host.status.has("ariadne")).toBe(false);
 		expect(host.widgets.has("ariadne")).toBe(false);
 
 		await enter(host);
 		expect(host.getActiveTools().sort()).toEqual(onTools);
-		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 3);
+		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
 	});
 
 	test("entering, leaving, and re-entry append short mode messages without the Director prompt", async () => {
@@ -666,7 +664,7 @@ describe("mode shell and prompt", () => {
 		expect(await systemDirectorBlock(host)).toBe(expected);
 	});
 
-	test("the system prompt stays byte-stable across off and re-entry while the Director tool surface toggles", async () => {
+	test("the system prompt and active tool list stay byte-stable across off and re-entry", async () => {
 		const host = await makeHost();
 		expect(await systemDirectorBlock(host)).toBe("");
 		await enter(host);
@@ -674,11 +672,11 @@ describe("mode shell and prompt", () => {
 		const onTools = host.getActiveTools();
 		expect(onPrompt).not.toBe("");
 		expect(onPrompt).toContain("<ariadne-director>");
-		expect(onTools).not.toContain("bash");
+		expect(onTools).toContain("bash");
 
 		await host.runCommand("ariadne", "off");
 		expect(await systemDirectorBlock(host)).toBe(onPrompt);
-		expect(host.getActiveTools()).toContain("bash");
+		expect(host.getActiveTools()).toEqual(onTools);
 		expect(host.getActiveTools()).toContain("contract");
 
 		const entriesBeforeBlockedCall = host.entries.length;
@@ -7037,7 +7035,7 @@ describe("contract template", () => {
 	});
 });
 
-describe("Vibe exclusion and stripped tools", () => {
+describe("Vibe exclusion and tool lifecycle", () => {
 	test("refuses active Vibe, exits on activation, and warns when detection is unavailable", async () => {
 		const host = await makeHost();
 		host.sessionModes = { getState: () => ({ vibe: { status: "active" } }) };
@@ -7103,7 +7101,7 @@ describe("Vibe exclusion and stripped tools", () => {
 		expect((await host.fire("tool_call", { agent: MAIN, toolName: "contract", input: {} }))?.block).not.toBe(true);
 	});
 
-	test("board and retro commands still report when tools are stripped", async () => {
+	test("board and retro commands still report when tools are inactive", async () => {
 		const host = await makeHost();
 		await enter(host);
 		await setContract(host);

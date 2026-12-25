@@ -82,7 +82,7 @@ export function decideToolCall(facts: GuardFacts): GuardDecision {
 		!isDirectorToolAllowed(facts.policy, toolName, facts.campaignTools)
 	) {
 		return block(
-			`DIRECTOR_TOOL_BLOCKED: ${toolName} is not available to the Director under the configured tool policy. Open a Branch and dispatch a Worker, or have the Chair run /ariadne off.`,
+			`DIRECTOR_TOOL_BLOCKED: ${toolName} is refused to the Director under the configured tool policy. Open a Branch and dispatch a Worker, or have the Chair run /ariadne off.`,
 		);
 	}
 	if (toolName === "task" && taskIsIsolated(input)) {

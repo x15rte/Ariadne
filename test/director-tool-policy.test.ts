@@ -6,10 +6,7 @@ import { createAriadne } from "../src/ariadne/app";
 import { resolveConfig, type AriadneConfig } from "../src/ariadne/config";
 import { CONFIG_HELP, renderConfigView, renderHelp } from "../src/ariadne/help";
 import type { AgentIdentity } from "../src/ariadne/host";
-import {
-	computeDirectorToolSurface,
-	resolveDirectorToolPolicy,
-} from "../src/ariadne/tool-policy";
+import { resolveDirectorToolPolicy } from "../src/ariadne/tool-policy";
 import { FakeHost } from "./fake-host";
 
 const MAIN: AgentIdentity = { kind: "main", id: "Main", name: "main", depth: 0 };
@@ -189,72 +186,6 @@ function sorted(names: readonly string[]): string[] {
 	return [...names].sort();
 }
 
-function expectDefaultBlockSurface(active: readonly string[]): void {
-	for (const name of DEFAULT_BLOCKED) expect(active).not.toContain(name);
-	for (const name of READ_ONLY_AND_PLANNING) expect(active).toContain(name);
-	for (const name of CAMPAIGN_TOOLS) expect(active).toContain(name);
-}
-
-describe("director tool surface computation", () => {
-	test("block mode subtracts blocked tools, ignores unknown names, and keeps campaign tools immune", () => {
-		const active = [
-			"read",
-			"bash",
-			"edit",
-			"lsp",
-			"custom_tool",
-			"contract",
-		];
-		const surface = computeDirectorToolSurface({
-			policy: {
-				mode: "block",
-				blockedTools: ["bash", "edit", "contract", "ghost_tool"],
-			},
-			knownTools: [...active, ...CAMPAIGN_TOOLS],
-			campaignTools: CAMPAIGN_TOOLS,
-			activeTools: active,
-		});
-		expect(surface.activeTools).toEqual([
-			"read",
-			"lsp",
-			"custom_tool",
-			"contract",
-			...CAMPAIGN_TOOLS.filter(name => name !== "contract"),
-		]);
-		expect(surface.removedTools).toEqual(["bash", "edit"]);
-		expect(surface.addedTools).toEqual(
-			CAMPAIGN_TOOLS.filter(name => name !== "contract"),
-		);
-	});
-
-	test("allow mode intersects allowed names with host-known tools and adds campaign tools", () => {
-		const active = ["read", "bash", "lsp", "custom_tool"];
-		const known = [...active, "grep", ...CAMPAIGN_TOOLS];
-		const surface = computeDirectorToolSurface({
-			policy: { mode: "allow", allowedTools: ["read", "grep", "ghost", "contract"] },
-			knownTools: known,
-			campaignTools: CAMPAIGN_TOOLS,
-			activeTools: active,
-		});
-		expect(surface.activeTools).toEqual(["read", "grep", ...CAMPAIGN_TOOLS]);
-		expect(surface.removedTools).toEqual(["bash", "lsp", "custom_tool"]);
-		expect(surface.addedTools).toEqual(["grep", ...CAMPAIGN_TOOLS]);
-	});
-
-	test("allow mode with an empty list yields only the campaign tools", () => {
-		const active = ["read", "bash", "lsp"];
-		const surface = computeDirectorToolSurface({
-			policy: { mode: "allow", allowedTools: [] },
-			knownTools: [...active, ...CAMPAIGN_TOOLS],
-			campaignTools: CAMPAIGN_TOOLS,
-			activeTools: active,
-		});
-		expect(surface.activeTools).toEqual(CAMPAIGN_TOOLS);
-		expect(surface.removedTools).toEqual(["read", "bash", "lsp"]);
-		expect(surface.addedTools).toEqual(CAMPAIGN_TOOLS);
-	});
-});
-
 describe("director tool settings surfaces", () => {
 	test("help lists the three settings with defaults and special values", () => {
 		expect(CONFIG_HELP).toHaveProperty("directorToolMode");
@@ -380,24 +311,26 @@ describe("director tool settings surfaces", () => {
 	});
 });
 
-describe("director tool surface lifecycle", () => {
-	test("entering applies the default block surface and leaving restores removed tools while Campaign tools stay active", async () => {
+describe("director tool lifecycle", () => {
+	test("entering, leaving, and re-entering keep policy-blocked tools active and activate Campaign tools once", async () => {
 		const host = await makeHost();
+		const updatesBefore = host.activeToolUpdateCount();
 		await host.runCommand("ariadne");
 
-		const onTools = host.getActiveTools();
-		expectDefaultBlockSurface(onTools);
+		const onTools = sorted(host.getActiveTools());
+		expect(onTools).toEqual(sorted([...DEFAULT_BASELINE, ...CAMPAIGN_TOOLS]));
+		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
 
 		await host.runCommand("ariadne", "off");
-		const offTools = host.getActiveTools();
-		for (const name of DEFAULT_BASELINE) expect(offTools).toContain(name);
-		for (const name of CAMPAIGN_TOOLS) expect(offTools).toContain(name);
+		expect(sorted(host.getActiveTools())).toEqual(onTools);
+		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
 
 		await host.runCommand("ariadne");
-		expect(sorted(host.getActiveTools())).toEqual(sorted(onTools));
+		expect(sorted(host.getActiveTools())).toEqual(onTools);
+		expect(host.activeToolUpdateCount()).toBe(updatesBefore + 1);
 	});
 
-	test("allow mode exposes allowed host-known tools plus Campaign tools and restores the original surface on leave", async () => {
+	test("allow mode and the explicit empty allow list leave the active tool list unchanged beyond Campaign activation", async () => {
 		const host = await makeHost({
 			activeTools: ["read", "bash", "lsp", "custom_tool"],
 			config: {
@@ -411,41 +344,40 @@ describe("director tool surface lifecycle", () => {
 			parameters: {},
 			execute: async () => ({ content: "ok" }),
 		});
+		const expected = sorted(["read", "bash", "lsp", "custom_tool", ...CAMPAIGN_TOOLS]);
 
 		await host.runCommand("ariadne");
-		expect(sorted(host.getActiveTools())).toEqual(sorted(["read", "grep", ...CAMPAIGN_TOOLS]));
+		expect(sorted(host.getActiveTools())).toEqual(expected);
 
 		await host.runCommand("ariadne", "off");
-		expect(sorted(host.getActiveTools())).toEqual(
-			sorted(["read", "bash", "lsp", "custom_tool", ...CAMPAIGN_TOOLS]),
-		);
-	});
+		expect(sorted(host.getActiveTools())).toEqual(expected);
 
-	test("an explicit empty allow list exposes only Campaign tools", async () => {
-		const host = await makeHost({
+		const empty = await makeHost({
 			config: { directorToolMode: "allow", directorAllowedTools: [] },
 		});
-		await host.runCommand("ariadne");
-		expect(sorted(host.getActiveTools())).toEqual(sorted(CAMPAIGN_TOOLS));
+		const emptyExpected = sorted([...DEFAULT_BASELINE, ...CAMPAIGN_TOOLS]);
+		await empty.runCommand("ariadne");
+		expect(sorted(empty.getActiveTools())).toEqual(emptyExpected);
 
-		await host.runCommand("ariadne", "off");
-		expect(sorted(host.getActiveTools())).toEqual(
-			sorted([...DEFAULT_BASELINE, ...CAMPAIGN_TOOLS]),
-		);
+		await empty.runCommand("ariadne", "off");
+		expect(sorted(empty.getActiveTools())).toEqual(emptyExpected);
 	});
 
-	test("allow mode with an unset allow list falls back to the default block surface", async () => {
+	test("allow mode with an unset allow list falls back to block mode without changing the active tool list", async () => {
 		const host = await makeHost({ config: { directorToolMode: "allow" } });
 		await host.runCommand("ariadne");
-		expectDefaultBlockSurface(host.getActiveTools());
+		expect(sorted(host.getActiveTools())).toEqual(sorted([...DEFAULT_BASELINE, ...CAMPAIGN_TOOLS]));
+
+		const blocked = await host.fire("tool_call", { agent: MAIN, toolName: "bash", input: {} });
+		expect(blocked?.block).toBe(true);
+		expect(blocked?.reason).toContain("DIRECTOR_TOOL_BLOCKED");
 	});
 
-	test("an explicit empty blocked list blocks nothing", async () => {
+	test("an explicit empty blocked list blocks nothing and still activates Campaign tools", async () => {
 		const host = await makeHost({ config: { directorBlockedTools: [] } });
 		await host.runCommand("ariadne");
-		expect(sorted(host.getActiveTools())).toEqual(
-			sorted([...DEFAULT_BASELINE, ...CAMPAIGN_TOOLS]),
-		);
+		expect(sorted(host.getActiveTools())).toEqual(sorted([...DEFAULT_BASELINE, ...CAMPAIGN_TOOLS]));
+		expect((await host.fire("tool_call", { agent: MAIN, toolName: "bash", input: {} }))?.block).not.toBe(true);
 	});
 
 	test("director tool settings use ARIADNE_CONFIG over plugin settings and show differing keys with sources", async () => {
@@ -455,8 +387,13 @@ describe("director tool surface lifecycle", () => {
 			pluginSettings: { directorBlockedTools: ["bash"], directorToolMode: "block" },
 		});
 		await envWins.runCommand("ariadne");
-		expect(envWins.getActiveTools()).toContain("bash");
-		expect(envWins.getActiveTools()).not.toContain("edit");
+		expect(sorted(envWins.getActiveTools())).toEqual(
+			sorted(["read", "bash", "edit", ...CAMPAIGN_TOOLS]),
+		);
+		expect((await envWins.fire("tool_call", { agent: MAIN, toolName: "bash", input: {} }))?.block).not.toBe(true);
+		const editBlocked = await envWins.fire("tool_call", { agent: MAIN, toolName: "edit", input: {} });
+		expect(editBlocked?.block).toBe(true);
+		expect(editBlocked?.reason).toContain("DIRECTOR_TOOL_BLOCKED");
 
 		const view = await makeHost({
 			pluginSettings: {
@@ -472,33 +409,35 @@ describe("director tool surface lifecycle", () => {
 		expect(content).toContain("  directorToolMode=allow — plugin settings");
 	});
 
-	test("tools inactive before entry are not added back by restoration", async () => {
+	test("tools inactive before entry stay inactive across entry and leave", async () => {
 		const host = await makeHost({ activeTools: ["read", "bash"] });
 		await host.runCommand("ariadne");
+		expect(sorted(host.getActiveTools())).toEqual(sorted(["read", "bash", ...CAMPAIGN_TOOLS]));
 		expect(host.getActiveTools()).toContain("contract");
-		expect(host.getActiveTools()).not.toContain("bash");
+		expect(host.getActiveTools()).not.toContain("edit");
+		expect(host.getActiveTools()).not.toContain("eval");
 
 		await host.runCommand("ariadne", "off");
-		expect(host.getActiveTools()).toContain("bash");
-		expect(host.getActiveTools()).toContain("contract");
+		expect(sorted(host.getActiveTools())).toEqual(sorted(["read", "bash", ...CAMPAIGN_TOOLS]));
 		expect(host.getActiveTools()).not.toContain("edit");
 		expect(host.getActiveTools()).not.toContain("eval");
 	});
 
-	test("Vibe activation restores policy-removed tools and deactivates Campaign tools; re-entry reapplies the policy", async () => {
+	test("Vibe activation deactivates Campaign tools without removing policy-blocked tools; re-entry restores Campaign tools", async () => {
 		const host = await makeHost();
 		await host.runCommand("ariadne");
-		expectDefaultBlockSurface(host.getActiveTools());
+		expect(sorted(host.getActiveTools())).toEqual(sorted([...DEFAULT_BASELINE, ...CAMPAIGN_TOOLS]));
 
 		await host.fire("mode_changed", { state: { vibe: { status: "active" } } });
 		expect(sorted(host.getActiveTools())).toEqual(sorted(DEFAULT_BASELINE));
+		for (const name of CAMPAIGN_TOOLS) expect(host.getActiveTools()).not.toContain(name);
 
 		host.sessionModes = { getState: () => ({ vibe: { status: "inactive" } }) };
 		await host.runCommand("ariadne");
-		expectDefaultBlockSurface(host.getActiveTools());
+		expect(sorted(host.getActiveTools())).toEqual(sorted([...DEFAULT_BASELINE, ...CAMPAIGN_TOOLS]));
 	});
 
-	test("session restore applies the recorded policy when on and restores tools when off", async () => {
+	test("session restore activates Campaign tools without removing or restoring policy-blocked tools", async () => {
 		const onSource = await makeHost();
 		await onSource.runCommand("ariadne");
 		const onEntries = onSource.branchEntries.map(entry => ({ ...entry }));
@@ -508,7 +447,9 @@ describe("director tool surface lifecycle", () => {
 			host.seedBranch(onEntries);
 			host.setSessionId("session-2");
 			await host.fire(event, { agent: MAIN });
-			expectDefaultBlockSurface(host.getActiveTools());
+			expect(sorted(host.getActiveTools())).toEqual(
+				sorted([...DEFAULT_BASELINE, ...CAMPAIGN_TOOLS]),
+			);
 		}
 
 		const offSource = await makeHost();
@@ -530,45 +471,44 @@ describe("director tool surface lifecycle", () => {
 		expect(filtered.getActiveTools()).toContain("read");
 		expect(filtered.getActiveTools()).toContain("contract");
 		expect(filtered.getActiveTools()).not.toContain("bash");
+		expect(filtered.getActiveTools()).not.toContain("edit");
 	});
 
-	test("/ariadne new applies the Director surface through normal entry", async () => {
+	test("/ariadne new activates Campaign tools through normal entry without removing policy-blocked tools", async () => {
 		const host = await makeHost();
 		await host.runCommand("ariadne", "new");
 		expect(host.getSessionId()).toBe("session-2");
-		expectDefaultBlockSurface(host.getActiveTools());
+		expect(sorted(host.getActiveTools())).toEqual(sorted([...DEFAULT_BASELINE, ...CAMPAIGN_TOOLS]));
 	});
 
-	test("/ariadne config reset reapplies the Director tool surface from the pre-entry baseline", async () => {
+	test("/ariadne config reset updates runtime refusal without changing the active tool list", async () => {
 		const custom = await makeHost({
 			activeTools: ["read", "bash", "edit", "lsp"],
 			config: { directorBlockedTools: ["edit"] },
 		});
 		await custom.runCommand("ariadne");
-		expect(custom.getActiveTools()).toContain("bash");
-		expect(custom.getActiveTools()).not.toContain("edit");
+		const active = sorted(custom.getActiveTools());
+		expect(active).toEqual(sorted(["read", "bash", "edit", "lsp", ...CAMPAIGN_TOOLS]));
+		expect((await custom.fire("tool_call", { agent: MAIN, toolName: "edit", input: {} }))?.block).toBe(true);
+		expect((await custom.fire("tool_call", { agent: MAIN, toolName: "bash", input: {} }))?.block).not.toBe(true);
 
 		await custom.runCommand("ariadne", "config reset");
-		expect(custom.getActiveTools()).toContain("read");
-		expect(custom.getActiveTools()).not.toContain("bash");
-		expect(custom.getActiveTools()).not.toContain("edit");
+		expect(sorted(custom.getActiveTools())).toEqual(active);
+		const editAfterReset = await custom.fire("tool_call", { agent: MAIN, toolName: "edit", input: {} });
+		expect(editAfterReset?.block).toBe(true);
+		expect(editAfterReset?.reason).toContain("DIRECTOR_TOOL_BLOCKED");
+		expect((await custom.fire("tool_call", { agent: MAIN, toolName: "bash", input: {} }))?.block).toBe(true);
 
 		const allow = await makeHost({
-			activeTools: ["read"],
+			activeTools: ["read", "lsp"],
 			config: { directorToolMode: "allow", directorAllowedTools: ["read", "lsp"] },
 		});
-		allow.registerTool({
-			name: "lsp",
-			description: "language server",
-			parameters: {},
-			execute: async () => ({ content: "ok" }),
-		});
 		await allow.runCommand("ariadne");
-		expect(allow.getActiveTools()).toContain("lsp");
+		const allowActive = sorted(allow.getActiveTools());
+		expect(allowActive).toEqual(sorted(["read", "lsp", ...CAMPAIGN_TOOLS]));
 
 		await allow.runCommand("ariadne", "config reset");
-		expect(allow.getActiveTools()).toContain("read");
-		expect(allow.getActiveTools()).not.toContain("lsp");
+		expect(sorted(allow.getActiveTools())).toEqual(allowActive);
 	});
 
 	test("a never-entered session keeps its full tool surface", async () => {
@@ -585,18 +525,22 @@ describe("director tool surface lifecycle", () => {
 		expect(sorted(host.getActiveTools())).toEqual(sorted(DEFAULT_BASELINE));
 	});
 
-	test("observer and chair Autonomy share the same Director tool surface", async () => {
+	test("observer and chair Autonomy keep the same visible tools and runtime refusal", async () => {
 		const host = await makeHost();
 		await host.runCommand("ariadne");
 		await host.runTool("contract", {
 			goal: "Prove the campaign",
 			covers: [{ id: "a", description: "Property a", required: true }],
 		});
+		const onTools = sorted(host.getActiveTools());
 
 		await host.runCommand("ariadne", "autonomy observer");
-		expectDefaultBlockSurface(host.getActiveTools());
+		expect(sorted(host.getActiveTools())).toEqual(onTools);
+		const blocked = await host.fire("tool_call", { agent: MAIN, toolName: "bash", input: {} });
+		expect(blocked?.block).toBe(true);
+		expect(blocked?.reason).toContain("DIRECTOR_TOOL_BLOCKED");
 
 		await host.runCommand("ariadne", "autonomy chair");
-		expectDefaultBlockSurface(host.getActiveTools());
+		expect(sorted(host.getActiveTools())).toEqual(onTools);
 	});
 });

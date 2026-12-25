@@ -65,6 +65,7 @@ async function expectDirectorBlocked(
 	const reason = result?.reason ?? "";
 	expect(reason.startsWith("DIRECTOR_TOOL_BLOCKED")).toBe(true);
 	expect(reason).toContain(toolName);
+	expect(reason).toContain("refused to the Director under the configured tool policy");
 	expect(reason).toContain("Open a Branch and dispatch a Worker");
 	expect(reason).toContain("/ariadne off");
 }
@@ -108,6 +109,22 @@ describe("director tool policy guard", () => {
 		for (const path of ["notes.txt", "local://x", "out://report", "agent://b1", "proc://b1/kill"]) {
 			await expectDirectorBlocked(host, "write", { path });
 		}
+	});
+
+	test("a visible policy-blocked tool call is refused without a Ledger write", async () => {
+		const host = await makeHost();
+		await enter(host);
+		await host.setActiveTools([...host.getActiveTools(), "bash"]);
+		expect(host.getActiveTools()).toContain("bash");
+		const entriesBefore = host.entries.length;
+
+		const result = await call(host, "bash");
+
+		expect(result?.block).toBe(true);
+		expect(result?.reason).toContain("DIRECTOR_TOOL_BLOCKED");
+		expect(result?.reason).toContain("bash");
+		expect(host.getActiveTools()).toContain("bash");
+		expect(host.entries).toHaveLength(entriesBefore);
 	});
 
 	test("a custom block list replaces defaults and blocks listed tools only", async () => {

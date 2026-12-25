@@ -12,7 +12,7 @@ const WRITE_ALLOWED_POLICY: DirectorToolPolicy = { mode: "block", blockedTools: 
 function directorBlocked(toolName: string): { kind: "block"; reason: string } {
 	return {
 		kind: "block",
-		reason: `DIRECTOR_TOOL_BLOCKED: ${toolName} is not available to the Director under the configured tool policy. Open a Branch and dispatch a Worker, or have the Chair run /ariadne off.`,
+		reason: `DIRECTOR_TOOL_BLOCKED: ${toolName} is refused to the Director under the configured tool policy. Open a Branch and dispatch a Worker, or have the Chair run /ariadne off.`,
 	};
 }
 
@@ -240,6 +240,7 @@ describe("director tool policy guard", () => {
 			if (outcome.kind === "block") {
 				expect(outcome.reason.startsWith("DIRECTOR_TOOL_BLOCKED")).toBe(true);
 				expect(outcome.reason).toContain(toolName);
+				expect(outcome.reason).toContain("refused to the Director under the configured tool policy");
 				expect(outcome.reason).toContain("Open a Branch and dispatch a Worker");
 				expect(outcome.reason).toContain("/ariadne off");
 			}
