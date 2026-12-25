@@ -219,7 +219,7 @@ export function registerMode(
 
 	campaign.subscribe(syncReclaimTimer);
 
-	async function activateTools(): Promise<void> {
+	async function activateCampaignTools(): Promise<void> {
 		if (host.getAgentIdentity().kind !== "main") return;
 		const current = host.getActiveTools();
 		const known = new Set(host.getAllTools());
@@ -279,7 +279,7 @@ export function registerMode(
 			);
 			return;
 		}
-		await activateTools();
+		await activateCampaignTools();
 		campaign.append({ type: "mode", mode: true, autonomy: seeded });
 		entered = true;
 		host.sendMessage({ customType: MODE_CUSTOM_TYPE, content: renderModeOnMessage(), display: true });
@@ -820,10 +820,8 @@ export function registerMode(
 		}
 		if (vibeIsActive) {
 			await deactivateCampaignTools();
-		} else if (state.mode) {
-			await activateTools();
-		} else if (replay.entered) {
-			await activateTools();
+		} else if (state.mode || replay.entered) {
+			await activateCampaignTools();
 		} else {
 			await deactivateCampaignTools();
 		}

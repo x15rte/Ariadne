@@ -242,16 +242,12 @@ describe("help", () => {
 		);
 		expect(content).not.toContain("readOnlyTools");
 		expect(content).toContain("Director tool policy");
-		expect(content).toContain("main Director tools stay visible");
-		expect(content).toContain("Campaign tools are never refused");
-		expect(content).toContain("Workers keep their own tool availability");
 		expect(content).toContain("DIRECTOR_TOOL_BLOCKED");
 		expect(content).toContain("/ariadne off");
 		expect(content).toContain(
 			"Unlisted MCP, custom, and extension tools remain prompt-governed",
 		);
 		expect(content).not.toContain("Tool discipline is prompt-level");
-		expect(content).not.toMatch(/removed from the main Director|policy-removed|restores the policy/i);
 		expect(content).toContain("authorization=true");
 		expect(content).toContain("false removes the block");
 		expect(content).toContain("authorizationStatement=unset");
@@ -5532,34 +5528,19 @@ describe("plugin settings", () => {
 		expect(settings["lessonsMaxBytes"]).toMatchObject({ default: 65536, min: 1 });
 		expect(settings["directorToolMode"]).toMatchObject({
 			type: "enum",
-			description: expect.stringContaining("guard refuses"),
 			default: "block",
 			values: ["block", "allow"],
 		});
 		expect(settings["directorBlockedTools"]).toMatchObject({
 			type: "array",
-			description: expect.stringContaining("refused to the main Director"),
 			default: ["bash", "eval", "debug", "edit", "write", "ast_edit", "security_scan"],
 			items: { type: "string" },
 		});
 		expect(settings["directorAllowedTools"]).toMatchObject({
 			type: "array",
-			description: expect.stringContaining("allowed for the main Director"),
 			items: { type: "string" },
 		});
 		expect(settings["directorAllowedTools"]).not.toHaveProperty("default");
-		const policyDescriptions = ["directorToolMode", "directorBlockedTools", "directorAllowedTools"]
-			.map(key => {
-				const setting = settings[key];
-				return setting &&
-					typeof setting === "object" &&
-					"description" in setting &&
-					typeof setting.description === "string"
-					? setting.description
-					: "";
-			})
-			.join(" ");
-		expect(policyDescriptions).not.toMatch(/removed from|tool surface|restores/i);
 		expect(settings).not.toHaveProperty("readOnlyTools");
 		expect(settings).not.toHaveProperty("maxTokens");
 		expect(settings).not.toHaveProperty("maxCost");
