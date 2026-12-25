@@ -193,26 +193,33 @@ describe("director tool settings surfaces", () => {
 		expect(CONFIG_HELP).toHaveProperty("directorAllowedTools");
 		const content = renderHelp(resolveConfig({}, () => {}));
 		expect(content).toContain(
-			"directorToolMode=block — Director tool policy mode for the main session. (block | allow; allow without directorAllowedTools falls back to block)",
+			"directorToolMode=block — Director tool policy mode for the main session; the guard refuses calls the active policy disallows. (block | allow; allow without directorAllowedTools falls back to block)",
 		);
 		expect(content).toContain(
-			`directorBlockedTools=${DEFAULT_BLOCKED.join(",")} — Tool names removed from the main Director surface in block mode. (replaces the default list; [] blocks nothing)`,
+			`directorBlockedTools=${DEFAULT_BLOCKED.join(",")} — Tool names refused to the main Director in block mode; tools stay visible. (replaces the default list; [] refuses nothing)`,
 		);
 		expect(content).toContain(
-			"directorAllowedTools=unset — Tool names allowed on the main Director surface in allow mode. (unset = falls back to block; [] allows only campaign tools)",
+			"directorAllowedTools=unset — Tool names allowed for the main Director in allow mode; other calls are refused. (unset = falls back to block; [] allows only campaign tools)",
 		);
 	});
 
-	test("help describes the hard Director tool policy, guard code, exception path, and prompt-governed unlisted tools", () => {
+	test("help describes runtime refusal of visible tools, guard code, exception path, and prompt-governed unlisted tools", () => {
 		const content = renderHelp(resolveConfig({}, () => {}));
 		const policy = content.slice(content.indexOf("Policy\n"), content.indexOf("\n\nNotices"));
 		expect(policy).toContain("Director tool policy");
+		expect(policy).toContain("main Director tools stay visible");
 		expect(policy).toContain("bash, eval, debug, edit, write, ast_edit, security_scan");
+		expect(policy).toContain("Campaign tools are never refused");
+		expect(policy).toContain("Workers keep their own tool availability");
 		expect(policy).toContain("allow without directorAllowedTools warns and falls back to block");
+		expect(policy).toContain("explicit empty allow list leaves only the Campaign tools callable");
 		expect(policy).toContain("/ariadne off");
+		expect(policy).toContain("leaving tools visible");
 		expect(policy).toContain("DIRECTOR_TOOL_BLOCKED");
 		expect(policy).toContain("Unlisted MCP, custom, and extension tools remain prompt-governed");
+		expect(policy).toContain("not a sandbox");
 		expect(policy).not.toContain("Tool discipline is prompt-level");
+		expect(policy).not.toMatch(/removed from the main Director|policy-removed|restores the policy|tool surface/i);
 	});
 
 	test("help Policy reflects the effective configured policy and allow fallback", () => {
@@ -222,12 +229,18 @@ describe("director tool settings surfaces", () => {
 		};
 		expect(
 			policySlice({ directorToolMode: "allow", directorAllowedTools: ["read", "lsp"] }),
-		).toContain("currently allows read, lsp plus the Campaign tools");
+		).toContain("refuses calls outside read, lsp plus the Campaign tools");
 		expect(policySlice({ directorToolMode: "block", directorBlockedTools: ["bash"] })).toContain(
-			"currently blocks bash",
+			"refuses calls to bash",
+		);
+		expect(policySlice({ directorToolMode: "block", directorBlockedTools: [] })).toContain(
+			"refuses calls to none",
+		);
+		expect(policySlice({ directorToolMode: "allow", directorAllowedTools: [] })).toContain(
+			"refuses calls outside the Campaign tools",
 		);
 		expect(policySlice({ directorToolMode: "allow" })).toContain(
-			"currently blocks bash, eval, debug, edit, write, ast_edit, security_scan (allow mode requested without directorAllowedTools; using block mode)",
+			"refuses calls to bash, eval, debug, edit, write, ast_edit, security_scan (allow mode requested without directorAllowedTools; using block mode)",
 		);
 	});
 
@@ -240,19 +253,34 @@ describe("director tool settings surfaces", () => {
 		expect(Object.keys(settings).sort()).toEqual(Object.keys(CONFIG_HELP).sort());
 		expect(settings["directorToolMode"]).toMatchObject({
 			type: "enum",
+			description: expect.stringContaining("guard refuses"),
 			default: "block",
 			values: ["block", "allow"],
 		});
 		expect(settings["directorBlockedTools"]).toMatchObject({
 			type: "array",
+			description: expect.stringContaining("refused to the main Director"),
 			default: DEFAULT_BLOCKED,
 			items: { type: "string" },
 		});
 		expect(settings["directorAllowedTools"]).toMatchObject({
 			type: "array",
+			description: expect.stringContaining("allowed for the main Director"),
 			items: { type: "string" },
 		});
 		expect(settings["directorAllowedTools"]).not.toHaveProperty("default");
+		const policyDescriptions = ["directorToolMode", "directorBlockedTools", "directorAllowedTools"]
+			.map(key => {
+				const setting = settings[key];
+				return setting &&
+					typeof setting === "object" &&
+					"description" in setting &&
+					typeof setting.description === "string"
+					? setting.description
+					: "";
+			})
+			.join(" ");
+		expect(policyDescriptions).not.toMatch(/removed from|tool surface|restores/i);
 	});
 
 	test("config view shows differing policy keys with sources and the effective fallback mode", () => {

@@ -29,19 +29,19 @@
       },
       "directorToolMode": {
         "type": "enum",
-        "description": "Director tool policy mode for the main session.",
+        "description": "Director tool policy mode for the main session; the guard refuses main Director calls the active policy disallows.",
         "default": "block",
         "values": ["block", "allow"]
       },
       "directorBlockedTools": {
         "type": "array",
-        "description": "Tool names removed from the main Director surface in block mode; replaces the default list; [] blocks nothing.",
+        "description": "Tool names refused to the main Director in block mode while tools stay visible; replaces the default list; [] refuses nothing.",
         "default": ["bash", "eval", "debug", "edit", "write", "ast_edit", "security_scan"],
         "items": { "type": "string" }
       },
       "directorAllowedTools": {
         "type": "array",
-        "description": "Tool names allowed on the main Director surface in allow mode; unset falls back to block; [] allows only campaign tools.",
+        "description": "Tool names allowed for the main Director in allow mode; other calls are refused; unset falls back to block; [] allows only campaign tools.",
         "items": { "type": "string" }
       },
       "minAttempts": {

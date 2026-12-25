@@ -38,9 +38,9 @@ export interface AriadneConfig {
 	isolationPreset?: string;
 	/** Director tool policy mode for the main session. */
 	directorToolMode: DirectorToolMode;
-	/** Tool names removed from the main Director surface in block mode. */
+	/** Tool names refused to the main Director in block mode; tools stay visible. */
 	directorBlockedTools: string[];
-	/** Tool names allowed on the main Director surface in allow mode; unset falls back to block. */
+	/** Tool names allowed for the main Director in allow mode; other calls are refused. */
 	directorAllowedTools?: string[];
 	maxParallelPerKey: number;
 	patrolIntervalMs: number;

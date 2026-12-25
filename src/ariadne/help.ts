@@ -47,15 +47,16 @@ export const CONFIG_HELP: Record<keyof AriadneConfig, ConfigHelpEntry> = {
 		special: "empty = built-in premise",
 	},
 	directorToolMode: {
-		description: "Director tool policy mode for the main session.",
+		description:
+			"Director tool policy mode for the main session; the guard refuses calls the active policy disallows.",
 		special: "block | allow; allow without directorAllowedTools falls back to block",
 	},
 	directorBlockedTools: {
-		description: "Tool names removed from the main Director surface in block mode.",
-		special: "replaces the default list; [] blocks nothing",
+		description: "Tool names refused to the main Director in block mode; tools stay visible.",
+		special: "replaces the default list; [] refuses nothing",
 	},
 	directorAllowedTools: {
-		description: "Tool names allowed on the main Director surface in allow mode.",
+		description: "Tool names allowed for the main Director in allow mode; other calls are refused.",
 		special: "unset = falls back to block; [] allows only campaign tools",
 	},
 	minAttempts: { description: "Floor on attempts recorded for a required key.", special: "0 = unset" },
@@ -179,10 +180,10 @@ export function renderHelp(config: AriadneConfig): string {
 	const policy = resolved.policy;
 	const policySummary =
 		policy.mode === "block"
-			? `currently blocks ${policy.blockedTools.length === 0 ? "none" : policy.blockedTools.join(", ")}`
+			? `refuses calls to ${policy.blockedTools.length === 0 ? "none" : policy.blockedTools.join(", ")}`
 			: policy.allowedTools.length === 0
-				? "currently allows only the Campaign tools"
-				: `currently allows ${policy.allowedTools.join(", ")} plus the Campaign tools`;
+				? "refuses calls outside the Campaign tools"
+				: `refuses calls outside ${policy.allowedTools.join(", ")} plus the Campaign tools`;
 	const fallbackNote =
 		resolved.fallback === "allow-without-allowed-tools"
 			? " (allow mode requested without directorAllowedTools; using block mode)"
@@ -201,9 +202,9 @@ export function renderHelp(config: AriadneConfig): string {
 		"  chair and autopilot differ only in whether a Contract change waits for confirmation; observer is the participation axis.",
 		"",
 		"Policy",
-		`  Director tool policy: while Ariadne mode is on, the main Director tool surface ${policySummary}${fallbackNote}. Execution and file edits belong to Worker Branches: the Director opens a Branch and dispatches a Worker with task; Workers keep their own tool availability.`,
-		`  Defaults: directorToolMode is block (default) or allow; block mode blocks the default execution and file tools ${DEFAULT_CONFIG.directorBlockedTools.join(", ")}; allow without directorAllowedTools warns and falls back to block, while an explicit empty allow list leaves only the Campaign tools. /ariadne off is the Chair's execution exception: it restores the policy-removed tools so the main agent runs as an ordinary omp agent, and /ariadne on reapplies the policy.`,
-		"  The guard refuses a main Director call to a policy-forbidden tool with DIRECTOR_TOOL_BLOCKED and names the fix: open a Branch and dispatch a Worker, or have the Chair run /ariadne off. Unlisted MCP, custom, and extension tools remain prompt-governed; this policy is not a sandbox.",
+		`  Director tool policy: while Ariadne mode is on, main Director tools stay visible and the guard ${policySummary}${fallbackNote}. Campaign tools are never refused and Workers keep their own tool availability; execution and file edits belong to Worker Branches, so open a Branch and dispatch a Worker with task.`,
+		`  Defaults: directorToolMode is block (default) or allow; block mode refuses the default execution and file tools ${DEFAULT_CONFIG.directorBlockedTools.join(", ")}; allow without directorAllowedTools warns and falls back to block, while an explicit empty allow list leaves only the Campaign tools callable. /ariadne off is the Chair's execution exception: it stops refusing policy-blocked calls while leaving tools visible so the main agent runs as an ordinary omp agent, and /ariadne on reapplies the policy.`,
+		"  The guard refuses a main Director call forbidden by the active policy with DIRECTOR_TOOL_BLOCKED and names the fix: open a Branch and dispatch a Worker, or have the Chair run /ariadne off. Unlisted MCP, custom, and extension tools remain prompt-governed; this policy is not a sandbox.",
 		"  The guard also hard-blocks observer exclusions, isolated dispatch without a live Branch under the configured isolation preset, an unconfirmed Contract under chair Autonomy, and Campaign tool calls while Ariadne mode is off.",
 		"",
 		"Notices",
