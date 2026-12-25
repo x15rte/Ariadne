@@ -206,10 +206,17 @@ describe("director and worker prompt contracts", () => {
 		expect(first).toContain("Rules of engagement");
 		expect(first).toContain("authorization decision");
 		expect(first).toMatch(/policy refusal/i);
-		expect(first).toContain("Your surface is directing");
+		expect(first).toContain("Directing routine:");
 		expect(first).toContain(
-			"ask the Chair before taking on execution or file edits that remain on your surface",
+			"read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp)",
 		);
+		expect(first).toContain("control Workers through correct and cancel");
+		expect(first).not.toContain("Your surface is directing");
+		expect(first).toContain(
+			"ask the Chair before taking on execution or file edits outside the refused list",
+		);
+		expect(first).toContain("A refused tool requires the Chair to run /ariadne off.");
+		expect(first).not.toContain("remain on your surface");
 		expect(first).toContain("A chair-granted action (\"do it yourself\") is a one-off");
 		expect(first).toContain("Unclassified tools (MCP, custom, computer, github) are read-only for you");
 		expect(first).not.toContain("policy guard");
@@ -220,61 +227,55 @@ describe("director and worker prompt contracts", () => {
 		expect(disabled).toContain("<ariadne-director>");
 	});
 
-	test("the director prompt states the blocked tools for the current director policy", () => {
+	test("the director prompt states the refused tools for the current director policy", () => {
 		const prompt = renderDirectorPrompt(names, {
 			toolPolicy: { mode: "block", blockedTools: ["bash", "edit"] },
 		});
 		expect(prompt).toContain(
-			"Tool policy: blocked for this director: bash, edit. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+			"Tool policy: calls for this director to bash, edit are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
 		);
 	});
 
-	test("the director prompt states an empty blocked list as none", () => {
+	test("the director prompt states an empty refused list as none", () => {
 		const prompt = renderDirectorPrompt(names, {
 			toolPolicy: { mode: "block", blockedTools: [] },
 		});
 		expect(prompt).toContain(
-			"Tool policy: blocked for this director: none. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+			"Tool policy: calls for this director to none are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
 		);
 	});
 
-	test("the director prompt states allowed tools in allow mode", () => {
+	test("the director prompt refuses calls outside the allowed tools plus campaign tools", () => {
 		const prompt = renderDirectorPrompt(names, {
 			toolPolicy: { mode: "allow", allowedTools: ["read", "lsp"] },
 		});
 		expect(prompt).toContain(
-			"Tool policy: allowed for this director: read, lsp plus the campaign tools. Execution and file edits belong to Worker Branches.",
+			"Tool policy: calls for this director outside read, lsp plus the campaign tools are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
 		);
 	});
 
-	test("the director prompt states an empty allow list as campaign tools only", () => {
+	test("the director prompt states an empty allow list refuses calls outside campaign tools", () => {
 		const prompt = renderDirectorPrompt(names, {
 			toolPolicy: { mode: "allow", allowedTools: [] },
 		});
-		expect(prompt).toContain("Tool policy: allowed for this director: only the campaign tools.");
+		expect(prompt).toContain(
+			"Tool policy: calls for this director outside the campaign tools are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+		);
 	});
 
-	test("the surface bullet follows allow mode and custom block lists", () => {
-		const allow = renderDirectorPrompt(names, {
-			toolPolicy: { mode: "allow", allowedTools: ["read", "lsp"] },
-		});
-		expect(allow).toContain(
-			"Your surface is directing: read-only inspection (read, read-only lsp), the campaign tools.",
-		);
-		expect(allow).not.toContain("task, wait, todo, the campaign tools");
-
-		const empty = renderDirectorPrompt(names, {
-			toolPolicy: { mode: "allow", allowedTools: [] },
-		});
-		expect(empty).toContain("Your surface is directing: the campaign tools.");
-
-		const custom = renderDirectorPrompt(names, {
-			toolPolicy: { mode: "block", blockedTools: ["read", "lsp", "bash"] },
-		});
-		expect(custom).toContain(
-			"Your surface is directing: read-only inspection (grep, glob, find, ast_grep, web_search), task, wait, todo, the campaign tools.",
-		);
-		expect(custom).not.toContain("read-only lsp");
+	test("the directing routine stays static while the policy line follows configuration", () => {
+		const routine =
+			"- Directing routine: run the Campaign through the campaign tools, task, wait, and todo; plan with read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp); control Workers through correct and cancel.";
+		for (const toolPolicy of [
+			{ mode: "block" as const, blockedTools: ["read", "lsp", "bash"] },
+			{ mode: "allow" as const, allowedTools: ["read", "lsp"] },
+			{ mode: "allow" as const, allowedTools: [] },
+		]) {
+			const prompt = renderDirectorPrompt(names, { toolPolicy });
+			expect(prompt).toContain(routine);
+			expect(prompt.split(routine).length - 1).toBe(1);
+			expect(prompt).not.toContain("Your surface is directing");
+		}
 	});
 
 	test("the director prompt drops stale worker-channel claims and keeps read-only and Chair rules positive", () => {
@@ -288,8 +289,9 @@ describe("director and worker prompt contracts", () => {
 		expect(prompt).toContain("read-only inspection");
 		expect(prompt).toContain("lsp");
 		expect(prompt).toContain(
-			"ask the Chair before taking on execution or file edits that remain on your surface",
+			"ask the Chair before taking on execution or file edits outside the refused list",
 		);
+		expect(prompt).toContain("A refused tool requires the Chair to run /ariadne off.");
 		expect(prompt).toContain("A chair-granted action (\"do it yourself\") is a one-off");
 		expect(prompt).toContain("Unclassified tools (MCP, custom, computer, github) are read-only for you");
 	});
@@ -860,7 +862,7 @@ describe("Ariadne mode and Director system-prompt contracts", () => {
 			toolPolicy: { mode: "allow", allowedTools: ["read", "lsp"] },
 		});
 		expect(block).toContain(
-			"Tool policy: allowed for this director: read, lsp plus the campaign tools. Execution and file edits belong to Worker Branches.",
+			"Tool policy: calls for this director outside read, lsp plus the campaign tools are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
 		);
 	});
 

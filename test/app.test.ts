@@ -573,17 +573,20 @@ describe("mode shell and prompt", () => {
 		expect(prompt).toContain("Rules of engagement:");
 		expect(prompt).toContain("Done when");
 		expect(prompt).toContain(
-			"Your surface is directing: read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp), task, wait, todo, the campaign tools.",
+			"- Directing routine: run the Campaign through the campaign tools, task, wait, and todo; plan with read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp); control Workers through correct and cancel.",
 		);
+		expect(prompt).not.toContain("Your surface is directing");
 		expect(prompt).toContain(
-			"Chair go-ahead: ask the Chair before taking on execution or file edits that remain on your surface.",
+			"Chair go-ahead: ask the Chair before taking on execution or file edits outside the refused list.",
 		);
+		expect(prompt).toContain("A refused tool requires the Chair to run /ariadne off.");
+		expect(prompt).not.toContain("remain on your surface");
 		expect(prompt).toContain(
 			"Unclassified tools (MCP, custom, computer, github) are read-only for you.",
 		);
 		expect(prompt).not.toContain("Unclassified tools (MCP, custom, computer, debug, github)");
 		expect(prompt).toContain(
-			"Tool policy: blocked for this director: bash, eval, debug, edit, write, ast_edit, security_scan. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+			"Tool policy: calls for this director to bash, eval, debug, edit, write, ast_edit, security_scan are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
 		);
 		expect(prompt).not.toContain("write agent://");
 		expect(prompt).not.toContain("proc://<id>/kill");
@@ -5731,7 +5734,7 @@ describe("director prompt", () => {
 		await enter(host);
 		const customPrompt = await systemDirectorBlock(host);
 		expect(customPrompt).toContain(
-			"Tool policy: blocked for this director: bash, edit. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+			"Tool policy: calls for this director to bash, edit are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
 		);
 		expect(customPrompt.split("Tool policy:").length - 1).toBe(1);
 		const history = host.branchEntries.map(entry => JSON.stringify(entry));
@@ -5739,11 +5742,11 @@ describe("director prompt", () => {
 		await host.runCommand("ariadne", "config reset");
 		const defaultPrompt = await systemDirectorBlock(host);
 		expect(defaultPrompt).toContain(
-			"Tool policy: blocked for this director: bash, eval, debug, edit, write, ast_edit, security_scan. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+			"Tool policy: calls for this director to bash, eval, debug, edit, write, ast_edit, security_scan are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
 		);
-		expect(defaultPrompt).not.toContain("Tool policy: blocked for this director: bash, edit.");
+		expect(defaultPrompt).not.toContain("Tool policy: calls for this director to bash, edit are refused.");
 		expect(host.branchEntries.map(entry => JSON.stringify(entry))).toEqual(history);
-		expect(customPrompt).toContain("Tool policy: blocked for this director: bash, edit.");
+		expect(customPrompt).toContain("Tool policy: calls for this director to bash, edit are refused.");
 	});
 
 	test("the policy line follows allow-mode configuration and an explicit empty allow list", async () => {
@@ -5752,15 +5755,25 @@ describe("director prompt", () => {
 		});
 		await enter(allow);
 		expect(await systemDirectorBlock(allow)).toContain(
-			"Tool policy: allowed for this director: read, lsp plus the campaign tools. Execution and file edits belong to Worker Branches.",
+			"Tool policy: calls for this director outside read, lsp plus the campaign tools are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
 		);
+		const allowHistory = allow.branchEntries.map(entry => JSON.stringify(entry));
+		await allow.runCommand("ariadne", "config reset");
+		const resetPrompt = await systemDirectorBlock(allow);
+		expect(resetPrompt).toContain(
+			"Tool policy: calls for this director to bash, eval, debug, edit, write, ast_edit, security_scan are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+		);
+		expect(resetPrompt).not.toContain("outside read, lsp plus the campaign tools");
+		expect(allow.branchEntries.map(entry => JSON.stringify(entry))).toEqual(allowHistory);
 
 		const empty = await makeHost({
 			config: { directorToolMode: "allow", directorAllowedTools: [] },
 		});
 		await enter(empty);
 		const prompt = await systemDirectorBlock(empty);
-		expect(prompt).toContain("Tool policy: allowed for this director: only the campaign tools.");
+		expect(prompt).toContain(
+			"Tool policy: calls for this director outside the campaign tools are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.",
+		);
 		expect(prompt.split("Tool policy:").length - 1).toBe(1);
 	});
 });

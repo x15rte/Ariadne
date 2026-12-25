@@ -15,7 +15,7 @@ import {
 	type PriorRecallEntry,
 } from "./recall";
 import { REPORT_FIELD_DESCRIPTIONS } from "./report-contract";
-import { isDirectorToolAllowed, type DirectorToolPolicy } from "./tool-policy";
+import type { DirectorToolPolicy } from "./tool-policy";
 import { renderUntrusted } from "./untrusted";
 
 export const EMPTY_STATUS = "Ariadne · no contract";
@@ -196,48 +196,16 @@ export interface DirectorPromptInput extends AuthorizationPromptOptions {
 function toolPolicyLine(policy: DirectorToolPolicy): string {
 	if (policy.mode === "allow") {
 		if (policy.allowedTools.length === 0) {
-			return "Tool policy: allowed for this director: only the campaign tools.";
+			return "Tool policy: calls for this director outside the campaign tools are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.";
 		}
-		return `Tool policy: allowed for this director: ${policy.allowedTools.join(", ")} plus the campaign tools. Execution and file edits belong to Worker Branches.`;
+		return `Tool policy: calls for this director outside ${policy.allowedTools.join(", ")} plus the campaign tools are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.`;
 	}
 	const blocked = policy.blockedTools.length === 0 ? "none" : policy.blockedTools.join(", ");
-	return `Tool policy: blocked for this director: ${blocked}. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.`;
+	return `Tool policy: calls for this director to ${blocked} are refused. Execution and file edits belong to Worker Branches: open a Branch and dispatch a Worker with task.`;
 }
 
-const READ_ONLY_DIRECTING_TOOLS = ["read", "grep", "glob", "find", "ast_grep", "web_search"] as const;
-const COORDINATING_DIRECTING_TOOLS = ["task", "wait", "todo"] as const;
-
-function directorSurfaceLine(policy: DirectorToolPolicy, campaignTools: readonly string[]): string {
-	const inspection = READ_ONLY_DIRECTING_TOOLS.filter(name =>
-		isDirectorToolAllowed(policy, name, campaignTools),
-	);
-	const lspAllowed = isDirectorToolAllowed(policy, "lsp", campaignTools);
-	const coordinating = COORDINATING_DIRECTING_TOOLS.filter(name =>
-		isDirectorToolAllowed(policy, name, campaignTools),
-	);
-	const inspectionText =
-		inspection.length === 0 && !lspAllowed
-			? undefined
-			: `read-only inspection (${[...inspection, ...(lspAllowed ? ["read-only lsp"] : [])].join(", ")})`;
-	const parts: string[] = [];
-	if (policy.mode === "allow" && policy.allowedTools.length > 0) {
-		const classified = new Set<string>([
-			...READ_ONLY_DIRECTING_TOOLS,
-			...COORDINATING_DIRECTING_TOOLS,
-			"lsp",
-			...campaignTools,
-		]);
-		const extra = policy.allowedTools.filter(name => !classified.has(name));
-		if (inspectionText !== undefined) parts.push(inspectionText);
-		if (coordinating.length > 0) parts.push(coordinating.join(", "));
-		if (extra.length > 0) parts.push(extra.join(", "));
-	} else if (policy.mode === "block") {
-		if (inspectionText !== undefined) parts.push(inspectionText);
-		if (coordinating.length > 0) parts.push(coordinating.join(", "));
-	}
-	parts.push("the campaign tools");
-	return `Your surface is directing: ${parts.join(", ")}.`;
-}
+const DIRECTING_ROUTINE_RULE =
+	"- Directing routine: run the Campaign through the campaign tools, task, wait, and todo; plan with read-only inspection (read, grep, glob, find, ast_grep, web_search, read-only lsp); control Workers through correct and cancel.";
 
 export function renderDirectorPrompt(
 	names: readonly string[],
@@ -252,7 +220,6 @@ export function renderDirectorPrompt(
 		blockedTools: DEFAULT_DIRECTOR_BLOCKED_TOOLS,
 	};
 	const policyRule = toolPolicyLine(policy);
-	const surfaceRule = directorSurfaceLine(policy, names);
 	const isolationRule =
 		preset === ""
 			? ""
@@ -287,8 +254,8 @@ Rules:
 - An orphaned claim blocks seal; a quiet claim warns.
 - A pause is the chair's decision; a worker reports blocked with the reason.
 - ${policyRule}
-- ${surfaceRule}
-- Chair go-ahead: ask the Chair before taking on execution or file edits that remain on your surface. A chair-granted action ("do it yourself") is a one-off: do it, then return to directing and say what you did. Unclassified tools (MCP, custom, computer, github) are read-only for you.
+${DIRECTING_ROUTINE_RULE}
+- Chair go-ahead: ask the Chair before taking on execution or file edits outside the refused list. A chair-granted action ("do it yourself") is a one-off: do it, then return to directing and say what you did. A refused tool requires the Chair to run /ariadne off. Unclassified tools (MCP, custom, computer, github) are read-only for you.
 - Autonomy: the default is autopilot, which sets and revises the contract and journals the skipped confirmation; chair confirms both creation and additive revisions, and a denial blocks; observer reports only.${isolationRule}
 </ariadne-director>`;
 }
